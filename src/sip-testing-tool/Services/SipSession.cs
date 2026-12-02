@@ -57,7 +57,9 @@ public sealed class SipSession : IDisposable
                 var connection = new sip2(server, port, fields.Ao, fields.Ap)
                 {
                     TextEncoding = textEncoding,
-                    ValidateResponseChecksum = checkChecksum
+                    ValidateResponseChecksum = checkChecksum,
+                    ConnectTimeout = connectTimeout,
+                    TransactionTimeout = timeout
                 };
                 client = connection;
                 try
@@ -109,7 +111,8 @@ public sealed class SipSession : IDisposable
         var usesDate = command is SipCommand.Checkout or SipCommand.Checkin or SipCommand.Renew or SipCommand.NoticeUpdate;
         var date = usesDate && options.UseDate ? DateTime.ParseExact(options.DateText, CommandOptions.DateFormat, CultureInfo.InvariantCulture) : (DateTime?)null;
         var textEncoding = Encoding.GetEncoding(encoding);
-        await gate.WaitAsync(lifetime.Token);
+        var cancellationToken = lifetime.Token;
+        await gate.WaitAsync(cancellationToken);
         try
         {
             var connection = client;
@@ -122,7 +125,7 @@ public sealed class SipSession : IDisposable
             connection.AP = fields.Ap;
             connection.TextEncoding = textEncoding;
             connection.ValidateResponseChecksum = checkChecksum;
-            var transaction = await RunAsync(connection, () => command switch
+            var transaction = await Task.Run(() => command switch
             {
                 SipCommand.Checkout => connection.ItemCheckOut(fields.PatronBarcode, fields.PatronPin, fields.ItemBarcode, date,
                     Flag(options.RenewalAllowed), options.ItemProperties, options.FeeAcknowledged, Flag(options.NoBlock), options.Cancel, options.TerminalPassword),
@@ -144,7 +147,8 @@ public sealed class SipSession : IDisposable
                 SipCommand.Login => connection.Login(fields.Username, fields.Password, fields.LocationCode, fields.VendorProfile, options.UidAlgorithm, options.PwdAlgorithm),
                 SipCommand.AcsStatus => connection.AcsStatus(options.AcsStatus, int.Parse(options.PrintWidth.Trim(), CultureInfo.InvariantCulture), options.ProtocolVersion.Trim()),
                 _ => throw new ArgumentOutOfRangeException(nameof(command))
-            });
+            }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (transaction.ConnectionReset)
             {
                 Disconnect();
@@ -162,21 +166,6 @@ public sealed class SipSession : IDisposable
             throw;
         }
         finally { gate.Release(); }
-    }
-
-    private async Task<T> RunAsync<T>(sip2 connection, Func<T> operation)
-    {
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        cancellation.CancelAfter(timeout);
-        using var registration = cancellation.Token.Register(connection.Dispose);
-        try
-        {
-            return await Task.Run(operation, cancellation.Token);
-        }
-        catch (Exception ex) when (cancellation.IsCancellationRequested)
-        {
-            throw new TimeoutException("The connection timed out or was closed. Reconnect to try again.", ex);
-        }
     }
 
     public static void Validate(SipCommand command, SessionFields fields, CommandFields inputs)
