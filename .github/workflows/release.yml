@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libfontconfig1 libx11-6 libice6 libsm6 squashfs-tools xvfb xauth
+          sudo apt-get install --yes curl file libfontconfig1 libx11-6 libice6 libsm6 squashfs-tools xvfb xauth
 
       - name: Verify release versions and packaging
         run: ./build/TestReleaseVersion.ps1
@@ -132,7 +132,7 @@ jobs:
         if: runner.os == 'macOS'
         run: ./build/PackageDesktop.ps1 -PublishDirectory "artifacts/avalonia/publish/$env:RELEASE_RID" -OutputDirectory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION
 
-      - name: Verify release downloads
+      - name: Statically verify release downloads
         run: ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION
 
       - name: Verify Linux startup with the bundled .NET runtime
@@ -161,25 +161,46 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - name: Check out release verification
+      - name: Check out tooling from the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Download all workflow packages
+      - name: Install the static AppImage extractor
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes squashfs-tools
+
+      - name: Download verified workflow packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-*
-          path: artifacts/release
+          path: ${{ runner.temp }}/desktop-release
+          digest-mismatch: error
 
-      - name: Verify packages and publish with GitHub-native digests
+      - name: Statically verify downloaded packages
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_ASSETS: ${{ runner.temp }}/desktop-release
+        run: |
+          $rids = @('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')
+          $expected = @($rids | ForEach-Object { "desktop-$_" })
+          $packages = @(Get-ChildItem -LiteralPath $env:RELEASE_ASSETS -Force)
+          if ($packages.Count -ne $expected.Count -or
+              @($packages | Where-Object { -not $_.PSIsContainer -or $_.Name -cnotin $expected -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0) {
+            throw 'Expected exactly the four desktop workflow packages.'
+          }
+          foreach ($rid in $rids) {
+            ./build/VerifyDesktopRelease.ps1 -Directory (Join-Path $env:RELEASE_ASSETS "desktop-$rid") -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION
+          }
+
+      - name: Publish with GitHub-native digests
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_COMMIT: ${{ github.sha }}
-        run: |
-          foreach ($rid in @('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')) {
-            ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/release/desktop-$rid" -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION
-          }
-          ./build/PublishDesktopRelease.ps1 -Directory artifacts/release -Repository $env:GITHUB_REPOSITORY -Tag $env:RELEASE_TAG -Version $env:RELEASE_VERSION -ExpectedCommit $env:RELEASE_COMMIT
+          RELEASE_ASSETS: ${{ runner.temp }}/desktop-release
+        run: ./build/PublishDesktopRelease.ps1 -Directory $env:RELEASE_ASSETS -Repository $env:GITHUB_REPOSITORY -Tag $env:RELEASE_TAG -Version $env:RELEASE_VERSION -ExpectedCommit $env:RELEASE_COMMIT

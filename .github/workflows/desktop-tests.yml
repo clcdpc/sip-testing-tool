@@ -69,7 +69,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes squashfs-tools libfontconfig1 libx11-6 libice6 libsm6 xvfb xauth
+          sudo apt-get install --yes curl file squashfs-tools libfontconfig1 libx11-6 libice6 libsm6 xvfb xauth
 
       - name: Verify release versions, packages and mocked publication
         run: ./build/TestReleaseVersion.ps1
@@ -89,7 +89,7 @@ jobs:
         if: runner.os == 'macOS'
         run: ./build/PackageDesktop.ps1 -PublishDirectory "artifacts/avalonia/publish/$env:RELEASE_RID" -OutputDirectory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
 
-      - name: Verify the single package and embedded version
+      - name: Statically verify the package and embedded version
         run: ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
 
       - name: Verify Linux startup with the bundled .NET runtime
