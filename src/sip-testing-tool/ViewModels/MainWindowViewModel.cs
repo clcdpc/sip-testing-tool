@@ -243,11 +243,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         Status = transaction.ConnectionReset ? "Connection closed — reconnect to continue" : "Connected to " + session.Endpoint;
         if (transaction.ConnectionReset)
         {
-            ErrorMessage = "The connection was closed or the request timed out.";
+            ErrorMessage = transaction.TransportError ?? "The connection was closed.";
         }
         else if (!transaction.ChecksumValid)
         {
-            ErrorMessage = "The response checksum is invalid.";
+            ErrorMessage = transaction.ChecksumStatus == SipChecksumStatus.Missing
+                ? "The required response checksum is missing."
+                : "The response checksum is invalid or malformed.";
         }
     });
 

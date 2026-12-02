@@ -5,6 +5,8 @@ namespace sip_console;
 
 public static class Program
 {
+    private const int MaximumSensorTextLength = 2000;
+
     public static int Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
@@ -25,17 +27,51 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", ex.Message)));
+            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", FormatSensorText(ex.Message))));
             return 1;
         }
     }
 
     public static string FormatResults(IEnumerable<SipResponse> results)
     {
-        return new XElement("prtg", results.Select(result =>
-            new XElement("result",
+        var output = new XElement("prtg");
+        var failures = new List<string>();
+        foreach (var result in results)
+        {
+            var failure = result.FailureReason;
+            output.Add(new XElement("result",
                 new XElement("channel", result.Command.Name),
-                new XElement("value", result.IsSuccess ? 1 : 0),
-                new XElement("valuelookup", "prtg.standardlookups.boolean.statetrueok")))).ToString();
+                new XElement("value", failure == null ? 1 : 0),
+                new XElement("valuelookup", "prtg.standardlookups.boolean.statetrueok")));
+            if (failure != null)
+            {
+                failures.Add($"{result.Command.Name} failed. {failure}");
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            output.Add(new XElement("text", FormatSensorText(string.Join(" ", failures))));
+        }
+        return output.ToString();
+    }
+
+    private static string FormatSensorText(string text)
+    {
+        // PRTG clips sensor messages at a number sign.
+        text = text.Replace("#", "No. ");
+        if (text.Length <= MaximumSensorTextLength)
+        {
+            return text;
+        }
+
+        const string ellipsis = "...";
+        var length = MaximumSensorTextLength - ellipsis.Length;
+        if (char.IsHighSurrogate(text[length - 1]))
+        {
+            length--;
+        }
+
+        return text[..length] + ellipsis;
     }
 }

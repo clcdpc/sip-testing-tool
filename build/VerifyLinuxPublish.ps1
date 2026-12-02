@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Directory)
+param([Parameter(Mandatory)][string]$Directory, [switch]$RejectSymbolicLinks)
 $ErrorActionPreference = 'Stop'
 
 # Stable runtime components distinguish self-contained output without pinning a patch
@@ -9,6 +9,9 @@ foreach ($name in @('sip-testing-tool', 'sip-testing-tool.dll', 'sip-testing-too
     $file = Get-Item -LiteralPath (Join-Path $Directory $name) -ErrorAction SilentlyContinue
     if ($null -eq $file -or $file.PSIsContainer -or $file.Length -eq 0) {
         throw "Missing self-contained Linux publish file: $name"
+    }
+    if ($RejectSymbolicLinks -and ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected symbolic link in AppImage payload: $name"
     }
 }
 $stream = [IO.File]::OpenRead((Join-Path $Directory 'sip-testing-tool'))

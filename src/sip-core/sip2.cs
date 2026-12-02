@@ -22,9 +22,18 @@ namespace Clc.Sip
 
         StringBuilder messageBuilder = new StringBuilder();
 
-        // inject socket from gui
-        TcpClient socket = new TcpClient();
-        private volatile bool disposed;
+        public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
+        public TimeSpan TransactionTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+        private readonly object connectionLock = new();
+        private volatile Connection connection;
+        private bool disposed;
+
+        private sealed class Connection
+        {
+            public TcpClient Socket { get; } = new();
+            public SipResponseReader Reader { get; } = new();
+        }
 
         private const char FieldTerminator = '|';
         private const char MessageTerminator = '\r';
@@ -108,15 +117,44 @@ namespace Clc.Sip
             messageBuilder.Append(code);
         }
 
-        public void Connect()
-        {
-            socket.Connect(hostname, port);
-        }
+        public void Connect() => ConnectAsync().GetAwaiter().GetResult();
 
-        public ValueTask ConnectAsync(CancellationToken cancellationToken = default)
+        public async ValueTask ConnectAsync(CancellationToken cancellationToken = default)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            return socket.ConnectAsync(hostname, port, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            using var deadline = StartDeadline(ConnectTimeout);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+            Connection attempt;
+            lock (connectionLock)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (connection != null)
+                {
+                    throw new InvalidOperationException("A SIP connection is already open or opening.");
+                }
+
+                connection = attempt = new Connection();
+            }
+
+            try
+            {
+                // The platform resolver may finish after cancellation. It owns only this attempt's socket.
+                await attempt.Socket.ConnectAsync(hostname, port, cancellation.Token).AsTask()
+                    .WaitAsync(cancellation.Token).ConfigureAwait(false);
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            catch (Exception ex)
+            {
+                Invalidate(attempt);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (deadline.IsCancellationRequested)
+                {
+                    var seconds = ConnectTimeout.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                    throw new TimeoutException($"Connection to {hostname}:{port} timed out ({seconds}-second deadline).", ex);
+                }
+
+                throw;
+            }
         }
 
         public SipTransaction Login(string sipUsername, string sipPassword, string locationCode = "", string vendorProfile = "", string uidAlgorithm = "0", string pwdAlgorithm = "0")
@@ -360,74 +398,134 @@ namespace Clc.Sip
 
         public void Dispose()
         {
-            disposed = true;
-            socket.Dispose();
+            Connection current;
+            lock (connectionLock)
+            {
+                disposed = true;
+                current = connection;
+                connection = null;
+            }
+
+            current?.Socket.Dispose();
         }
 
-        public bool IsConnected()
+        private void Invalidate(Connection current)
         {
-            return socket.Connected;
+            lock (connectionLock)
+            {
+                if (connection == current)
+                {
+                    connection = null;
+                }
+            }
+
+            current.Socket.Dispose();
         }
 
-        public SipTransaction Custom(string sipMessage)
+        public bool IsConnected() => connection?.Socket.Connected == true;
+
+        public SipTransaction Custom(string sipMessage) => Custom(sipMessage, CancellationToken.None);
+
+        public SipTransaction Custom(string sipMessage, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             messageBuilder.Clear();
             messageBuilder.Append(sipMessage);
-            return SendMessage();
+            return SendMessageAsync(cancellationToken).GetAwaiter().GetResult();
         }
 
-        public SipTransaction SendMessage()
+        public SipTransaction SendMessage() => SendMessageAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        private async Task<SipTransaction> SendMessageAsync(CancellationToken cancellationToken)
         {
             var msg = BuildMessage();
             var watch = Stopwatch.StartNew();
+            var current = connection;
+            if (current == null)
+            {
+                return Failed("The SIP connection is closed. Reconnect before sending another command.");
+            }
+
+            using var deadline = StartDeadline(TransactionTimeout);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+            var phase = "sending the request";
             try
             {
-                socket.WriteToStream(msg, TextEncoding);
-                var response = socket.ReadFromStream(TextEncoding);
+                var stream = current.Socket.GetStream();
+                var encoding = TextEncoding;
+                ReadOnlyMemory<byte> request = encoding.GetBytes(msg);
+                while (!request.IsEmpty)
+                {
+                    var sent = await current.Socket.Client.SendAsync(request, SocketFlags.None, cancellation.Token).ConfigureAwait(false);
+                    if (sent == 0)
+                    {
+                        throw new IOException("The SIP server closed the connection while sending the request.");
+                    }
+
+                    request = request[sent..];
+                }
+
+                phase = "receiving a complete response";
+                var (response, checksumPrefixSum) = await current.Reader.ReadAsync(stream, encoding, cancellation.Token).ConfigureAwait(false);
+                cancellation.Token.ThrowIfCancellationRequested();
                 return new SipTransaction
                 {
                     Message = msg,
                     Response = response,
                     ResponseTime = watch.ElapsedMilliseconds,
-                    ConnectionReset = string.IsNullOrEmpty(response),
-                    ChecksumValid = !ValidateResponseChecksum || CheckChecksum(response)
+                    ChecksumStatus = ValidateResponseChecksum
+                        ? GetChecksumStatus(response, encoding, checksumPrefixSum)
+                        : SipChecksumStatus.NotChecked
                 };
             }
-            catch (Exception ex) when (ex is System.IO.IOException || ex is SocketException)
+            catch (Exception ex) when (cancellation.IsCancellationRequested)
             {
-                socket.Close();
-                return new SipTransaction
-                {
-                    Message = msg,
-                    Response = string.Empty,
-                    ResponseTime = watch.ElapsedMilliseconds,
-                    ConnectionReset = true,
-                    ChecksumValid = false
-                };
+                Invalidate(current);
+                cancellationToken.ThrowIfCancellationRequested();
+                var seconds = TransactionTimeout.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+                throw new TimeoutException($"The SIP transaction timed out while {phase} ({seconds}-second deadline).", ex);
             }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or DecoderFallbackException)
+            {
+                Invalidate(current);
+                return Failed(ex.Message);
+            }
+
+            SipTransaction Failed(string error) => new()
+            {
+                Message = msg,
+                Response = string.Empty,
+                ResponseTime = watch.ElapsedMilliseconds,
+                ConnectionReset = true,
+                TransportError = error
+            };
         }
 
-        public bool CheckChecksum(string response)
+        private static CancellationTokenSource StartDeadline(TimeSpan timeout)
         {
-            if (string.IsNullOrWhiteSpace(response))
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.FromMilliseconds(1));
+            return new CancellationTokenSource(timeout);
+        }
+
+        public bool CheckChecksum(string response) => GetChecksumStatus(response, TextEncoding) == SipChecksumStatus.Valid;
+
+        private static SipChecksumStatus GetChecksumStatus(string response, Encoding encoding, int? checksumPrefixSum = null)
+        {
+            var body = response.AsSpan().Trim("\r\n");
+            var marker = body.LastIndexOf("AZ", StringComparison.Ordinal);
+            if (marker < 2 || marker <= body.LastIndexOf('|'))
             {
-                return false;
+                return SipChecksumStatus.Missing;
             }
 
-            response = response.Trim('\r', '\n');
-            if (response.Length < 8)
+            if (marker != body.Length - 6)
             {
-                return false;
+                return SipChecksumStatus.Invalid;
             }
 
-            var checksum = response.Substring(response.Length - 6);
-            if (!checksum.StartsWith("AZ", StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            var msg = response.Substring(0, response.Length - 4);
-            return string.Equals(checksum.Substring(2, 4), CalculateChecksum(msg, TextEncoding), StringComparison.OrdinalIgnoreCase);
+            var expected = checksumPrefixSum is int sum ? FormatChecksum(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
+            return body[^4..].Equals(expected, StringComparison.OrdinalIgnoreCase)
+                ? SipChecksumStatus.Valid : SipChecksumStatus.Invalid;
         }
 
         public string BuildMessage()
@@ -452,8 +550,10 @@ namespace Clc.Sip
             {
                 checksum = (checksum + value) & 0xFFFF;
             }
-            return ((-checksum) & 0xFFFF).ToString("X4");
+            return FormatChecksum(checksum);
         }
+
+        private static string FormatChecksum(int byteSum) => ((-byteSum) & 0xFFFF).ToString("X4");
 
         public int GetSeqNumber()
         {

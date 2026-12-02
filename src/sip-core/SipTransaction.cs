@@ -1,10 +1,20 @@
 namespace Clc.Sip
 {
+    public enum SipChecksumStatus
+    {
+        NotChecked,
+        Valid,
+        Invalid,
+        Missing
+    }
+
     public class SipTransaction
     {
         public string Message { get; set; }
         public string Response { get; set; }
-        public bool ChecksumValid { get; set; } = true;
+        public SipChecksumStatus ChecksumStatus { get; set; }
+        public bool ChecksumValid => !ConnectionReset && ChecksumStatus is SipChecksumStatus.NotChecked or SipChecksumStatus.Valid;
+        public string TransportError { get; set; }
         public long ResponseTime { get; set; }
         public bool ConnectionReset { get; set; }
         public override string ToString()
