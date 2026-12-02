@@ -21,13 +21,14 @@ public sealed class SipResponseReaderTests
         var reader = new SipResponseReader();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        var response = await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token);
+        var (response, checksumPrefixSum) = await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token);
 
         Assert.AreEqual(frame, response);
         Assert.AreEqual(bytesInFirstRead == 0 ? 1 : 2, stream.ReadCount);
         using var client = new sip2();
         Assert.IsTrue(client.CheckChecksum(validLookingPrefix), "The first fragment must look checksum-valid on its own.");
         Assert.IsTrue(client.CheckChecksum(response));
+        Assert.AreEqual(sip2.CalculateChecksum(body), ((-checksumPrefixSum) & 0xFFFF).ToString("X4"));
     }
 
     [TestMethod]
@@ -42,22 +43,35 @@ public sealed class SipResponseReaderTests
         var reader = new SipResponseReader();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        Assert.AreEqual("98A\r", await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token));
+        var expectedFirst = input.StartsWith("98A\r\n", StringComparison.Ordinal) ? "98A\r\n" : "98A\r";
+        Assert.AreEqual(expectedFirst, (await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token)).Text);
         Assert.AreEqual(1, stream.ReadCount);
-        Assert.AreEqual("98B\r", await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token));
+        Assert.AreEqual("98B\r", (await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token)).Text);
         Assert.AreEqual(totalReads, stream.ReadCount);
     }
 
     [TestMethod]
-    public async Task ALineFeedCanArriveAfterThePreviousReadHasReturned()
+    [DataRow("utf-8", 0)]
+    [DataRow("utf-16", 1)]
+    [DataRow("utf-16", 2)]
+    public async Task ALineFeedOnlyBelongsToTheResponseWhenFullyBuffered(string encodingName, int bufferedLineFeedBytes)
     {
-        using var stream = new ChunkedStream("98A\r\n98B\r", Encoding.UTF8, 4);
+        var encoding = Encoding.GetEncoding(encodingName);
+        const string frame = "98YAY0AZFDD1\r";
+        var firstRead = encoding.GetByteCount(frame) + bufferedLineFeedBytes;
+        using var stream = new ChunkedStream(frame + "\n" + frame, encoding, firstRead);
         var reader = new SipResponseReader();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        Assert.AreEqual("98A\r", await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token));
+        var first = await reader.ReadAsync(stream, encoding, deadline.Token);
+        var expectedFirst = bufferedLineFeedBytes == encoding.GetByteCount("\n") ? frame + "\n" : frame;
+        Assert.AreEqual(expectedFirst, first.Text);
         Assert.AreEqual(1, stream.ReadCount);
-        Assert.AreEqual("98B\r", await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token));
+
+        var second = await reader.ReadAsync(stream, encoding, deadline.Token);
+        Assert.AreEqual(frame, second.Text);
+        Assert.AreEqual(0x022F, first.ChecksumPrefixSum);
+        Assert.AreEqual(first.ChecksumPrefixSum, second.ChecksumPrefixSum);
     }
 
     [TestMethod]
@@ -71,7 +85,7 @@ public sealed class SipResponseReaderTests
         using var stream = new ChunkedStream(frame, encoding, 1, repeat: true);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        Assert.AreEqual(frame, await new SipResponseReader().ReadAsync(stream, encoding, deadline.Token));
+        Assert.AreEqual(frame, (await new SipResponseReader().ReadAsync(stream, encoding, deadline.Token)).Text);
     }
 
     [TestMethod]
@@ -82,7 +96,7 @@ public sealed class SipResponseReaderTests
         using var withinLimit = new ChunkedStream(body + "\r", Encoding.UTF8, 0);
         using var overLimit = new ChunkedStream(body + "A\r", Encoding.UTF8, 0);
 
-        var response = await new SipResponseReader().ReadAsync(withinLimit, Encoding.UTF8, deadline.Token);
+        var (response, _) = await new SipResponseReader().ReadAsync(withinLimit, Encoding.UTF8, deadline.Token);
         Assert.AreEqual(SipResponseReader.MaximumResponseBytes, response.Length);
         var error = await Assert.ThrowsAsync<IOException>(async () =>
             await new SipResponseReader().ReadAsync(overLimit, Encoding.UTF8, deadline.Token));

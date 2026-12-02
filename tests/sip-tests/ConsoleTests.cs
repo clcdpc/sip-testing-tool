@@ -47,6 +47,9 @@ public sealed class ConsoleTests
 
     [TestMethod(DisplayName = "Console end to end")]
     [DataRow("98YAY0AZFDD1\r", true, "^98Y", "1", null)]
+    [DataRow("98YAY0AZFDD1\r\n", false, @"\r\n\z", "1", null)]
+    [DataRow("98YAY0AZFDD1\r\n", true, @"\r\n\z", "1", null)]
+    [DataRow("98YAY0AZFDD1\r", true, @"\r\n\z", "0", "did not match")]
     [DataRow("98YAY0AZFDD1\r", true, "^98X", "0", "did not match")]
     [DataRow("98YAY0AZ0000\r", true, "^98Y", "0", "invalid or malformed")]
     [DataRow("98YAFSome status|\r", true, "^98Y", "0", "checksum is missing")]
@@ -56,21 +59,11 @@ public sealed class ConsoleTests
     [DataRow("98Y\r", false, "^98Y", "1", null)]
     public void ConsoleSubmitsCommandAndReportsPrtgResult(string response, bool checksum, string regex, string value, string diagnostic)
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var server = Task.Run(() =>
+        var root = ExchangeStatus(Encoding.ASCII.GetBytes(response), sequence =>
         {
-            using var peer = listener.AcceptTcpClient();
-            var request = SipRequest.ReadFrom(peer);
-            peer.GetStream().Write(Encoding.ASCII.GetBytes(response));
-            return request;
+            sequence.CheckChecksum = checksum;
+            sequence.Commands[0].SuccessRegex = regex;
         });
-        var sequence = StatusSequence(listener);
-        sequence.CheckChecksum = checksum;
-        sequence.Commands[0].SuccessRegex = regex;
-        var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
-        Assert.AreEqual(0, exit);
-        var root = XDocument.Parse(output).Root;
         var result = root.Element("result");
         Assert.AreEqual("ACS & status", result.Element("channel").Value);
         Assert.AreEqual(value, result.Element("value").Value);
@@ -82,7 +75,47 @@ public sealed class ConsoleTests
         {
             StringAssert.Contains(root.Element("text")?.Value, diagnostic);
         }
-        Assert.IsTrue(server.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult().StartsWith("9901002.00|AY0AZ"), "Unexpected console request.");
+    }
+
+    [TestMethod]
+    [DataRow("ED40", "FBA1", "1")]
+    [DataRow("FA5C", "FB78", "1")]
+    [DataRow("ED40", "0000", "0")]
+    public void ConsoleValidatesShiftJisChecksumsOnReceivedBytes(string fieldBytes, string checksum, string value)
+    {
+        // These two Windows-932 byte pairs decode to the same field character.
+        byte[] response = [.."98YAF"u8, ..Convert.FromHexString(fieldBytes), ..Encoding.ASCII.GetBytes($"|AY0AZ{checksum}\r")];
+        var root = ExchangeStatus(response, sequence => sequence.EncodingName = "shift_jis");
+
+        Assert.AreEqual(value, root.Element("result").Element("value").Value);
+    }
+
+    [TestMethod]
+    public void PrtgBoundsTheFailureSummaryAndRetainsEveryChannel()
+    {
+        var responses = Enumerable.Range(1, 32).Select(i =>
+            new SipResponse(new SipConsoleCommand { Name = $"Station {i:00} circulation status", SuccessRegex = "^98N" }, "98Y", 0));
+
+        var root = XDocument.Parse(ConsoleProgram.FormatResults(responses)).Root;
+        var values = root.Elements("result").Select(result => result.Element("value").Value).ToArray();
+        Assert.HasCount(32, values);
+        Assert.IsTrue(values.All(value => value == "0"));
+        var summary = root.Element("text").Value;
+        Assert.AreEqual(2000, summary.Length);
+        StringAssert.StartsWith(summary, "Station 01 circulation status failed.");
+        StringAssert.EndsWith(summary, "...");
+    }
+
+    [TestMethod]
+    public void PrtgSummaryTruncationDoesNotSplitAnEmoji()
+    {
+        var name = new string('x', 1996) + "\U0001F642";
+        var command = new SipConsoleCommand { Name = name, SuccessRegex = "^98N" };
+
+        var root = XDocument.Parse(ConsoleProgram.FormatResults([new SipResponse(command, "98Y", 0)])).Root;
+
+        Assert.AreEqual(name, root.Element("result").Element("channel").Value);
+        Assert.AreEqual(new string('x', 1996) + "...", root.Element("text").Value);
     }
 
     [TestMethod]
@@ -119,6 +152,27 @@ public sealed class ConsoleTests
         Assert.IsNull(root.Element("result"));
         StringAssert.Contains(root.Element("text")?.Value, diagnostic);
         server.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+    }
+
+    private static XElement ExchangeStatus(byte[] response, Action<SipConsoleCommandSequence> configure)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+            var request = SipRequest.ReadFrom(peer);
+            await peer.GetStream().WriteAsync(response, deadline.Token);
+            return request;
+        });
+        var sequence = StatusSequence(listener);
+        configure(sequence);
+        var (exit, output) = RunConsole([JsonConvert.SerializeObject(sequence)]);
+
+        Assert.AreEqual(0, exit);
+        StringAssert.StartsWith(server.WaitAsync(deadline.Token).GetAwaiter().GetResult(), "9901002.00|AY0AZ");
+        return XDocument.Parse(output).Root;
     }
 
     private static SipConsoleCommandSequence StatusSequence(TcpListener listener)

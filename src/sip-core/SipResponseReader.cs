@@ -11,12 +11,14 @@ internal sealed class SipResponseReader
     private int end;
     private bool skipLineFeed;
 
-    public async ValueTask<string> ReadAsync(Stream stream, Encoding encoding, CancellationToken cancellationToken)
+    public async ValueTask<(string Text, int ChecksumPrefixSum)> ReadAsync(Stream stream, Encoding encoding, CancellationToken cancellationToken)
     {
         var response = new StringBuilder();
         var decoder = encoding.GetDecoder();
         var decoded = new char[encoding.GetMaxCharCount(4)];
         var length = 0;
+        var byteSum = 0;
+        var checksumPrefixSum = 0;
 
         while (true)
         {
@@ -32,6 +34,7 @@ internal sealed class SipResponseReader
             }
 
             // Decode up to the exact frame boundary, leaving subsequent bytes in their original encoding.
+            byteSum += buffer[offset];
             var count = decoder.GetChars(buffer, offset++, 1, decoded, 0);
             ++length;
             for (var i = 0; i < count; i++)
@@ -43,15 +46,33 @@ internal sealed class SipResponseReader
                     if (character == '\n')
                     {
                         length = 0;
+                        byteSum = 0;
                         continue;
                     }
+                }
+
+                if (character == 'Z' && response.Length > 0 && response[^1] == 'A')
+                {
+                    checksumPrefixSum = byteSum;
                 }
 
                 response.Append(character);
                 if (character == '\r')
                 {
+                    // Preserve a co-read LF for existing regexes without waiting beyond CR.
                     skipLineFeed = true;
-                    return response.ToString();
+                    if (offset < end)
+                    {
+                        var lineFeed = encoding.GetBytes("\n");
+                        if (buffer.AsSpan(offset, end - offset).StartsWith(lineFeed))
+                        {
+                            response.Append('\n');
+                            offset += lineFeed.Length;
+                            skipLineFeed = false;
+                        }
+                    }
+
+                    return (response.ToString(), checksumPrefixSum);
                 }
             }
 

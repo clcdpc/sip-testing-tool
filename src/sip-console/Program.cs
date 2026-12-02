@@ -5,6 +5,8 @@ namespace sip_console;
 
 public static class Program
 {
+    private const int MaximumSensorTextLength = 2000;
+
     public static int Main(string[] args)
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
@@ -25,7 +27,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", ex.Message)));
+            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", LimitSensorText(ex.Message))));
             return 1;
         }
     }
@@ -49,8 +51,25 @@ public static class Program
 
         if (failures.Count > 0)
         {
-            output.Add(new XElement("text", string.Join(" ", failures)));
+            output.Add(new XElement("text", LimitSensorText(string.Join(" ", failures))));
         }
         return output.ToString();
+    }
+
+    private static string LimitSensorText(string text)
+    {
+        if (text.Length <= MaximumSensorTextLength)
+        {
+            return text;
+        }
+
+        const string ellipsis = "...";
+        var length = MaximumSensorTextLength - ellipsis.Length;
+        if (char.IsHighSurrogate(text[length - 1]))
+        {
+            length--;
+        }
+
+        return text[..length] + ellipsis;
     }
 }

@@ -410,14 +410,16 @@ namespace Clc.Sip
                 }
 
                 phase = "receiving a complete response";
-                var response = await current.Reader.ReadAsync(stream, encoding, cancellation.Token).ConfigureAwait(false);
+                var (response, checksumPrefixSum) = await current.Reader.ReadAsync(stream, encoding, cancellation.Token).ConfigureAwait(false);
                 cancellation.Token.ThrowIfCancellationRequested();
                 return new SipTransaction
                 {
                     Message = msg,
                     Response = response,
                     ResponseTime = watch.ElapsedMilliseconds,
-                    ChecksumStatus = ValidateResponseChecksum ? GetChecksumStatus(response, encoding) : SipChecksumStatus.NotChecked
+                    ChecksumStatus = ValidateResponseChecksum
+                        ? GetChecksumStatus(response, encoding, checksumPrefixSum)
+                        : SipChecksumStatus.NotChecked
                 };
             }
             catch (Exception ex) when (cancellation.IsCancellationRequested)
@@ -451,7 +453,7 @@ namespace Clc.Sip
 
         public bool CheckChecksum(string response) => GetChecksumStatus(response, TextEncoding) == SipChecksumStatus.Valid;
 
-        private static SipChecksumStatus GetChecksumStatus(string response, Encoding encoding)
+        private static SipChecksumStatus GetChecksumStatus(string response, Encoding encoding, int? checksumPrefixSum = null)
         {
             var body = response.AsSpan().Trim("\r\n");
             var marker = body.LastIndexOf("AZ", StringComparison.Ordinal);
@@ -465,7 +467,7 @@ namespace Clc.Sip
                 return SipChecksumStatus.Invalid;
             }
 
-            var expected = CalculateChecksum(body[..^4].ToString(), encoding);
+            var expected = checksumPrefixSum is int sum ? FormatChecksum(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
             return body[^4..].Equals(expected, StringComparison.OrdinalIgnoreCase)
                 ? SipChecksumStatus.Valid : SipChecksumStatus.Invalid;
         }
@@ -492,8 +494,10 @@ namespace Clc.Sip
             {
                 checksum = (checksum + value) & 0xFFFF;
             }
-            return ((-checksum) & 0xFFFF).ToString("X4");
+            return FormatChecksum(checksum);
         }
+
+        private static string FormatChecksum(int byteSum) => ((-byteSum) & 0xFFFF).ToString("X4");
 
         public int GetSeqNumber()
         {
