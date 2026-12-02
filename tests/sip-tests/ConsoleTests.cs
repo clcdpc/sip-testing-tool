@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -57,14 +58,98 @@ public sealed class ConsoleTests
             peer.GetStream().Write(Encoding.ASCII.GetBytes("98YAY0AZFDD1\r"));
             return request;
         });
-        var sequence = new SipConsoleCommandSequence("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
-        sequence.AddCommand(new SipConsoleCommand { Name = "ACS & status", Method = "99", FixedFields = "01002.00", SuccessRegex = "^98Y" });
+        var example = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "acs-status.json"));
+        var sequence = JsonConvert.DeserializeObject<SipConsoleCommandSequence>(example);
+        sequence.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Assert.AreEqual("9901002.00", sequence.Commands.Single().ToCommandString());
         var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
         Assert.AreEqual(0, exit);
         var result = XDocument.Parse(output).Root.Element("result");
-        Assert.AreEqual("ACS & status", result.Element("channel").Value);
+        Assert.AreEqual("ACS Status", result.Element("channel").Value);
         Assert.AreEqual("1", result.Element("value").Value);
-        Assert.IsTrue(server.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult().StartsWith("9901002.00|AY0AZ"), "Unexpected console request.");
+        Assert.AreEqual("9901002.00AY0AZFCA8\r", server.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+    }
+
+    [TestMethod]
+    [DataRow(";", "café\t kiosk!? |", null, "9300CNcafé\t kiosk!? |;AY0AZF727\r")]
+    [DataRow("|", "user", "pass", "9300CNuser|COpass|AY0AZF83E\r")]
+    public void ConsoleWritesExactWireFormatWithTaggedFields(string delimiter, string username, string password, string expected)
+    {
+        using var server = new CommandProbe();
+        var sequence = new SipConsoleCommandSequence("127.0.0.1", server.Port);
+        var command = new SipConsoleCommand { Method = "93", FixedFields = "00", FieldTerminator = delimiter, SuccessRegex = "^98" };
+        command.VariableFields.Add("SIPUsername", username);
+        if (password != null)
+        {
+            command.VariableFields.Add("sipPassword", password);
+        }
+
+        sequence.AddCommand(command);
+        sequence.Run();
+
+        CollectionAssert.AreEqual(new[] { expected }, server.Messages);
+    }
+
+    [TestMethod]
+    [DataRow("user|name", "|", "UTF-8")]
+    [DataRow("user;name", ";", "UTF-8")]
+    [DataRow("user\rname", "|", "UTF-8")]
+    [DataRow("user\nname", "|", "UTF-8")]
+    [DataRow("user\0name", "|", "UTF-8")]
+    [DataRow("user\uFF5Cname", "|", "windows-1252")]
+    public async Task ConsoleRejectsReservedCharactersBeforeWriting(string value, string delimiter, string encoding)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = Task.Run(() =>
+        {
+            using var peer = listener.AcceptTcpClient();
+            return SipRequest.ReadFrom(peer);
+        });
+        var sequence = new SipConsoleCommandSequence("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port) { EncodingName = encoding };
+        var command = new SipConsoleCommand { Method = "93", FixedFields = "00", FieldTerminator = delimiter };
+        command.VariableFields.Add("sipUsername", value);
+        sequence.AddCommand(command);
+
+        var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
+
+        Assert.AreEqual(1, exit);
+        StringAssert.Contains(XDocument.Parse(output).Root.Element("text").Value, "SIP CN");
+        Assert.AreEqual("", await server.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [TestMethod]
+    [DataRow("9|9", "01002.00", "Method")]
+    [DataRow("99 ", "01002.00", "Method")]
+    [DataRow("99", "01002.00\r", "FixedFields")]
+    public void ConsoleIdentifiesAnInvalidHeader(string method, string fixedFields, string field)
+    {
+        var command = new SipConsoleCommand { Method = method, FixedFields = fixedFields };
+        var error = Assert.Throws<ArgumentException>(() => command.ToCommandString());
+        StringAssert.Contains(error.Message, field);
+    }
+
+    [TestMethod]
+    public void ConsoleUsesInvariantAmountsAndNowPlaceholders()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
+            var command = new SipConsoleCommand { Method = "37", FixedFields = "{now}0102USD" };
+            command.VariableFields.Add("BV", "12.300");
+            var before = DateTime.Now.ToString("yyyyMMdd    HHmmss", CultureInfo.InvariantCulture);
+            var body = command.ToCommandString();
+            var after = DateTime.Now.ToString("yyyyMMdd    HHmmss", CultureInfo.InvariantCulture);
+
+            Assert.AreEqual("37", body[..2]);
+            Assert.IsTrue(string.CompareOrdinal(before, body[2..20]) <= 0 && string.CompareOrdinal(body[2..20], after) <= 0);
+            Assert.AreEqual("0102USDBV12.300|", body[20..]);
+
+            command.VariableFields["BV"] = "12,30";
+            StringAssert.Contains(Assert.Throws<ArgumentException>(() => command.ToCommandString()).Message, "BV");
+        }
+        finally { CultureInfo.CurrentCulture = previousCulture; }
     }
 
     private static (int ExitCode, string Output) RunConsole(string[] args)

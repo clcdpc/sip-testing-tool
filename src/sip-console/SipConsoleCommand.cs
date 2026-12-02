@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Clc.Sip;
 
 namespace sip_console
@@ -12,9 +14,7 @@ namespace sip_console
         public string SuccessRegex { get; set; }
         public string FieldTerminator { get; set; } = "|";
 
-        string CommandString => ToCommandString();
-
-        Dictionary<string, string> ParameterNameMap = new Dictionary<string, string>
+        private static readonly Dictionary<string, string> ParameterNameMap = new(StringComparer.OrdinalIgnoreCase)
         {
             ["patronBarcode"] = "AA",
             ["itemBarcode"] = "AB",
@@ -28,20 +28,53 @@ namespace sip_console
             ["itemTitle"] = "AJ",
         };
 
-        public string ToCommandString()
-        {
-            return ReplacePlaceholders($"{Method}{FixedFields}{JoinVariableFields()}{FieldTerminator}");
-        }
+        public string ToCommandString() => ToCommandString(Encoding.UTF8);
 
-        string ReplacePlaceholders(string input)
+        internal string ToCommandString(Encoding encoding)
         {
-            var output = input.Replace("{now}", DateTime.Now.ToSipString());
-            return output;
-        }
+            if (FieldTerminator?.Length != 1 || FieldTerminator[0] is '\r' or '\n' or '\0'
+                || encoding.GetString(encoding.GetBytes(FieldTerminator)) != FieldTerminator)
+            {
+                throw new ArgumentException("FieldTerminator must be one character supported by the selected SIP encoding, excluding CR, LF, and NUL.");
+            }
 
-        string JoinVariableFields()
-        {
-            return string.Join(FieldTerminator, VariableFields.Select(p => $"{ParameterNameMap.SingleOrDefault(m => string.Equals(m.Key, p.Key, StringComparison.OrdinalIgnoreCase)).Value ?? p.Key}{p.Value}"));
+            var delimiter = FieldTerminator[0];
+            var now = DateTime.Now.ToSipString();
+            var method = Method?.Replace("{now}", now);
+            var fixedFields = FixedFields?.Replace("{now}", now);
+            sip2.ValidateFieldValue(nameof(Method), method, delimiter, encoding);
+            sip2.ValidateFieldValue(nameof(FixedFields), fixedFields, delimiter, encoding);
+            if (method?.Length != 2 || !method.All(char.IsAsciiDigit))
+            {
+                throw new ArgumentException("Method must be a two-digit SIP command code.");
+            }
+
+            if (method == "37" && VariableFields?.ContainsKey("BV") != true)
+            {
+                throw new ArgumentException("Fee Paid requires a payment amount in SIP field BV.");
+            }
+
+            var message = new StringBuilder().Append(method).Append(fixedFields);
+            foreach (var (key, input) in VariableFields ?? [])
+            {
+                var identifier = ParameterNameMap.GetValueOrDefault(key, key);
+                var value = input?.Replace("{now}", now);
+                sip2.ValidateFieldValue("variable field identifier", identifier, delimiter, encoding);
+                sip2.ValidateFieldValue(identifier, value, delimiter, encoding);
+                if (method == "37" && identifier == "BV")
+                {
+                    if (!sip2.TryParseFeeAmount(value, ".", out var amount))
+                    {
+                        throw new ArgumentException("Enter a non-negative payment amount in SIP field BV using digits and an optional decimal point. The amount must fit exactly in decimal precision and range.");
+                    }
+
+                    value = amount.ToString(CultureInfo.InvariantCulture);
+                }
+
+                message.Append(identifier).Append(value).Append(delimiter);
+            }
+
+            return message.ToString();
         }
     }
 }

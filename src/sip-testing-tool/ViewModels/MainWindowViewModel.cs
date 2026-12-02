@@ -235,8 +235,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             NoticeStatus = SelectedNoticeStatus,
             NoticeMedium = SelectedNoticeMedium,
             NoticeType = SelectedNoticeType,
-            NoticeComment = NoticeComment,
-            DeliveryDate = DateTime.Now
+            NoticeComment = NoticeComment
         };
         var transaction = await session.ExecuteAsync(command, Fields.Copy(), inputs,
             Preferences.EncodingName, Preferences.ValidateChecksums);

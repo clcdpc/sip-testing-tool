@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 
@@ -41,7 +42,7 @@ namespace Clc.Sip
 
         public static string ToSipString(this DateTime dt)
         {
-            return dt.ToString("yyyyMMdd    HHmmss");
+            return dt.ToString("yyyyMMdd    HHmmss", CultureInfo.InvariantCulture);
         }
 
         public static string ToY_N(this bool b)

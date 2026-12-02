@@ -138,11 +138,11 @@ public sealed class CoreCommandOptionsTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
 
-            client.FeePaid(1, 2, 12.5, "patron", "pin", currencyType: "EUR", feeIdentifier: "fee", transactionId: "transaction", terminalPassword: "fee-password");
+            client.FeePaid(1, 2, 12.500m, "patron", "pin", currencyType: "EUR", feeIdentifier: "fee", transactionId: "transaction", terminalPassword: "fee-password");
             var message = server.CaptureSingleRequest(client);
 
             Assert.AreEqual("0102EUR", message.Substring(20, 7));
-            Assert.AreEqual("BV12.5|AOinstitution|AApatron|ADpin|ACfee-password|CGfee|BKtransaction|", SipRequest.VariableFields(message, fixedLength: 27));
+            Assert.AreEqual("BV12.500|AOinstitution|AApatron|ADpin|ACfee-password|CGfee|BKtransaction|", SipRequest.VariableFields(message, fixedLength: 27));
         }
         finally { CultureInfo.CurrentCulture = originalCulture; }
     }
@@ -172,6 +172,23 @@ public sealed class CoreCommandOptionsTests
         var message = server.CaptureSingleRequest(client);
 
         Assert.AreEqual("9920801.00", SipRequest.Payload(message));
+    }
+
+    [TestMethod]
+    public void StructuredFieldsAreValidatedBeforeSendingAndCustomStillSendsRawBodies()
+    {
+        using var server = new CommandProbe();
+        using var client = server.ConnectClient();
+
+        var fixedFieldError = Assert.Throws<ArgumentException>(() => client.PatronStatus("patron", "pin", languageCode: "0|0"));
+        StringAssert.Contains(fixedFieldError.Message, "language code");
+        var identifierError = Assert.Throws<ArgumentException>(() => client.AddVariableField("A|", "value"));
+        StringAssert.Contains(identifierError.Message, "identifier");
+        Assert.Throws<ArgumentOutOfRangeException>(() => client.FeePaid(1, 2, -1m, "patron", "pin"));
+
+        client.Custom("99|");
+
+        Assert.AreEqual("99|AY0AZFDAD\r", server.CaptureSingleRequest(client));
     }
 
     [TestMethod(DisplayName = "Status and login field widths are validated")]

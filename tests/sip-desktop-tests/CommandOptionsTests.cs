@@ -103,12 +103,16 @@ public sealed class CommandOptionsTests
     }
 
     [TestMethod]
-    public async Task FeeAmountsUseADecimalPointRegardlessOfUiCulture()
+    [DataRow("en-US", "12", "12")]
+    [DataRow("en-US", "1.250", "1.250")]
+    [DataRow("de-DE", "01,250", "1.250")]
+    [DataRow("en-US", "0.0000000000000000000000000001", "0.0000000000000000000000000001")]
+    public async Task FeeAmountsUseADecimalPointRegardlessOfUiCulture(string culture, string input, string expected)
     {
         var previousCulture = CultureInfo.CurrentCulture;
         try
         {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
             string? request = null;
             await using var server = new SipServer(async (stream, token) =>
             {
@@ -120,11 +124,74 @@ public sealed class CommandOptionsTests
             fields.Server = "127.0.0.1";
             fields.Port = server.Port.ToString(CultureInfo.InvariantCulture);
             await session.ConnectAsync(fields, "UTF-8", true);
-            await session.ExecuteAsync(SipCommand.FeePaid, fields, new() { FeeType = "4", PaymentType = "0", Amount = "1,25" }, "UTF-8", true);
+            await session.ExecuteAsync(SipCommand.FeePaid, fields, new() { FeeType = "4", PaymentType = "0", Amount = input }, "UTF-8", true);
             await server.Completion;
-            StringAssert.Contains(request!, "BV1.25|");
+            Assert.IsNotNull(request);
+            Assert.AreEqual($"BV{expected}", request[27..request.IndexOf('|')]);
         }
         finally { CultureInfo.CurrentCulture = previousCulture; }
+    }
+
+    [TestMethod]
+    [DataRow("en-US")]
+    [DataRow("th-TH")]
+    [DataRow("de-DE")]
+    public async Task StructuredDatesUseGregorianLocalTimeAndPreserveOptionalFields(string culture)
+    {
+        const string wireFormat = "yyyyMMdd    HHmmss";
+        const string overrideWire = "20261202    132345";
+        var blank = new string(' ', 18);
+        (SipCommand Command, int Offset, bool Override, string? Expected)[] cases =
+        [
+            (SipCommand.Checkout, 4, true, overrideWire), (SipCommand.Checkout, 4, false, blank),
+            (SipCommand.Renew, 4, true, overrideWire), (SipCommand.Renew, 4, false, blank),
+            (SipCommand.Checkin, 3, true, overrideWire), (SipCommand.Checkin, 3, false, null),
+            (SipCommand.NoticeUpdate, 4, true, overrideWire), (SipCommand.NoticeUpdate, 4, false, null)
+        ];
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            await using var server = new SipServer(async (stream, token) =>
+            {
+                foreach (var _ in cases)
+                {
+                    await ReadMessage(stream, token);
+                    await WriteMessage(stream, "941", token);
+                }
+            });
+            using var session = new SipSession();
+            var fields = SampleFields();
+            fields.Server = "127.0.0.1";
+            fields.Port = server.Port.ToString(CultureInfo.InvariantCulture);
+            await session.ConnectAsync(fields, "UTF-8", true);
+
+            foreach (var (command, offset, useDate, expected) in cases)
+            {
+                var options = CommandOptions.Create(command);
+                options.UseDate = useDate;
+                options.DateText = "2026-12-02 13:23:45";
+                var before = DateTime.Now.ToString(wireFormat, CultureInfo.InvariantCulture);
+                var transaction = await session.ExecuteAsync(command, fields, new() { Options = options }, "UTF-8", true);
+                var after = DateTime.Now.ToString(wireFormat, CultureInfo.InvariantCulture);
+                var message = transaction.Message;
+
+                Assert.IsTrue(transaction.ChecksumValid && !transaction.ConnectionReset);
+                AssertLocalTime(message.Substring(offset, 18), before, after);
+                var date = message.Substring(offset + 18, 18);
+                if (expected == null) { AssertLocalTime(date, before, after); }
+                else { Assert.AreEqual(expected, date); }
+            }
+
+            await server.Completion;
+        }
+        finally { CultureInfo.CurrentCulture = previousCulture; }
+
+        static void AssertLocalTime(string actual, string before, string after)
+        {
+            Assert.IsTrue(string.CompareOrdinal(before, actual) <= 0 && string.CompareOrdinal(actual, after) <= 0,
+                $"Expected local SIP time between '{before}' and '{after}', received '{actual}'.");
+        }
     }
 
     [TestMethod]

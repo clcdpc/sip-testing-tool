@@ -105,7 +105,7 @@ public sealed class SipSession : IDisposable
         fields = fields.Copy();
         var options = (inputs.Options ?? CommandOptions.Create(command)).Copy();
         inputs = inputs with { Options = options };
-        Validate(command, fields, inputs);
+        Validate(command, fields, inputs, out var amount);
         var usesDate = command is SipCommand.Checkout or SipCommand.Checkin or SipCommand.Renew or SipCommand.NoticeUpdate;
         var date = usesDate && options.UseDate ? DateTime.ParseExact(options.DateText, CommandOptions.DateFormat, CultureInfo.InvariantCulture) : (DateTime?)null;
         var textEncoding = Encoding.GetEncoding(encoding);
@@ -137,7 +137,7 @@ public sealed class SipSession : IDisposable
                 SipCommand.PatronStatus => connection.PatronStatus(fields.PatronBarcode, fields.PatronPin, options.TerminalPassword, options.LanguageCode.Trim()),
                 SipCommand.EndSession => connection.EndSession(fields.PatronBarcode, fields.PatronPin, options.TerminalPassword),
                 SipCommand.FeePaid => connection.FeePaid(int.Parse(inputs.FeeType), int.Parse(inputs.PaymentType),
-                    ParseAmount(inputs.Amount), fields.PatronBarcode, fields.PatronPin, options.Currency.Trim().ToUpperInvariant(),
+                    amount, fields.PatronBarcode, fields.PatronPin, options.Currency.Trim().ToUpperInvariant(),
                     inputs.FeeIdentifier, inputs.TransactionId, options.TerminalPassword),
                 SipCommand.NoticeUpdate => connection.NotificationUpdate(inputs.NoticeStatus, date ?? DateTime.Now,
                     inputs.NoticeMedium, inputs.NoticeType, fields.PatronBarcode, fields.ItemBarcode, inputs.NoticeComment, options.TerminalPassword),
@@ -179,8 +179,11 @@ public sealed class SipSession : IDisposable
         }
     }
 
-    public static void Validate(SipCommand command, SessionFields fields, CommandFields inputs)
+    public static void Validate(SipCommand command, SessionFields fields, CommandFields inputs) => Validate(command, fields, inputs, out _);
+
+    private static void Validate(SipCommand command, SessionFields fields, CommandFields inputs, out decimal amount)
     {
+        amount = 0;
         var options = inputs.Options ?? CommandOptions.Create(command);
         if (command is SipCommand.Checkout or SipCommand.Checkin or SipCommand.Renew or SipCommand.NoticeUpdate
             && options.UseDate && !DateTime.TryParseExact(options.DateText, CommandOptions.DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
@@ -217,7 +220,18 @@ public sealed class SipSession : IDisposable
                 throw new CommandValidationException(nameof(CommandFields.PaymentType), "Payment type must be a number between 0 and 99.");
             }
 
-            _ = ParseAmount(inputs.Amount);
+            var format = CultureInfo.CurrentCulture.NumberFormat;
+            var separator = format.NumberDecimalSeparator;
+            if (separator == format.NumberGroupSeparator && inputs.Amount?.Contains(separator, StringComparison.Ordinal) == true)
+            {
+                throw new CommandValidationException(nameof(CommandFields.Amount),
+                    "Enter a whole payment amount or set different decimal and grouping separators in your region settings.");
+            }
+            if (!sip2.TryParseFeeAmount(inputs.Amount, separator, out amount))
+            {
+                throw new CommandValidationException(nameof(CommandFields.Amount),
+                    $"Enter a non-negative payment amount with digits and an optional '{separator}' decimal separator, without grouping, signs, or currency symbols. The amount must fit exactly in decimal precision and range.");
+            }
             var currency = options.Currency.Trim().ToUpperInvariant();
             if (currency.Length != 3 || !currency.All(char.IsAsciiLetterUpper))
             {
@@ -260,17 +274,6 @@ public sealed class SipSession : IDisposable
         if (string.IsNullOrWhiteSpace(value)) { return null; }
         if (int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number > 0) { return number; }
         throw new CommandValidationException(field, "Item ranges must be positive numbers, or blank to omit the field.");
-    }
-
-    private static double ParseAmount(string value)
-    {
-        if (!double.TryParse(value.Replace("$", ""), NumberStyles.Number, CultureInfo.CurrentCulture, out var amount)
-            || !double.IsFinite(amount))
-        {
-            throw new CommandValidationException(nameof(CommandFields.Amount), "Payment amount must be a finite number.");
-        }
-
-        return amount;
     }
 
     public void Disconnect()

@@ -57,7 +57,7 @@ namespace sip_console
 
             foreach (var cmd in Commands.OrderBy(c => c.Sequence))
             {
-                var cmdString = cmd.ToCommandString();
+                var cmdString = cmd.ToCommandString(sip.TextEncoding);
                 var txn = sip.Custom(cmdString);
                 if (txn.ConnectionReset)
                 {
