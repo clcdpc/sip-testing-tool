@@ -109,7 +109,9 @@ Avalonia uses compact control sizes and spacing to keep all twelve commands visi
 
 Defaults retain the existing request choices: Checkin no-block is off and return location falls back to the shared Terminal (AP); Renew allows third-party renewal, no-block is off, and its date starts fourteen days ahead; language codes are `000`, currency is `USD`, login algorithms are `0`, and ACS status is `0` / `100` / `2.00`. Reset recomputes suggested dates. Blank optional fields are omitted as indicated by their tooltips; existing empty AC fields remain for commands that previously sent them. BO and BI distinguish omission from explicit N/Y. Checkin and Renew now honor the selected no-block flag.
 
-An unchecked Checkin return date or Notice delivery date uses the execution time. An unchecked Renew due date sends eighteen spaces. Selecting a calendar date preserves the entered time. Invalid dates, language/range values, payment values, algorithm identifiers and status/version widths produce a status-bar message before anything is sent. Payment amounts use a decimal point on the wire regardless of the UI culture.
+An unchecked Checkin return date or Notice delivery date uses the execution time. An unchecked Checkout or Renew due date sends eighteen spaces. Selecting a calendar date preserves the entered time. SIP dates use the Gregorian calendar and local clock time. Invalid inputs produce a status-bar message before the request is sent.
+
+For Fee Paid, enter a non-negative amount using digits and, if needed, your current region's decimal separator with digits on both sides. Grouping, signs, currency symbols and amounts that require rounding are rejected. The request uses a decimal point and preserves the entered precision. Structured fields reject the active field separator, CR, LF and NUL.
 
 The ribbon's institution (AO) and terminal (AP) values are read for each execution, so edits after connecting take effect on subsequent requests. A Checkin return-location override takes precedence over the shared AP value.
 
@@ -121,7 +123,9 @@ The Avalonia app uses cancellable asynchronous connection attempts with a **two-
 
 Both apps read through SIP's carriage-return terminator and limit each response to 1 MiB on the wire through that terminator. A trailing line feed already buffered or immediately available on the socket is retained for console regex matching. A line feed that arrives later is consumed before the next response. An incomplete or oversized response, network failure, or timeout closes the affected connection and discards its buffered data. Reconnect to run another command. The apps never replay commands automatically.
 
-The console project includes `Examples/acs-status.json`. Supply a JSON filename or inline JSON as its command-line argument. Existing field aliases, `{now}` placeholders, and success regular expressions are supported. The console allows 10 seconds to resolve the host and establish a connection, then 15 seconds per command to send the request and receive a complete response. Set `TransactionTimeoutSeconds` in the JSON to override the per-command deadline (1 to 300 seconds).
+The console project includes `Examples/acs-status.json`. Supply a JSON filename or inline JSON as its command-line argument. Existing field aliases, `{now}` placeholders, and success regular expressions are supported. For Fee Paid, set `BV` to a non-negative amount string with a decimal point if it has a fractional part. `FieldTerminator` defaults to `|` and can be set to a single character agreed with the server.
+
+The console allows 10 seconds to resolve the host and establish a connection, then 15 seconds per command to send the request and receive a complete response. Set `TransactionTimeoutSeconds` in the JSON to override the per-command deadline (1 to 300 seconds).
 
 With `CheckChecksum` enabled (the default), the client verifies the checksum against the bytes received. Missing, malformed, or incorrect checksums make the PRTG channel fail even when the response matches `SuccessRegex`. Set `CheckChecksum` to `false` for servers without checksum validation. A transport failure produces a PRTG sensor error. The desktop log retains complete responses with checksum failures for inspection.
 

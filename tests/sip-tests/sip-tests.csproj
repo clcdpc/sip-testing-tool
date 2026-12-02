@@ -7,6 +7,7 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../src/sip-console/Examples/acs-status.json" Link="acs-status.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\sip-core\sip-core.csproj" />
     <ProjectReference Include="..\..\src\sip-console\sip-console.csproj" />
   </ItemGroup>

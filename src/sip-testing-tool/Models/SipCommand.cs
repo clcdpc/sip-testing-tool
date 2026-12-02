@@ -48,7 +48,6 @@ public sealed record CommandFields
     public string FeeIdentifier { get; init; } = "";
     public string TransactionId { get; init; } = "";
     public NoticeStatus NoticeStatus { get; init; }
-    public DateTime DeliveryDate { get; init; } = DateTime.Now;
     public NoticeMedium NoticeMedium { get; init; }
     public NotificationType NoticeType { get; init; }
     public string NoticeComment { get; init; } = "";

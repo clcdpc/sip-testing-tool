@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Clc.Sip.Desktop.Models;
@@ -240,5 +241,58 @@ public sealed class SipSessionTests
                 Amount = "1.25"
             }, "UTF-8", true));
         await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExecuteAsync(SipCommand.Checkout, fields, new(), "UTF-8", true));
+    }
+
+    [TestMethod]
+    public async Task RejectedAmountsAndStructuredFieldsLeaveTheSocketUntouched()
+    {
+        await using var server = new SipServer(async (stream, token) =>
+        {
+            var request = await ReadMessage(stream, token);
+            Assert.AreEqual("9901002.00AY0AZFCA8\r", request);
+            await WriteMessage(stream, "941", token);
+        });
+        using var session = new SipSession(TimeSpan.FromSeconds(5));
+        var fields = SampleFields();
+        fields.Server = "127.0.0.1";
+        fields.Port = server.Port.ToString(CultureInfo.InvariantCulture);
+        await session.ConnectAsync(fields, "UTF-8", true);
+
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            foreach (var value in new[] { "1,25", "1,234.56", "1.2.3", "1.", ".5", "1e2", "$12", "+12", "-12",
+                "79228162514264337593543950336", "79228162514264337593543950335.1", "0.00000000000000000000000000001" })
+            {
+                var error = await Assert.ThrowsAsync<CommandValidationException>(() => session.ExecuteAsync(SipCommand.FeePaid, fields,
+                    new() { FeeType = "4", PaymentType = "0", Amount = value }, "UTF-8", true), $"Accepted amount '{value}'.");
+                Assert.AreEqual(nameof(CommandFields.Amount), error.FieldName);
+                StringAssert.Contains(error.Message, "payment amount");
+            }
+
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            var grouped = await Assert.ThrowsAsync<CommandValidationException>(() => session.ExecuteAsync(SipCommand.FeePaid, fields,
+                new() { FeeType = "4", PaymentType = "0", Amount = "1.234,56" }, "UTF-8", true));
+            Assert.AreEqual(nameof(CommandFields.Amount), grouped.FieldName);
+
+            var ambiguousCulture = (CultureInfo)CultureInfo.CurrentCulture.Clone();
+            ambiguousCulture.NumberFormat.NumberGroupSeparator = ambiguousCulture.NumberFormat.NumberDecimalSeparator;
+            CultureInfo.CurrentCulture = ambiguousCulture;
+            var ambiguous = await Assert.ThrowsAsync<CommandValidationException>(() => session.ExecuteAsync(SipCommand.FeePaid, fields,
+                new() { FeeType = "4", PaymentType = "0", Amount = "1,250" }, "UTF-8", true));
+            Assert.AreEqual(nameof(CommandFields.Amount), ambiguous.FieldName);
+        }
+        finally { CultureInfo.CurrentCulture = previousCulture; }
+
+        foreach (var value in new[] { "a|b", "a\rb", "a\nb", "a\0b" })
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => session.ExecuteAsync(SipCommand.NoticeUpdate, fields,
+                new() { NoticeComment = value }, "UTF-8", true));
+            StringAssert.Contains(error.Message, "SIP DE");
+        }
+
+        await session.ExecuteAsync(SipCommand.AcsStatus, fields, new(), "UTF-8", true);
+        await server.Completion;
     }
 }

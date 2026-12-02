@@ -148,6 +148,9 @@ internal static class SipFixedFields
         ["CQ"] = Flag("Valid patron password", "Whether the supplied patron PIN or password is valid.", "Patron password valid.", "Patron password invalid.")
     };
 
+    internal static bool HasFixedFieldWidth(string messageId, int length) =>
+        layouts.TryGetValue(messageId, out var layout) && layout.HeaderLength - 2 == length;
+
     public static int ReadDetails(string message, List<SipLogDetail> fields, out string name)
     {
         name = null;

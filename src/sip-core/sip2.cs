@@ -21,7 +21,6 @@ namespace Clc.Sip
         public string CP = "";
 
         StringBuilder messageBuilder = new StringBuilder();
-        bool _noFixed = false;
 
         public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
         public TimeSpan TransactionTimeout { get; init; } = TimeSpan.FromSeconds(15);
@@ -64,6 +63,8 @@ namespace Clc.Sip
                 return;
             }
 
+            ValidateFieldValue("variable field identifier", identifier, FieldTerminator, TextEncoding);
+            ValidateFieldValue(identifier, value, FieldTerminator, TextEncoding);
             messageBuilder.Append(identifier + value + FieldTerminator);
         }
 
@@ -74,19 +75,46 @@ namespace Clc.Sip
 
         public void AddFixedField(string value, int length)
         {
-            if (_noFixed)
+            AddFixedField(value, length, "fixed field");
+        }
+
+        private void AddFixedField(string value, int length, string field)
+        {
+            ValidateFieldValue(field, value, FieldTerminator, TextEncoding);
+            if (value.Length > length)
             {
-                return;
+                throw new ArgumentException($"SIP {field} must fit in {length} characters.");
             }
 
             messageBuilder.Append(value.PadRight(length));
         }
 
+        public static void ValidateFieldValue(string field, string value, char delimiter, Encoding encoding, string fixedHeaderCommand = null)
+        {
+            bool ContainsFraming(string text)
+            {
+                if (text.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
+                {
+                    return true;
+                }
+
+                // A custom separator does not end a field inside a known fixed-width ASCII header.
+                return text.Contains(delimiter) && (delimiter == FieldTerminator || fixedHeaderCommand == null
+                    || !Helpers.SipFixedFields.HasFixedFieldWidth(fixedHeaderCommand, text.Length) || !text.All(char.IsAscii));
+            }
+
+            // Legacy encodings can map a distinct character to a delimiter on the wire.
+            if (!string.IsNullOrEmpty(value) && (ContainsFraming(value) || ContainsFraming(encoding.GetString(encoding.GetBytes(value)))))
+            {
+                throw new ArgumentException($"SIP {field} contains a reserved field separator, line break, or NUL character.");
+            }
+        }
+
         public void NewMessage(string code)
         {
             messageBuilder.Clear();
+            ValidateFieldValue("command code", code, FieldTerminator, TextEncoding);
             messageBuilder.Append(code);
-            _noFixed = false;
         }
 
         public void Connect() => ConnectAsync().GetAwaiter().GetResult();
@@ -160,7 +188,7 @@ namespace Clc.Sip
         public SipTransaction PatronStatus(string patronBarcode, string patronPIN, string terminalPassword = "", string languageCode = null)
         {
             NewMessage("23");
-            AddFixedField(languageCode ?? language, 3);
+            AddFixedField(languageCode ?? language, 3, "language code");
             AddFixedField(DateTime.Now.ToSipString(), 18);
             AddVariableField("AO", AO);
             AddVariableField("AA", patronBarcode);
@@ -182,7 +210,7 @@ namespace Clc.Sip
             summary["unavail"] = "     Y";
 
             NewMessage("63");
-            AddFixedField(languageCode ?? language, 3);
+            AddFixedField(languageCode ?? language, 3, "language code");
             AddFixedField(DateTime.Now.ToSipString(), 18);
             AddFixedField(summary[type], 10);
             AddVariableField("AO", AO);
@@ -198,8 +226,8 @@ namespace Clc.Sip
         public SipTransaction ItemCheckOut(string patronBarcode, string patronPIN, string itemBarcode, DateTime? dueDate = null, string renewalOk = "Y", string itemProperties = "", string feeAcknowledged = "N", string noBlock = "N", string cancel = "", string terminalPassword = "")
         {
             NewMessage("11");
-            AddFixedField(renewalOk, 1);
-            AddFixedField(noBlock, 1);
+            AddFixedField(renewalOk, 1, "renewal allowed flag");
+            AddFixedField(noBlock, 1, "no-block flag");
             AddFixedField(DateTime.Now.ToSipString(), 18);
             AddFixedField(dueDate.HasValue ? dueDate.Value.ToSipString() : "", 18);
             AddVariableField("AO", AO);
@@ -228,8 +256,8 @@ namespace Clc.Sip
         public SipTransaction Renew(string patronBarcode, string patronPIN, DateTime? dueDate, string itemBarcode, string title = "", string itemProperties = "", string thirdPartyAllowed = "Y", string noBlock = "N", string feeAcknowledged = "", string terminalPassword = "")
         {
             NewMessage("29");
-            AddFixedField(thirdPartyAllowed, 1);
-            AddFixedField(noBlock, 1);
+            AddFixedField(thirdPartyAllowed, 1, "third-party allowed flag");
+            AddFixedField(noBlock, 1, "no-block flag");
             AddFixedField(DateTime.Now.ToSipString(), 18);
             AddFixedField(dueDate.HasValue ? dueDate.Value.ToSipString() : "", 18);
             AddVariableField("AO", AO);
@@ -260,7 +288,7 @@ namespace Clc.Sip
         public SipTransaction ItemCheckIn(string itemBarcode, DateTime? returnDate = null, string returnLocation = "", string itemProperties = "", string noBlock = "N", string cancel = "", string terminalPassword = "")
         {
             NewMessage("09");
-            AddFixedField(noBlock, 1);
+            AddFixedField(noBlock, 1, "no-block flag");
             AddFixedField(DateTime.Now.ToSipString(), 18);
             AddFixedField(returnDate.HasValue ? returnDate.Value.ToSipString() : DateTime.Now.ToSipString(), 18);
             AddVariableField("AP", returnLocation == "" ? AP : returnLocation);
@@ -273,13 +301,41 @@ namespace Clc.Sip
             return SendMessage();
         }
 
-        public SipTransaction FeePaid(int feeType, int paymentType, double feeAmount, string patronBarcode, string patronPIN, string currencyType = "USD", string feeIdentifier = "", string transactionId = "", string terminalPassword = "")
+        public static bool TryParseFeeAmount(string value, string decimalSeparator, out decimal amount)
         {
+            amount = 0;
+            var parts = value?.Trim().Split(decimalSeparator, StringSplitOptions.None);
+            if (parts == null || parts.Length > 2 || parts.Any(part => part.Length == 0 || !part.All(char.IsAsciiDigit)))
+            {
+                return false;
+            }
+
+            var whole = parts[0].TrimStart('0');
+            var normalized = whole.Length == 0 ? "0" : whole;
+            if (parts.Length == 2)
+            {
+                normalized += "." + parts[1];
+            }
+
+            // Decimal.TryParse can round excess digits. Require the exact entered precision.
+            if (decimal.TryParse(normalized, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed)
+                && parsed.ToString(CultureInfo.InvariantCulture) == normalized)
+            {
+                amount = parsed;
+                return true;
+            }
+
+            return false;
+        }
+
+        public SipTransaction FeePaid(int feeType, int paymentType, decimal feeAmount, string patronBarcode, string patronPIN, string currencyType = "USD", string feeIdentifier = "", string transactionId = "", string terminalPassword = "")
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(feeAmount);
             NewMessage("37");
             AddFixedField(DateTime.Now.ToSipString(), 18);
-            AddFixedField(feeType.ToString("00"), 2);
-            AddFixedField(paymentType.ToString("00"), 2);
-            AddFixedField(currencyType, 3);
+            AddFixedField(feeType.ToString("00", CultureInfo.InvariantCulture), 2, "fee type");
+            AddFixedField(paymentType.ToString("00", CultureInfo.InvariantCulture), 2, "payment type");
+            AddFixedField(currencyType, 3, "currency code");
             AddVariableField("BV", feeAmount.ToString(CultureInfo.InvariantCulture));
             AddVariableField("AO", AO);
             AddVariableField("AA", patronBarcode);
