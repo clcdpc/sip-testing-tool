@@ -27,6 +27,9 @@
       <PublishDir>$(ReleaseStagingDir)</PublishDir>
     </PropertyGroup>
   </Target>
+  <Target Name="CheckAppImagePackagingPrerequisites" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(CreateDesktopPackage)' == 'true' and '$(RuntimeIdentifier)' == 'linux-x64'">
+    <Exec Command="bash &quot;$(SipRepositoryDirectory)build/PackageAppImage.sh&quot; --check-prerequisites" />
+  </Target>
   <Target Name="PackageDesktopRelease" AfterTargets="Publish" DependsOnTargets="ResolveReleasePublishPaths" Condition="'$(CreateDesktopPackage)' == 'true'">
     <!-- Appending a dot keeps a trailing Windows slash from escaping a closing quote. -->
     <Exec Command="pwsh -NoProfile -File &quot;$(SipRepositoryDirectory)build/PackageDesktop.ps1&quot; -RuntimeIdentifier &quot;$(RuntimeIdentifier)&quot; -PublishDirectory &quot;$(ReleaseStagingDir).&quot; -OutputDirectory &quot;$(ReleaseOutputDir).&quot; -Version &quot;$(Version)&quot;" />

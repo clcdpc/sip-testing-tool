@@ -1,6 +1,29 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
+$workflow = Get-Content -LiteralPath (Join-Path $repository '.github/workflows/release.yml') -Raw
+$readOnly, $publication = $workflow -csplit '(?m)^  release:\r?$'
+$static, $publish = $publication -csplit '(?m)^      - name: Publish with GitHub-native digests\r?$'
+if ($readOnly -cnotmatch '(?m)^permissions:\r?\n  contents: read\r?$' -or $readOnly -cmatch '(?m)^ +permissions:') {
+    throw 'Release builds and executable verification must inherit only contents: read.'
+}
+if ($static -cnotmatch '(?m)^    needs: \[version, build\]\r?$' -or $static -cmatch '(?m)^    if:' -or
+    $static -cnotmatch '(?m)^    permissions:\r?\n      contents: write\r?$' -or
+    [regex]::Matches($publication, '(?m)^ +permissions:').Count -ne 1) {
+    throw 'Publication must require successful builds and use only contents: write.'
+}
+if ($readOnly -cnotmatch '(?s)run: xvfb-run --auto-servernum bash build/TestAppImage\.sh .*?uses: actions/upload-artifact@' -or
+    $static -cnotmatch '(?s)uses: actions/download-artifact@.*?digest-mismatch: error.*?\./build/VerifyDesktopRelease\.ps1' -or
+    $publication -cmatch 'TestAppImage\.sh|--appimage-extract') {
+    throw 'Executable startup must precede artifact upload and publication must verify packages statically.'
+}
+if (($readOnly + $static) -cmatch 'GH_TOKEN|GITHUB_TOKEN|github\.token|secrets\.' -or
+    $publish -cnotmatch '(?m)^          GH_TOKEN: \$\{\{ github\.token \}\}\r?$' -or
+    $publish -cnotmatch '(?m)^        run: \./build/PublishDesktopRelease\.ps1 ') {
+    throw 'The publication token must only be passed to the publication step.'
+}
+Write-Host 'Verified release workflow permissions, job dependencies and verification order.'
+
 $cases = Get-Content -LiteralPath (Join-Path $repository 'tests/release-version-cases.json') -Raw | ConvertFrom-Json
 foreach ($case in $cases) {
     foreach ($tag in @($false, $true)) {
@@ -37,7 +60,9 @@ function Assert-InvalidPackageFiles {
     param([string]$ValidDirectory, [string]$RuntimeIdentifier, [string]$Version)
     $package = @(Get-ChildItem -LiteralPath $ValidDirectory -File)
     if ($package.Count -ne 1 -or $package[0].Extension -eq '.sha256') { throw 'Packaging must produce exactly one package without a sidecar.' }
-    foreach ($scenario in @('missing', 'empty', 'malformed', 'wrong-name', 'extra-sidecar', 'extra-hidden-file')) {
+    $scenarios = @('missing', 'empty', 'malformed', 'wrong-name', 'extra-sidecar', 'extra-hidden-file')
+    if ($RuntimeIdentifier -eq 'win-x64') { $scenarios += 'invalid-windows-exe' }
+    foreach ($scenario in $scenarios) {
         $output = [IO.Directory]::CreateDirectory("$ValidDirectory-invalid-$scenario").FullName
         $asset = Join-Path $output $package[0].Name
         [IO.File]::Copy($package[0].FullName, $asset)
@@ -45,6 +70,14 @@ function Assert-InvalidPackageFiles {
             'missing' { [IO.File]::Delete($asset) }
             'empty' { [IO.File]::WriteAllText($asset, '') }
             'malformed' { [IO.File]::WriteAllText($asset, 'This is not an archive or AppImage.') }
+            'invalid-windows-exe' {
+                [IO.File]::Delete($asset)
+                $zip = [IO.Compression.ZipFile]::Open($asset, [IO.Compression.ZipArchiveMode]::Create)
+                try {
+                    $stream = $zip.CreateEntry('sip-testing-tool.exe').Open()
+                    try { $stream.WriteByte(1) } finally { $stream.Dispose() }
+                } finally { $zip.Dispose() }
+            }
             'wrong-name' { [IO.File]::Move($asset, (Join-Path $output 'incorrect-version.zip')) }
             'extra-sidecar' { [IO.File]::WriteAllText("$asset.sha256", 'obsolete checksum') }
             'extra-hidden-file' {
@@ -86,7 +119,7 @@ try {
             }
             $assembly = Join-Path $scratch.FullName "$version-$includeRevision.dll"
             $source = '[assembly: System.Reflection.AssemblyInformationalVersion("{0}")] public sealed class Fixture{1}{2} {{}}' -f $informationalVersion, $assemblies.Count, $includeRevision
-            Add-Type -TypeDefinition $source -OutputAssembly $assembly
+            Add-Type -TypeDefinition $source -OutputAssembly $assembly -CompilerOptions '/platform:x64'
             $assemblies[$version] = $assembly
             & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -ApplicationPath $assembly -Version $version
         }
@@ -163,69 +196,85 @@ try {
     }
     Restore-LinuxPublishFixture
     if ($IsLinux) {
-        # A normal dotnet publish creates the packager's scratch parent first.
-        $null = [IO.Directory]::CreateDirectory((Join-Path $repository 'artifacts/avalonia'))
-        foreach ($version in @('0.0.0-dev', '3.0.0-beta.10+build.001')) {
-            [IO.File]::Copy($assemblies[$version], (Join-Path $linuxPublish 'sip-testing-tool.dll'), $true)
-            $output = Join-Path $scratch.FullName "linux-$version"
-            & (Join-Path $PSScriptRoot 'PackageDesktop.ps1') -RuntimeIdentifier linux-x64 -PublishDirectory $linuxPublish -OutputDirectory $output -Version $version
-            & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier linux-x64 -Version $version
-            Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier linux-x64 -Version $version
-        }
-        # Bypass the PowerShell packager's guards to exercise the packaged-byte checks.
-        foreach ($scenario in @('wrong-application-version', 'wrong-metadata-version', 'missing-runtime', 'framework-dependent', 'dotnet-launcher')) {
-            Restore-LinuxPublishFixture
+        # The inert ELF prefix lets static verification run without a live tool download.
+        $prefix = [byte[]]::new(128)
+        $apphost.CopyTo($prefix, 0)
+        ([byte[]](0x41, 0x49, 2)).CopyTo($prefix, 8)
+        $prefix[40] = 64 # Section table offset.
+        $prefix[58] = 64 # Section entry size.
+        $prefix[60] = 1  # Section count.
+        $appDir = Join-Path $scratch.FullName 'AppDir'
+        $appBin = [IO.Directory]::CreateDirectory((Join-Path $appDir 'usr/bin')).FullName
+        $launcherPath = Join-Path $appDir 'AppRun'
+        $launcher = @('#!/bin/sh', 'app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
+            'exec "$app_dir/usr/bin/sip-testing-tool" "$@"') -join [char]10
+        $launcherProbe = Join-Path $scratch.FullName 'artifact-script-ran'
+        [IO.File]::WriteAllText((Join-Path $appDir 'sip-testing-tool.png'), 'icon fixture')
+        $squash = Join-Path $scratch.FullName 'fixture.squashfs'
+        foreach ($scenario in @('valid', 'wrong-application-version', 'wrong-metadata-version', 'missing-runtime',
+            'framework-dependent', 'dotnet-launcher', 'artifact-script', 'linked-runtime', 'invalid-squashfs')) {
+            Copy-Item -Path "$linuxPublish/*" -Destination $appBin -Force
             $version = '3.0.0-beta.10+build.001'
             $payloadVersion = if ($scenario -eq 'wrong-application-version') { '0.0.0-dev' } else { $version }
             $metadataVersion = if ($scenario -eq 'wrong-metadata-version') { '9.9.9' } else { $version }
-            [IO.File]::Copy($assemblies[$payloadVersion], (Join-Path $linuxPublish 'sip-testing-tool.dll'), $true)
-            if ($scenario -eq 'missing-runtime') { [IO.File]::Delete((Join-Path $linuxPublish 'libcoreclr.so')) }
-            if ($scenario -eq 'framework-dependent') {
-                [IO.File]::WriteAllText((Join-Path $linuxPublish 'sip-testing-tool.runtimeconfig.json'), $frameworkDependentConfig)
+            [IO.File]::Copy($assemblies[$payloadVersion], (Join-Path $appBin 'sip-testing-tool.dll'), $true)
+            $launcherText = $launcher
+            switch ($scenario) {
+                'missing-runtime' { [IO.File]::Delete((Join-Path $appBin 'libcoreclr.so')) }
+                'framework-dependent' {
+                    [IO.File]::WriteAllText((Join-Path $appBin 'sip-testing-tool.runtimeconfig.json'), $frameworkDependentConfig)
+                }
+                'dotnet-launcher' {
+                    $launcherText = $launcher.Replace('exec "$app_dir/usr/bin/sip-testing-tool" "$@"', 'exec dotnet "$app_dir/usr/bin/sip-testing-tool.dll" "$@"')
+                }
+                'artifact-script' {
+                    $launcherText = @('#!/bin/sh', "printf ran > '$launcherProbe'") -join [char]10
+                }
+                'linked-runtime' {
+                    $library = Join-Path $appBin 'libcoreclr.so'
+                    [IO.File]::Delete($library)
+                    [IO.File]::CreateSymbolicLink($library, (Join-Path $linuxPublish 'libcoreclr.so')) | Out-Null
+                }
             }
+            [IO.File]::WriteAllText($launcherPath, $launcherText + [char]10)
+            [IO.File]::WriteAllLines((Join-Path $appDir 'sip-testing-tool.desktop'), @('[Desktop Entry]',
+                'Type=Application', 'Name=SIP Testing Tool', 'Exec=sip-testing-tool', 'Icon=sip-testing-tool',
+                'Categories=Utility;Development;', 'Terminal=false', "X-AppImage-Version=$metadataVersion"))
+            & chmod +x $launcherPath (Join-Path $appBin 'sip-testing-tool')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not set fixture executable modes.' }
             $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $scenario)).FullName
             $asset = Join-Path $output "SIP-Testing-Tool_linux-x64_v$version.AppImage"
-            & bash (Join-Path $PSScriptRoot 'PackageAppImage.sh') $linuxPublish $asset $metadataVersion
-            if ($LASTEXITCODE -ne 0) { throw 'Could not build the invalid AppImage fixture.' }
-            if ($scenario -eq 'dotnet-launcher') {
-                $fixture = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName 'launcher-fixture')).FullName
-                Push-Location -LiteralPath $fixture
-                try {
-                    & $asset --appimage-extract > $null
-                    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the launcher fixture.' }
-                } finally { Pop-Location }
-                $appDir = Join-Path $fixture 'squashfs-root'
-                $launcherPath = Join-Path $appDir 'AppRun'
-                $launcher = (Get-Content -LiteralPath $launcherPath -Raw).Replace('exec "$app_dir/usr/bin/sip-testing-tool" "$@"', 'exec dotnet "$app_dir/usr/bin/sip-testing-tool.dll" "$@"')
-                [IO.File]::WriteAllText($launcherPath, $launcher)
-                $tools = Join-Path $repository 'artifacts/tools/appimage'
-                $previousArch = $env:ARCH
-                $previousExtractAndRun = $env:APPIMAGE_EXTRACT_AND_RUN
-                $env:ARCH = 'x86_64'
-                $env:APPIMAGE_EXTRACT_AND_RUN = '1'
-                try {
-                    & (Join-Path $tools 'appimagetool-1.9.1-x86_64.AppImage') --runtime-file (Join-Path $tools 'runtime-20251108-x86_64') --no-appstream $appDir $asset
-                    if ($LASTEXITCODE -ne 0) { throw 'Could not repackage the launcher fixture.' }
-                } finally {
-                    $env:ARCH = $previousArch
-                    $env:APPIMAGE_EXTRACT_AND_RUN = $previousExtractAndRun
-                }
+            if ($scenario -eq 'invalid-squashfs') {
+                [IO.File]::WriteAllText($squash, 'hsqs-invalid-squashfs')
+            } else {
+                & mksquashfs $appDir $squash -noappend -no-progress -processors 1 > $null
+                if ($LASTEXITCODE -ne 0) { throw 'Could not build the AppImage fixture payload.' }
+            }
+            [IO.File]::WriteAllBytes($asset, $prefix + [IO.File]::ReadAllBytes($squash))
+            $expectedError = switch ($scenario) {
+                'valid' { $null }
+                'missing-runtime' { '*libcoreclr.so*' }
+                'framework-dependent' { '*self-contained runtime configuration*' }
+                'dotnet-launcher' { '*AppRun*' }
+                'artifact-script' { '*AppRun*' }
+                'linked-runtime' { '*Unexpected symbolic link*' }
+                'invalid-squashfs' { '*SquashFS payload*' }
+                default { '*version*' }
             }
             $rejected = $false
             try {
                 & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier linux-x64 -Version $version
             } catch {
-                $expectedError = switch ($scenario) {
-                    'missing-runtime' { '*libcoreclr.so*' }
-                    'framework-dependent' { '*self-contained runtime configuration*' }
-                    'dotnet-launcher' { '*AppRun*' }
-                    default { '*version*' }
-                }
-                if ($_.Exception.Message -notlike $expectedError) { throw }
+                if (-not $expectedError -or $_.Exception.Message -notlike $expectedError) { throw }
                 $rejected = $true
             }
-            if (-not $rejected) { throw "Accepted an invalid Linux package: $scenario" }
+            if ($expectedError -and -not $rejected) { throw "Accepted an invalid Linux package: $scenario" }
+            if (Test-Path -LiteralPath $launcherProbe) { throw 'Static verification ran the artifact launcher.' }
+            if ($scenario -eq 'valid') { Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier linux-x64 -Version $version }
+            if ($scenario -eq 'linked-runtime') { [IO.File]::Delete($library) }
         }
+        & bash (Join-Path $PSScriptRoot 'TestAppImagePackaging.sh')
+        if ($LASTEXITCODE -ne 0) { throw 'AppImage packaging prerequisite and cache tests failed.' }
     }
     # Every platform must reject a packaging version different from the compiled payload,
     # before invoking platform-specific packaging tools or writing a download.
