@@ -160,6 +160,10 @@ if ($RuntimeIdentifier -eq 'win-x64') {
                 if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                     throw "Unexpected symbolic link in AppImage payload: $path"
                 }
+                if ($path -cin 'AppRun', 'sip-testing-tool.desktop') {
+                    & test -f $entry.FullName
+                    if ($LASTEXITCODE -ne 0) { throw "Expected a regular AppImage file: $path" }
+                }
             }
             & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory (Join-Path $appDir 'usr/bin') -RejectSymbolicLinks
             foreach ($executable in @('AppRun', 'usr/bin/sip-testing-tool')) {
@@ -184,7 +188,7 @@ if ($RuntimeIdentifier -eq 'win-x64') {
                 }
             }
             Assert-DesktopApplicationVersion -ApplicationPath (Join-Path $appDir 'usr/bin/sip-testing-tool.dll') -Version $Version
-            $metadata = @(Get-Content -LiteralPath (Join-Path $appDir 'sip-testing-tool.desktop') | Where-Object { $_.StartsWith('X-AppImage-Version=', [StringComparison]::Ordinal) })
+            $metadata = @($desktop | Where-Object { $_.StartsWith('X-AppImage-Version=', [StringComparison]::Ordinal) })
             if ($metadata.Count -ne 1 -or $metadata[0] -cne "X-AppImage-Version=$Version") {
                 throw 'The AppImage version metadata does not match the release version.'
             }

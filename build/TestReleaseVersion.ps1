@@ -206,13 +206,15 @@ try {
         $appDir = Join-Path $scratch.FullName 'AppDir'
         $appBin = [IO.Directory]::CreateDirectory((Join-Path $appDir 'usr/bin')).FullName
         $launcherPath = Join-Path $appDir 'AppRun'
+        $desktopPath = Join-Path $appDir 'sip-testing-tool.desktop'
         $launcher = @('#!/bin/sh', 'app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)',
             'exec "$app_dir/usr/bin/sip-testing-tool" "$@"') -join [char]10
         $launcherProbe = Join-Path $scratch.FullName 'artifact-script-ran'
         [IO.File]::WriteAllText((Join-Path $appDir 'sip-testing-tool.png'), 'icon fixture')
         $squash = Join-Path $scratch.FullName 'fixture.squashfs'
         foreach ($scenario in @('valid', 'wrong-application-version', 'wrong-metadata-version', 'missing-runtime',
-            'framework-dependent', 'dotnet-launcher', 'artifact-script', 'linked-runtime', 'invalid-squashfs')) {
+            'framework-dependent', 'dotnet-launcher', 'artifact-script', 'linked-runtime',
+            'launcher-directory', 'desktop-directory', 'invalid-squashfs')) {
             Copy-Item -Path "$linuxPublish/*" -Destination $appBin -Force
             $version = '3.0.0-beta.10+build.001'
             $payloadVersion = if ($scenario -eq 'wrong-application-version') { '0.0.0-dev' } else { $version }
@@ -237,11 +239,19 @@ try {
                 }
             }
             [IO.File]::WriteAllText($launcherPath, $launcherText + [char]10)
-            [IO.File]::WriteAllLines((Join-Path $appDir 'sip-testing-tool.desktop'), @('[Desktop Entry]',
+            [IO.File]::WriteAllLines($desktopPath, @('[Desktop Entry]',
                 'Type=Application', 'Name=SIP Testing Tool', 'Exec=sip-testing-tool', 'Icon=sip-testing-tool',
                 'Categories=Utility;Development;', 'Terminal=false', "X-AppImage-Version=$metadataVersion"))
             & chmod +x $launcherPath (Join-Path $appBin 'sip-testing-tool')
             if ($LASTEXITCODE -ne 0) { throw 'Could not set fixture executable modes.' }
+            $metadataDirectory = switch ($scenario) {
+                'launcher-directory' { $launcherPath }
+                'desktop-directory' { $desktopPath }
+            }
+            if ($metadataDirectory) {
+                [IO.File]::Delete($metadataDirectory)
+                [IO.Directory]::CreateDirectory($metadataDirectory) | Out-Null
+            }
             $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $scenario)).FullName
             $asset = Join-Path $output "SIP-Testing-Tool_linux-x64_v$version.AppImage"
             if ($scenario -eq 'invalid-squashfs') {
@@ -258,6 +268,8 @@ try {
                 'dotnet-launcher' { '*AppRun*' }
                 'artifact-script' { '*AppRun*' }
                 'linked-runtime' { '*Unexpected symbolic link*' }
+                'launcher-directory' { 'Expected a regular AppImage file: AppRun' }
+                'desktop-directory' { 'Expected a regular AppImage file: sip-testing-tool.desktop' }
                 'invalid-squashfs' { '*SquashFS payload*' }
                 default { '*version*' }
             }
@@ -272,6 +284,7 @@ try {
             if (Test-Path -LiteralPath $launcherProbe) { throw 'Static verification ran the artifact launcher.' }
             if ($scenario -eq 'valid') { Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier linux-x64 -Version $version }
             if ($scenario -eq 'linked-runtime') { [IO.File]::Delete($library) }
+            if ($metadataDirectory) { [IO.Directory]::Delete($metadataDirectory) }
         }
         & bash (Join-Path $PSScriptRoot 'TestAppImagePackaging.sh')
         if ($LASTEXITCODE -ne 0) { throw 'AppImage packaging prerequisite and cache tests failed.' }
