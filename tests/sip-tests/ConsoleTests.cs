@@ -107,6 +107,18 @@ public sealed class ConsoleTests
     }
 
     [TestMethod]
+    public void PrtgShowsTheFailureReasonForANumberedChannel()
+    {
+        var command = new SipConsoleCommand { Name = "Branch #2 status", SuccessRegex = "^98N" };
+
+        var root = XDocument.Parse(ConsoleProgram.FormatResults([new SipResponse(command, "98Y", 0)])).Root;
+
+        Assert.AreEqual(command.Name, root.Element("result").Element("channel").Value);
+        Assert.AreEqual("0", root.Element("result").Element("value").Value);
+        Assert.AreEqual("Branch No. 2 status failed. The response did not match the success expression.", root.Element("text").Value);
+    }
+
+    [TestMethod]
     public void PrtgSummaryTruncationDoesNotSplitAnEmoji()
     {
         var name = new string('x', 1996) + "\U0001F642";

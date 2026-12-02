@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Clc.Sip;
 
@@ -48,6 +50,40 @@ public sealed class SipResponseReaderTests
         Assert.AreEqual(1, stream.ReadCount);
         Assert.AreEqual("98B\r", (await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token)).Text);
         Assert.AreEqual(totalReads, stream.ReadCount);
+    }
+
+    [TestMethod]
+    [DataRow("\n98B\r")]
+    [DataRow("98B\r")]
+    [DataRow("")]
+    public async Task ACarriageReturnAtTheFourKiBBoundaryPreservesQueuedBytes(string queuedTail)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, deadline.Token);
+        using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+
+        var frame = new string('A', 4095) + '\r';
+        var bytes = Encoding.UTF8.GetBytes(frame + queuedTail);
+        await peer.GetStream().WriteAsync(bytes, deadline.Token);
+        while (client.Available < bytes.Length)
+        {
+            await Task.Delay(1, deadline.Token);
+        }
+
+        var reader = new SipResponseReader();
+        var stream = client.GetStream();
+        var first = await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token);
+        Assert.AreEqual(queuedTail.StartsWith('\n') ? frame + '\n' : frame, first.Text);
+
+        if (queuedTail.Length == 0)
+        {
+            await peer.GetStream().WriteAsync("\n98B\r"u8.ToArray(), deadline.Token);
+        }
+
+        Assert.AreEqual("98B\r", (await reader.ReadAsync(stream, Encoding.UTF8, deadline.Token)).Text);
     }
 
     [TestMethod]

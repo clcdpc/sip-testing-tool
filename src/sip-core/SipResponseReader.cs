@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text;
 
 namespace Clc.Sip;
@@ -59,17 +60,11 @@ internal sealed class SipResponseReader
                 response.Append(character);
                 if (character == '\r')
                 {
-                    // Preserve a co-read LF for existing regexes without waiting beyond CR.
-                    skipLineFeed = true;
-                    if (offset < end)
+                    var hasLineFeed = await TryConsumeLineFeedAsync(stream, encoding, cancellationToken).ConfigureAwait(false);
+                    skipLineFeed = !hasLineFeed;
+                    if (hasLineFeed)
                     {
-                        var lineFeed = encoding.GetBytes("\n");
-                        if (buffer.AsSpan(offset, end - offset).StartsWith(lineFeed))
-                        {
-                            response.Append('\n');
-                            offset += lineFeed.Length;
-                            skipLineFeed = false;
-                        }
+                        response.Append('\n');
                     }
 
                     return (response.ToString(), checksumPrefixSum);
@@ -80,6 +75,37 @@ internal sealed class SipResponseReader
             {
                 throw new IOException("The SIP response exceeded the 1 MiB limit.");
             }
+        }
+    }
+
+    private async ValueTask<bool> TryConsumeLineFeedAsync(Stream stream, Encoding encoding, CancellationToken cancellationToken)
+    {
+        var lineFeed = encoding.GetBytes("\n");
+        while (true)
+        {
+            var unread = buffer.AsSpan(offset, end - offset);
+            if (unread.StartsWith(lineFeed))
+            {
+                offset += lineFeed.Length;
+                return true;
+            }
+
+            // CR has already completed the response. Read optional LF bytes only when queued.
+            if (!lineFeed.AsSpan().StartsWith(unread) || stream is not NetworkStream { DataAvailable: true })
+            {
+                return false;
+            }
+
+            unread.CopyTo(buffer);
+            offset = 0;
+            end = unread.Length;
+            var count = await stream.ReadAsync(buffer.AsMemory(end, lineFeed.Length - end), cancellationToken).ConfigureAwait(false);
+            if (count == 0)
+            {
+                return false;
+            }
+
+            end += count;
         }
     }
 }

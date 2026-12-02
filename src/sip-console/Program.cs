@@ -27,7 +27,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", LimitSensorText(ex.Message))));
+            Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", FormatSensorText(ex.Message))));
             return 1;
         }
     }
@@ -51,13 +51,15 @@ public static class Program
 
         if (failures.Count > 0)
         {
-            output.Add(new XElement("text", LimitSensorText(string.Join(" ", failures))));
+            output.Add(new XElement("text", FormatSensorText(string.Join(" ", failures))));
         }
         return output.ToString();
     }
 
-    private static string LimitSensorText(string text)
+    private static string FormatSensorText(string text)
     {
+        // PRTG clips sensor messages at a number sign.
+        text = text.Replace("#", "No. ");
         if (text.Length <= MaximumSensorTextLength)
         {
             return text;
