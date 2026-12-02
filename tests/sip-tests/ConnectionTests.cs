@@ -39,6 +39,17 @@ public sealed class ConnectionTests
         Assert.AreEqual("", txn.Response);
     }
 
+    [TestMethod]
+    public void ClosingAfterAChecksummedPrefixRejectsTheIncompleteResponse()
+    {
+        var (transaction, _) = Exchange("98YAY0AZFDD1");
+
+        Assert.IsTrue(transaction.ConnectionReset);
+        Assert.IsFalse(transaction.ChecksumValid);
+        Assert.AreEqual(string.Empty, transaction.Response);
+        StringAssert.Contains(transaction.TransportError, "before sending a complete response");
+    }
+
     [TestMethod(DisplayName = "Peer resets connection")]
     public void PeerResettingConnectionReturnsResetTransaction()
     {
@@ -75,6 +86,116 @@ public sealed class ConnectionTests
         var txn = sip.Custom("AB\u00e9");
         Assert.AreEqual("AB\u00e9AY0AZFD2F\r", server.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
         Assert.AreEqual("98\u00e9AY0AZ0000\r", txn.Response);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OneDeadlineAppliesToSilentAndDrippingServers(bool drip)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        listener.Start();
+        using var sip = new sip2("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port)
+        {
+            TransactionTimeout = TimeSpan.FromSeconds(1)
+        };
+        await sip.ConnectAsync(deadline.Token);
+        using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+        var transaction = Task.Run(() => sip.Custom("99", deadline.Token));
+        _ = SipRequest.ReadFrom(peer);
+
+        using var stopDrip = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var writes = 0;
+        var producer = drip ? WritePartialResponse() : Task.CompletedTask;
+        try
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(() => transaction.WaitAsync(deadline.Token));
+            StringAssert.Contains(error.Message, "receiving a complete response");
+            Assert.IsFalse(sip.IsConnected());
+        }
+        finally
+        {
+            await stopDrip.CancelAsync();
+            await producer;
+        }
+        if (drip)
+        {
+            Assert.IsTrue(writes >= 2, "The deadline expired before the server sent multiple fragments.");
+        }
+
+        async Task WritePartialResponse()
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(30));
+            byte[] fragment = [(byte)'A'];
+            try
+            {
+                do
+                {
+                    await peer.GetStream().WriteAsync(fragment, stopDrip.Token);
+                    writes++;
+                } while (await timer.WaitForNextTickAsync(stopDrip.Token));
+            }
+            catch (OperationCanceledException) when (stopDrip.IsCancellationRequested) { }
+            catch (IOException) { } // The client closes the socket when its deadline expires.
+        }
+    }
+
+    [TestMethod]
+    public async Task CancellationWhileOnTheWireClosesTheConnection()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        listener.Start();
+        using var sip = new sip2("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+        await sip.ConnectAsync(deadline.Token);
+        using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+        var transaction = Task.Run(() => sip.Custom("99", cancellation.Token));
+        StringAssert.StartsWith(SipRequest.ReadFrom(peer), "99");
+        await cancellation.CancelAsync();
+
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => transaction.WaitAsync(deadline.Token));
+        Assert.AreEqual(cancellation.Token, error.CancellationToken);
+        Assert.IsFalse(sip.IsConnected());
+        Assert.AreEqual(0, await peer.GetStream().ReadAsync(new byte[1], deadline.Token));
+    }
+
+    [TestMethod]
+    public async Task ReconnectingAfterATimeoutCannotConsumeTheOldResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        listener.Start();
+        using var sip = new sip2("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port)
+        {
+            TransactionTimeout = TimeSpan.FromSeconds(1)
+        };
+        await sip.ConnectAsync(deadline.Token);
+        using var oldPeer = await listener.AcceptTcpClientAsync(deadline.Token);
+        var stream = oldPeer.GetStream();
+        var first = Task.Run(() => sip.Custom("99", deadline.Token));
+        StringAssert.StartsWith(SipRequest.ReadFrom(oldPeer), "99");
+        await stream.WriteAsync("98OLDAY0AZ0000"u8.ToArray(), deadline.Token);
+        await Assert.ThrowsAsync<TimeoutException>(() => first.WaitAsync(deadline.Token));
+        Assert.IsFalse(sip.IsConnected());
+        Assert.IsTrue(sip.AcsStatus().ConnectionReset);
+        Assert.AreEqual(0, await stream.ReadAsync(new byte[1], deadline.Token), "The old socket must close without replaying a request.");
+
+        await sip.ConnectAsync(deadline.Token);
+        using var newPeer = await listener.AcceptTcpClientAsync(deadline.Token);
+        var second = Task.Run(() => sip.Custom("99", deadline.Token));
+        StringAssert.StartsWith(SipRequest.ReadFrom(newPeer), "99");
+        try
+        {
+            await stream.WriteAsync("\r98OLD\r"u8.ToArray(), deadline.Token);
+        }
+        catch (IOException) { } // The late bytes belong to the closed connection.
+        await newPeer.GetStream().WriteAsync("98YAY0AZFDD1\r"u8.ToArray(), deadline.Token);
+
+        var result = await second.WaitAsync(deadline.Token);
+        Assert.AreEqual("98YAY0AZFDD1\r", result.Response);
+        Assert.IsTrue(result.ChecksumValid);
     }
 
     private static (SipTransaction Transaction, string Request) Exchange(string response, Action<sip2> configure = null, bool reset = false)

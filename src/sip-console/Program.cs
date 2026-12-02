@@ -32,10 +32,25 @@ public static class Program
 
     public static string FormatResults(IEnumerable<SipResponse> results)
     {
-        return new XElement("prtg", results.Select(result =>
-            new XElement("result",
+        var output = new XElement("prtg");
+        var failures = new List<string>();
+        foreach (var result in results)
+        {
+            var failure = result.FailureReason;
+            output.Add(new XElement("result",
                 new XElement("channel", result.Command.Name),
-                new XElement("value", result.IsSuccess ? 1 : 0),
-                new XElement("valuelookup", "prtg.standardlookups.boolean.statetrueok")))).ToString();
+                new XElement("value", failure == null ? 1 : 0),
+                new XElement("valuelookup", "prtg.standardlookups.boolean.statetrueok")));
+            if (failure != null)
+            {
+                failures.Add($"{result.Command.Name} failed. {failure}");
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            output.Add(new XElement("text", string.Join(" ", failures)));
+        }
+        return output.ToString();
     }
 }

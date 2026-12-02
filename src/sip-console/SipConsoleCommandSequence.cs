@@ -10,6 +10,7 @@ namespace sip_console
         public int Port { get; set; }
         public string EncodingName { get; set; } = "UTF-8";
         public bool CheckChecksum { get; set; } = true;
+        public int TransactionTimeoutSeconds { get; set; } = 15;
 
         int _seq = -1;
 
@@ -48,10 +49,16 @@ namespace sip_console
                 throw new ArgumentException("Host and a port between 1 and 65535 are required.");
             }
 
+            if (TransactionTimeoutSeconds is < 1 or > 300)
+            {
+                throw new ArgumentOutOfRangeException(nameof(TransactionTimeoutSeconds), "Use a transaction timeout between 1 and 300 seconds.");
+            }
+
             using var sip = new sip2(Host, Port)
             {
                 TextEncoding = Encoding.GetEncoding(EncodingName),
-                ValidateResponseChecksum = CheckChecksum
+                ValidateResponseChecksum = CheckChecksum,
+                TransactionTimeout = TimeSpan.FromSeconds(TransactionTimeoutSeconds)
             };
             sip.Connect();
 
@@ -61,10 +68,13 @@ namespace sip_console
                 var txn = sip.Custom(cmdString);
                 if (txn.ConnectionReset)
                 {
-                    throw new System.IO.IOException("The SIP server closed the connection.");
+                    throw new IOException(txn.TransportError);
                 }
 
-                output.Add(new SipResponse(cmd, txn.Response, txn.ResponseTime));
+                output.Add(new SipResponse(cmd, txn.Response, txn.ResponseTime)
+                {
+                    ChecksumStatus = txn.ChecksumStatus
+                });
             }
 
             return output.OrderBy(o => o.Command.Sequence).ToList();

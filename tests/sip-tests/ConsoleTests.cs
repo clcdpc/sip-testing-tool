@@ -46,7 +46,15 @@ public sealed class ConsoleTests
     }
 
     [TestMethod(DisplayName = "Console end to end")]
-    public void ConsoleSubmitsCommandAndReportsPrtgResult()
+    [DataRow("98YAY0AZFDD1\r", true, "^98Y", "1", null)]
+    [DataRow("98YAY0AZFDD1\r", true, "^98X", "0", "did not match")]
+    [DataRow("98YAY0AZ0000\r", true, "^98Y", "0", "invalid or malformed")]
+    [DataRow("98YAFSome status|\r", true, "^98Y", "0", "checksum is missing")]
+    [DataRow("98YAY0AZXYZ1\r", true, "^98Y", "0", "invalid or malformed")]
+    [DataRow("98YAY0AZFDD\r", true, "^98Y", "0", "invalid or malformed")]
+    [DataRow("98YAY0AZ0000\r", false, "^98Y", "1", null)]
+    [DataRow("98Y\r", false, "^98Y", "1", null)]
+    public void ConsoleSubmitsCommandAndReportsPrtgResult(string response, bool checksum, string regex, string value, string diagnostic)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -54,17 +62,70 @@ public sealed class ConsoleTests
         {
             using var peer = listener.AcceptTcpClient();
             var request = SipRequest.ReadFrom(peer);
-            peer.GetStream().Write(Encoding.ASCII.GetBytes("98YAY0AZFDD1\r"));
+            peer.GetStream().Write(Encoding.ASCII.GetBytes(response));
             return request;
         });
-        var sequence = new SipConsoleCommandSequence("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
-        sequence.AddCommand(new SipConsoleCommand { Name = "ACS & status", Method = "99", FixedFields = "01002.00", SuccessRegex = "^98Y" });
+        var sequence = StatusSequence(listener);
+        sequence.CheckChecksum = checksum;
+        sequence.Commands[0].SuccessRegex = regex;
         var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
         Assert.AreEqual(0, exit);
-        var result = XDocument.Parse(output).Root.Element("result");
+        var root = XDocument.Parse(output).Root;
+        var result = root.Element("result");
         Assert.AreEqual("ACS & status", result.Element("channel").Value);
-        Assert.AreEqual("1", result.Element("value").Value);
+        Assert.AreEqual(value, result.Element("value").Value);
+        if (diagnostic == null)
+        {
+            Assert.IsNull(root.Element("text"));
+        }
+        else
+        {
+            StringAssert.Contains(root.Element("text")?.Value, diagnostic);
+        }
         Assert.IsTrue(server.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult().StartsWith("9901002.00|AY0AZ"), "Unexpected console request.");
+    }
+
+    [TestMethod]
+    [DataRow(false, "timed out")]
+    [DataRow(true, "before sending a complete response")]
+    public void TransportFailuresProducePrtgErrorsWithoutSuccessfulChannels(bool closeEarly, string diagnostic)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+            _ = SipRequest.ReadFrom(peer);
+            var stream = peer.GetStream();
+            if (closeEarly)
+            {
+                await stream.WriteAsync("98YAY0AZFDD1"u8.ToArray(), deadline.Token);
+            }
+            else
+            {
+                Assert.AreEqual(0, await stream.ReadAsync(new byte[1], deadline.Token));
+            }
+        });
+        var sequence = StatusSequence(listener);
+        sequence.CheckChecksum = false;
+        sequence.TransactionTimeoutSeconds = 1;
+
+        var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
+
+        Assert.AreEqual(1, exit);
+        var root = XDocument.Parse(output).Root;
+        Assert.AreEqual("1", root.Element("error")?.Value);
+        Assert.IsNull(root.Element("result"));
+        StringAssert.Contains(root.Element("text")?.Value, diagnostic);
+        server.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+    }
+
+    private static SipConsoleCommandSequence StatusSequence(TcpListener listener)
+    {
+        var sequence = new SipConsoleCommandSequence("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+        sequence.AddCommand(new SipConsoleCommand { Name = "ACS & status", Method = "99", FixedFields = "01002.00", SuccessRegex = "^98Y" });
+        return sequence;
     }
 
     private static (int ExitCode, string Output) RunConsole(string[] args)
