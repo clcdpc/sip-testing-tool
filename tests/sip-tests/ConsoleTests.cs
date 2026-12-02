@@ -50,6 +50,8 @@ public sealed class ConsoleTests
     [DataRow("|")]
     [DataRow("")]
     [DataRow(null)]
+    [DataRow(".")]
+    [DataRow("9")]
     public void ConsoleSubmitsCommandAndReportsPrtgResult(string delimiter)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -76,6 +78,7 @@ public sealed class ConsoleTests
     [TestMethod]
     [DataRow(";", "café\t kiosk!? |", null, "9300CNcafé\t kiosk!? |;AY0AZF727\r")]
     [DataRow("|", "user", "pass", "9300CNuser|COpass|AY0AZF83E\r")]
+    [DataRow("0", "user", "pass", "9300CNuser0COpass0AY0AZF8D6\r")]
     public void ConsoleWritesExactWireFormatWithTaggedFields(string delimiter, string username, string password, string expected)
     {
         using var server = new CommandProbe();
@@ -109,6 +112,7 @@ public sealed class ConsoleTests
     [TestMethod]
     [DataRow("user|name", "|", "UTF-8")]
     [DataRow("user;name", ";", "UTF-8")]
+    [DataRow("user0name", "0", "UTF-8")]
     [DataRow("user\rname", "|", "UTF-8")]
     [DataRow("user\nname", "|", "UTF-8")]
     [DataRow("user\0name", "|", "UTF-8")]
@@ -139,6 +143,9 @@ public sealed class ConsoleTests
     [DataRow("99 ", "01002.00", "Method", "|")]
     [DataRow("99", "01002.00\r", "FixedFields", "|")]
     [DataRow("99", "01002.00\r", "FixedFields", "")]
+    [DataRow("99", "0100\r.00", "FixedFields", ".")]
+    [DataRow("99", "01002.000", "FixedFields", ".")]
+    [DataRow("91", "test.value", "FixedFields", ".")]
     public void ConsoleIdentifiesAnInvalidHeader(string method, string fixedFields, string field, string delimiter)
     {
         var command = new SipConsoleCommand { Method = method, FixedFields = fixedFields, FieldTerminator = delimiter };

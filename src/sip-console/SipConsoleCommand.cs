@@ -46,13 +46,12 @@ namespace sip_console
             var now = DateTime.Now.ToSipString();
             var method = Method?.Replace("{now}", now);
             var fixedFields = FixedFields?.Replace("{now}", now);
-            sip2.ValidateFieldValue(nameof(Method), method, delimiter, encoding);
-            sip2.ValidateFieldValue(nameof(FixedFields), fixedFields, delimiter, encoding);
             if (method?.Length != 2 || !method.All(char.IsAsciiDigit))
             {
                 throw new ArgumentException("Method must be a two-digit SIP command code.");
             }
 
+            sip2.ValidateFieldValue(nameof(FixedFields), fixedFields, delimiter, encoding, fixedHeaderCommand: method);
             if (method == "37" && VariableFields?.ContainsKey("BV") != true)
             {
                 throw new ArgumentException("Fee Paid requires a payment amount in SIP field BV.");

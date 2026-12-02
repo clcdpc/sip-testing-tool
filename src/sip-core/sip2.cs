@@ -80,9 +80,19 @@ namespace Clc.Sip
             messageBuilder.Append(value.PadRight(length));
         }
 
-        public static void ValidateFieldValue(string field, string value, char delimiter, Encoding encoding)
+        public static void ValidateFieldValue(string field, string value, char delimiter, Encoding encoding, string fixedHeaderCommand = null)
         {
-            bool ContainsFraming(string text) => text.Contains(delimiter) || text.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0;
+            bool ContainsFraming(string text)
+            {
+                if (text.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
+                {
+                    return true;
+                }
+
+                // A custom separator does not end a field inside a known fixed-width ASCII header.
+                return text.Contains(delimiter) && (delimiter == FieldTerminator || fixedHeaderCommand == null
+                    || !Helpers.SipFixedFields.HasFixedFieldWidth(fixedHeaderCommand, text.Length) || !text.All(char.IsAscii));
+            }
 
             // Legacy encodings can map a distinct character to a delimiter on the wire.
             if (!string.IsNullOrEmpty(value) && (ContainsFraming(value) || ContainsFraming(encoding.GetString(encoding.GetBytes(value)))))
