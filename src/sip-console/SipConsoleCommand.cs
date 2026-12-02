@@ -6,13 +6,15 @@ namespace sip_console
 {
     public class SipConsoleCommand
     {
+        private const string DefaultFieldTerminator = "|";
+
         public int? Sequence { get; set; }
         public string Name { get; set; }
         public string Method { get; set; }
         public string FixedFields { get; set; }
         public Dictionary<string, string> VariableFields { get; set; } = new Dictionary<string, string>();
         public string SuccessRegex { get; set; }
-        public string FieldTerminator { get; set; } = "|";
+        public string FieldTerminator { get; set; } = DefaultFieldTerminator;
 
         private static readonly Dictionary<string, string> ParameterNameMap = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -32,13 +34,15 @@ namespace sip_console
 
         internal string ToCommandString(Encoding encoding)
         {
-            if (FieldTerminator?.Length != 1 || FieldTerminator[0] is '\r' or '\n' or '\0'
-                || encoding.GetString(encoding.GetBytes(FieldTerminator)) != FieldTerminator)
+            var fieldTerminator = string.IsNullOrEmpty(FieldTerminator) && VariableFields is not { Count: > 0 }
+                ? DefaultFieldTerminator : FieldTerminator;
+            if (fieldTerminator?.Length != 1 || fieldTerminator[0] is '\r' or '\n' or '\0'
+                || encoding.GetString(encoding.GetBytes(fieldTerminator)) != fieldTerminator)
             {
                 throw new ArgumentException("FieldTerminator must be one character supported by the selected SIP encoding, excluding CR, LF, and NUL.");
             }
 
-            var delimiter = FieldTerminator[0];
+            var delimiter = fieldTerminator[0];
             var now = DateTime.Now.ToSipString();
             var method = Method?.Replace("{now}", now);
             var fixedFields = FixedFields?.Replace("{now}", now);

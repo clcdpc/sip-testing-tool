@@ -47,7 +47,10 @@ public sealed class ConsoleTests
     }
 
     [TestMethod(DisplayName = "Console end to end")]
-    public void ConsoleSubmitsCommandAndReportsPrtgResult()
+    [DataRow("|")]
+    [DataRow("")]
+    [DataRow(null)]
+    public void ConsoleSubmitsCommandAndReportsPrtgResult(string delimiter)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -61,9 +64,9 @@ public sealed class ConsoleTests
         var example = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "acs-status.json"));
         var sequence = JsonConvert.DeserializeObject<SipConsoleCommandSequence>(example);
         sequence.Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        Assert.AreEqual("9901002.00", sequence.Commands.Single().ToCommandString());
+        sequence.Commands.Single().FieldTerminator = delimiter;
         var (exit, output) = RunConsole(new[] { JsonConvert.SerializeObject(sequence) });
-        Assert.AreEqual(0, exit);
+        Assert.AreEqual(0, exit, output);
         var result = XDocument.Parse(output).Root.Element("result");
         Assert.AreEqual("ACS Status", result.Element("channel").Value);
         Assert.AreEqual("1", result.Element("value").Value);
@@ -88,6 +91,19 @@ public sealed class ConsoleTests
         sequence.Run();
 
         CollectionAssert.AreEqual(new[] { expected }, server.Messages);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(null)]
+    public void ConsoleRequiresADelimiterForTaggedFields(string delimiter)
+    {
+        var command = new SipConsoleCommand { Method = "93", FixedFields = "00", FieldTerminator = delimiter };
+        command.VariableFields.Add("sipUsername", "user");
+
+        var error = Assert.Throws<ArgumentException>(() => command.ToCommandString());
+
+        StringAssert.Contains(error.Message, nameof(SipConsoleCommand.FieldTerminator));
     }
 
     [TestMethod]
@@ -119,12 +135,13 @@ public sealed class ConsoleTests
     }
 
     [TestMethod]
-    [DataRow("9|9", "01002.00", "Method")]
-    [DataRow("99 ", "01002.00", "Method")]
-    [DataRow("99", "01002.00\r", "FixedFields")]
-    public void ConsoleIdentifiesAnInvalidHeader(string method, string fixedFields, string field)
+    [DataRow("9|9", "01002.00", "Method", "|")]
+    [DataRow("99 ", "01002.00", "Method", "|")]
+    [DataRow("99", "01002.00\r", "FixedFields", "|")]
+    [DataRow("99", "01002.00\r", "FixedFields", "")]
+    public void ConsoleIdentifiesAnInvalidHeader(string method, string fixedFields, string field, string delimiter)
     {
-        var command = new SipConsoleCommand { Method = method, FixedFields = fixedFields };
+        var command = new SipConsoleCommand { Method = method, FixedFields = fixedFields, FieldTerminator = delimiter };
         var error = Assert.Throws<ArgumentException>(() => command.ToCommandString());
         StringAssert.Contains(error.Message, field);
     }
