@@ -436,7 +436,7 @@ namespace Clc.Sip
 
         public SipTransaction SendMessage() => SendMessageAsync(CancellationToken.None).GetAwaiter().GetResult();
 
-        private async Task<SipTransaction> SendMessageAsync(CancellationToken cancellationToken)
+        protected virtual async Task<SipTransaction> SendMessageAsync(CancellationToken cancellationToken)
         {
             var msg = BuildMessage();
             var watch = Stopwatch.StartNew();

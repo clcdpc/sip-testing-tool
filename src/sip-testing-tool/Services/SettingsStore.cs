@@ -14,16 +14,26 @@ public sealed class SettingsStore
             "Clc", "SipTestingTool", "settings.json");
     }
 
-    public async Task<AppPreferences> LoadAsync()
-    {
-        if (!File.Exists(FilePath))
-        {
-            return new AppPreferences();
-        }
+    public async Task<AppPreferences> LoadAsync() => await LoadIfPresentAsync() ?? new AppPreferences();
 
-        await using var stream = File.OpenRead(FilePath);
-        var preferences = await JsonSerializer.DeserializeAsync<AppPreferences>(stream, SessionFields.JsonOptions)
-            ?? throw new InvalidDataException("The defaults file is empty.");
+    internal async Task<AppPreferences?> LoadIfPresentAsync()
+    {
+        FileStream stream;
+        try { stream = File.OpenRead(FilePath); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+
+        await using (stream)
+        {
+            var preferences = await JsonSerializer.DeserializeAsync<AppPreferences>(stream, SessionFields.JsonOptions)
+                ?? throw new InvalidDataException("The defaults file is empty.");
+            NormalizePreferences(preferences);
+            return preferences;
+        }
+    }
+
+    internal static void NormalizePreferences(AppPreferences preferences)
+    {
         preferences.Defaults = Normalize(preferences.Defaults ?? new SessionFields());
         if (string.IsNullOrWhiteSpace(preferences.EncodingName))
         {
@@ -35,7 +45,6 @@ public sealed class SettingsStore
         {
             preferences.UpdateFeedUrl = UpdateService.DefaultRepositoryUrl;
         }
-        return preferences;
     }
 
     public async Task SaveAsync(AppPreferences preferences)

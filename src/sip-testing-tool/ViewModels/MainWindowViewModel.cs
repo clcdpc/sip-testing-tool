@@ -1,4 +1,4 @@
-using System.Text;
+using System.ComponentModel;
 using Avalonia.Threading;
 using AvaloniaEdit.Document;
 using Clc.Sip.Desktop.Models;
@@ -14,6 +14,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly SettingsStore settingsStore;
     private readonly Func<AppPreferences, Task> savePreferences;
     private readonly SemaphoreSlim preferencesAccess = new(1);
+    private enum DefaultsState { Unread, Missing, Loaded, Failed }
+    private DefaultsState defaultsState;
+    private const string DefaultsLoadError = "Could not load defaults: ";
     private readonly UpdateService updates;
     private CancellationTokenSource? connectionCancellation;
     private readonly Dictionary<SipCommand, CommandOptions> commandOptions = CommandChoice.All
@@ -120,9 +123,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private Task ToggleThemeAsync() => WithPreferencesAsync(async () =>
     {
+        await ReadPreferencesIfNeededAsync();
         Preferences.DarkTheme = !Preferences.DarkTheme;
         ThemeChanged?.Invoke();
-        try { await savePreferences(Preferences); }
+        try { await SaveCurrentPreferencesAsync(); }
         catch (Exception ex) { ErrorMessage = "Theme changed, but the preference could not be saved: " + ex.Message; }
     });
 
@@ -137,12 +141,34 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         this.savePreferences = savePreferences ?? this.settingsStore.SaveAsync;
         this.updates = updates ?? new UpdateService();
         this.updates.StateChanged += OnUpdateStateChanged;
+        Fields.PropertyChanged += OnSessionFieldChanged;
         defaultOptions = commandOptions.ToDictionary(pair => pair.Key, pair => pair.Value.Copy());
+    }
+
+    partial void OnFieldsChanged(SessionFields? oldValue, SessionFields newValue)
+    {
+        if (oldValue != null) { oldValue.PropertyChanged -= OnSessionFieldChanged; }
+        newValue.PropertyChanged += OnSessionFieldChanged;
+        InvalidateChangedEndpoint();
+    }
+
+    private void OnSessionFieldChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(SessionFields.Server) or nameof(SessionFields.Port)) { InvalidateChangedEndpoint(); }
+    }
+
+    private void InvalidateChangedEndpoint()
+    {
+        if (!session.InvalidateIfEndpointChanged(Fields)) { return; }
+        connectionCancellation?.Cancel();
+        IsConnecting = false;
+        IsConnected = false;
+        Status = "Not connected";
     }
 
     public async Task InitializeAsync()
     {
-        await ReloadDefaultsAsync();
+        if (!await ReloadDefaultsAsync()) { return; }
         if (Preferences.ConnectOnStartup)
         {
             await ConnectAsync();
@@ -154,19 +180,58 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public Task ReloadDefaultsAsync() => WithPreferencesAsync(async () =>
+    public async Task<bool> ReloadDefaultsAsync()
+    {
+        await preferencesAccess.WaitAsync();
+        try { return await ReadDefaultsAsync(reloadFields: true); }
+        finally { preferencesAccess.Release(); }
+    }
+
+    private async Task<bool> ReadDefaultsAsync(bool reloadFields)
     {
         try
         {
-            var defaults = await settingsStore.LoadAsync();
-            await ApplyPreferencesAsync(defaults, true);
+            var defaults = await settingsStore.LoadIfPresentAsync();
+            if (defaults == null && defaultsState == DefaultsState.Failed)
+            {
+                throw new FileNotFoundException("Restore the defaults file or choose Save defaults to replace it.");
+            }
+            await ApplyPreferencesAsync(defaults ?? new AppPreferences(), reloadFields);
+            AcceptDefaults(defaults == null ? DefaultsState.Missing : DefaultsState.Loaded);
+            return true;
         }
-        catch (Exception ex) { ErrorMessage = "Could not load defaults: " + ex.Message; }
-    });
+        catch (Exception ex)
+        {
+            defaultsState = DefaultsState.Failed;
+            ErrorMessage = DefaultsLoadError + ex.Message;
+            return false;
+        }
+    }
+
+    private Task ReadPreferencesIfNeededAsync() => defaultsState == DefaultsState.Unread
+        ? ReadDefaultsAsync(reloadFields: false) : Task.CompletedTask;
+
+    private async Task SaveCurrentPreferencesAsync()
+    {
+        if (defaultsState is DefaultsState.Missing or DefaultsState.Loaded)
+        {
+            await savePreferences(Preferences);
+            defaultsState = DefaultsState.Loaded;
+        }
+    }
+
+    private void AcceptDefaults(DefaultsState state)
+    {
+        if (defaultsState == DefaultsState.Failed && ErrorMessage?.StartsWith(DefaultsLoadError, StringComparison.Ordinal) == true)
+        {
+            ErrorMessage = null;
+        }
+        defaultsState = state;
+    }
 
     public Task SavePreferencesAsync(AppPreferences value) => WithPreferencesAsync(async () =>
     {
-        _ = Encoding.GetEncoding(value.EncodingName);
+        SettingsStore.NormalizePreferences(value);
         if (!string.IsNullOrWhiteSpace(value.UpdateFeedUrl))
         {
             _ = UpdateService.GetRepositoryUrl(value.UpdateFeedUrl);
@@ -174,6 +239,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         await savePreferences(value);
         await ApplyPreferencesAsync(value, false);
+        AcceptDefaults(DefaultsState.Loaded);
     });
 
     private async Task WithPreferencesAsync(Func<Task> operation)
@@ -203,15 +269,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             using var cancellation = new CancellationTokenSource();
             connectionCancellation = cancellation;
             IsConnecting = true;
-            Status = $"Connecting to {Fields.Server.Trim()}:{Fields.Port}…";
+            IsConnected = false;
+            Status = $"Connecting to {Fields.Server?.Trim()}:{Fields.Port}…";
             try
             {
-                await session.ConnectAsync(Fields.Copy(), Preferences.EncodingName, Preferences.ValidateChecksums, cancellation.Token);
-                Status = "Connected to " + session.Endpoint;
+                await session.ConnectAsync(Fields, Preferences.EncodingName, Preferences.ValidateChecksums, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                Status = ConnectionStatus;
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            catch (Exception) when (cancellation.IsCancellationRequested)
             {
-                Status = "Connection cancelled";
+                if (IsConnecting) { Status = "Connection cancelled"; }
             }
             finally
             {
@@ -222,7 +290,12 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand(CanExecute = nameof(IsConnecting))]
-    private void CancelConnect() => connectionCancellation?.Cancel();
+    private void CancelConnect()
+    {
+        if (connectionCancellation == null) { return; }
+        connectionCancellation.Cancel();
+        session.Disconnect();
+    }
 
     [RelayCommand(CanExecute = nameof(CanRun))]
     private Task ExecuteAsync() => ExecuteSipAsync(SelectedCommand.Command);
@@ -249,7 +322,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         var transaction = await session.ExecuteAsync(command, Fields.Copy(), inputs,
             Preferences.EncodingName, Preferences.ValidateChecksums);
         AppendTransaction(transaction);
-        Status = transaction.ConnectionReset ? "Connection closed — reconnect to continue" : "Connected to " + session.Endpoint;
+        Status = transaction.ConnectionReset ? "Connection closed — reconnect to continue" : ConnectionStatus;
         if (transaction.ConnectionReset)
         {
             ErrorMessage = transaction.TransportError ?? "The connection was closed.";
@@ -261,6 +334,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 : "The response checksum is invalid or malformed.";
         }
     });
+
+    private string ConnectionStatus => session.Endpoint is { Length: > 0 } endpoint ? "Connected to " + endpoint : "Not connected";
 
     private async Task RunAsync(Func<Task> operation)
     {
@@ -280,7 +355,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             ErrorMessage = ex.Message;
             invalidField = (ex as CommandValidationException)?.FieldName;
-            Status = session.IsConnected ? "Connected to " + session.Endpoint : "Not connected";
+            Status = ConnectionStatus;
         }
         finally
         {
@@ -340,12 +415,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             await WithPreferencesAsync(async () =>
             {
+                await ReadPreferencesIfNeededAsync();
                 if (!ReferenceEquals(ready, updates.State))
                 {
                     throw new InvalidOperationException("The staged update is no longer ready to install.");
                 }
 
-                await savePreferences(Preferences);
+                await SaveCurrentPreferencesAsync();
                 await updates.PrepareRestartAsync(ready);
                 session.Disconnect();
                 IsConnected = false;
@@ -361,6 +437,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        Fields.PropertyChanged -= OnSessionFieldChanged;
         connectionCancellation?.Cancel();
         updates.StateChanged -= OnUpdateStateChanged;
         updates.Dispose();
