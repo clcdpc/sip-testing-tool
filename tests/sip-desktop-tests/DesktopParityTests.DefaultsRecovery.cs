@@ -64,7 +64,7 @@ public sealed partial class DesktopParityTests
         await model.ConnectCommand.ExecuteAsync(null);
         Assert.IsTrue(model.IsConnected);
         StringAssert.Contains(model.ErrorMessage!, "Could not load defaults");
-        model.DismissErrorCommand.Execute(null);
+        model.DismissOperationMessageCommand.Execute(null);
         Assert.IsFalse(model.HasError);
         await model.ToggleThemeCommand.ExecuteAsync(null);
         Assert.IsTrue(model.Preferences.DarkTheme);

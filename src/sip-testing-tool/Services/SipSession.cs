@@ -158,11 +158,13 @@ public sealed class SipSession : IDisposable
         catch (ArgumentException) { return null; }
     }
 
-    internal bool InvalidateIfEndpointChanged(SessionFields fields)
+    internal bool InvalidateIfEndpointChanged(SessionFields fields, out bool wasEstablished)
     {
         lock (stateLock)
         {
+            wasEstablished = false;
             if (client == null || client.Matches(fields)) { return false; }
+            wasEstablished = client.Established;
             DisconnectLocked();
             return true;
         }

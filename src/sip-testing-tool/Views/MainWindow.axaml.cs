@@ -38,9 +38,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         fieldValidation = new FieldValidationAccessibility(() => { if (model != null) { model.ErrorMessage = null; } });
-        // Create the peer before the first error so its Text/Name change notifications
+        // Create the peer before the first message so its Text/Name change notifications
         // are available even when the banner was initially hidden.
-        ControlAutomationPeer.CreatePeerForElement(ErrorMessageText);
+        ControlAutomationPeer.CreatePeerForElement(OperationMessageText);
         AccessibilityAnnouncement.IsVisible = OperatingSystem.IsWindows();
         ControlAutomationPeer.CreatePeerForElement(AccessibilityAnnouncement);
         MessageLog.TextArea.Bind(AutomationProperties.NameProperty, MessageLog.GetObservable(AutomationProperties.NameProperty));
