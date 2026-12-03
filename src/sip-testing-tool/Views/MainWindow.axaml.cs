@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Input;
 using Avalonia;
@@ -50,7 +49,7 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, SessionKeyDown, RoutingStrategies.Tunnel);
         LogInspection = new SipLogInspector(MessageLog, MessageFields);
         LogInspection.FocusFallbackRequested += () => ClearLogButton.Focus(NavigationMethod.Tab);
-        exportLogCommand = new AsyncRelayCommand(ExportLogAsync, () => WindowActionsAvailable);
+        exportLogCommand = new AsyncRelayCommand(() => ExportLogAsync(), () => WindowActionsAvailable);
         ConfigureShortcuts(shortcuts);
         Opened += (_, _) => { ConfigureLogSearch(); RefreshActionCommands(); };
         AddHandler(KeyUpEvent, (_, args) => shortcutKeysDown.Remove(args.Key), RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -141,7 +140,9 @@ public partial class MainWindow : Window
         if (MessageLog.SearchPanel?.IsOpened != true) { MessageLog.ScrollToEnd(); }
     }
 
-    private bool WindowActionsAvailable => IsEffectivelyEnabled && IsEffectivelyVisible && !filePickerOpen && !confirmationOpen
+    private bool WindowActionsAvailable => !filePickerOpen && CanShowConfirmation;
+
+    private bool CanShowConfirmation => IsEffectivelyEnabled && IsEffectivelyVisible && !confirmationOpen
         && !OwnedWindows.Any(window => window.IsVisible && window.IsDialog);
 
     private void RefreshActionCommands()
@@ -163,6 +164,10 @@ public partial class MainWindow : Window
             () => WindowActionsAvailable && model?.ExecuteCommand.CanExecute(null) == true);
         actionCommands.Add(execute);
         actionCommands.Add(exportLogCommand);
+        BindFileAction(ExportRawLogMenuItem, () => ExportLogAsync(includeCredentials: true));
+        BindFileAction(ImportSettingsMenuItem, ImportSettingsAsync);
+        BindFileAction(ExportSettingsMenuItem, () => ExportSettingsAsync());
+        BindFileAction(ExportCredentialsMenuItem, () => ExportSettingsAsync(includeCredentials: true));
         ExecuteButton.Command = ExecuteMenuItem.Command = execute;
         ExecuteMenuItem.InputGesture = shortcuts.Execute;
         AddShortcut(shortcuts.Execute, () => execute);
@@ -405,7 +410,7 @@ public partial class MainWindow : Window
 
     private async void ReloadDefaults_Click(object? sender, RoutedEventArgs args) => await Model.ReloadDefaultsAsync();
 
-    private async void ImportSettings_Click(object? sender, RoutedEventArgs args)
+    private async Task ImportSettingsAsync()
     {
         if (!WindowActionsAvailable) { return; }
         SetFilePickerOpen(true);
@@ -422,63 +427,91 @@ public partial class MainWindow : Window
                 return;
             }
 
-            await using var stream = await files[0].OpenReadAsync();
-            Model.Fields = await SettingsStore.ImportAsync(stream);
+            SessionFields fields;
+            await using (var stream = await files[0].OpenReadAsync())
+            {
+                fields = await SettingsStore.ImportAsync(stream);
+            }
+            Model.Fields = fields;
         }
         catch (Exception ex) { Model.ErrorMessage = "Could not import settings: " + ex.Message; }
         finally { SetFilePickerOpen(false); }
     }
 
-    private async void ExportSettings_Click(object? sender, RoutedEventArgs args)
+    private void BindFileAction(MenuItem menuItem, Func<Task> action)
     {
-        if (!WindowActionsAvailable) { return; }
-        SetFilePickerOpen(true);
-        try
-        {
-            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "Export SIP settings",
-                SuggestedFileName = "sip-settings.sipc",
-                DefaultExtension = "sipc",
-                FileTypeChoices = [new FilePickerFileType("SIP settings") { Patterns = ["*.sipc"] }]
-            });
-            if (file == null)
-            {
-                return;
-            }
-
-            await using var stream = await file.OpenWriteAsync();
-            stream.SetLength(0);
-            await SettingsStore.ExportAsync(stream, Model.Fields.Copy());
-        }
-        catch (Exception ex) { Model.ErrorMessage = "Could not export settings: " + ex.Message; }
-        finally { SetFilePickerOpen(false); }
+        var command = new AsyncRelayCommand(action, () => WindowActionsAvailable);
+        menuItem.Command = command;
+        actionCommands.Add(command);
     }
 
-    private async Task ExportLogAsync()
+    private async Task ExportSettingsAsync(bool includeCredentials = false)
+    {
+        if (includeCredentials && !await ConfirmAsync("Export settings with credentials?",
+            "This settings file may contain a reusable login password and patron PIN. Continue only if you intend to share or store them.", "Export with credentials"))
+        {
+            return;
+        }
+        await SaveExportAsync(new FilePickerSaveOptions
+        {
+            Title = "Export SIP settings",
+            SuggestedFileName = "sip-settings.sipc",
+            DefaultExtension = "sipc",
+            FileTypeChoices = [new FilePickerFileType("SIP settings") { Patterns = ["*.sipc"] }]
+        }, stream => SettingsStore.ExportAsync(stream, Model.Fields, includeCredentials),
+            "Could not export settings. Check the settings and selected destination.", "Settings exported.");
+    }
+
+    private async Task ExportLogAsync(bool includeCredentials = false)
+    {
+        if (includeCredentials && !await ConfirmAsync("Export unredacted message log?",
+            "The unredacted log may contain reusable terminal and login passwords and patron PINs. Continue only if you intend to share or store them.", "Export unredacted"))
+        {
+            return;
+        }
+        await SaveExportAsync(new FilePickerSaveOptions
+        {
+            Title = "Export message log",
+            SuggestedFileName = "sip-messages.txt",
+            DefaultExtension = "txt",
+            FileTypeChoices = [new FilePickerFileType("Text files") { Patterns = ["*.txt"] }]
+        }, stream => TranscriptExport.WriteAsync(stream, Model.LogDocument.Text, includeCredentials),
+            "Could not export the message log. Check the selected destination.", "Message log exported.");
+    }
+
+    private async Task SaveExportAsync(FilePickerSaveOptions options, Func<Stream, Task> write, string error, string success)
     {
         if (!WindowActionsAvailable) { return; }
         SetFilePickerOpen(true);
         try
         {
-            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-            {
-                Title = "Export message log",
-                SuggestedFileName = "sip-messages.txt",
-                DefaultExtension = "txt",
-                FileTypeChoices = [new FilePickerFileType("Text files") { Patterns = ["*.txt"] }]
-            });
-            if (file == null)
-            {
-                return;
-            }
+            options.ShowOverwritePrompt = true;
+            var file = await StorageProvider.SaveFilePickerAsync(options);
+            if (file == null) { return; }
 
-            await using var stream = await file.OpenWriteAsync();
-            stream.SetLength(0);
-            await using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            await writer.WriteAsync(Model.LogDocument.Text.Replace("\n", Environment.NewLine));
+            if (file.TryGetLocalPath() is { } path)
+            {
+                // The Linux portal can append the extension after the native overwrite check.
+                if (OperatingSystem.IsLinux() && File.Exists(path) && !await ConfirmAsync("Replace existing file?",
+                    "Replace the existing file at " + path + "?", "Replace", duringFileExport: true))
+                {
+                    return;
+                }
+                await AtomicFile.WriteAsync(path, write);
+            }
+            else
+            {
+                using var contents = new MemoryStream();
+                await write(contents);
+                contents.Position = 0;
+                await using var destination = await file.OpenWriteAsync();
+                if (destination.CanSeek) { destination.SetLength(0); }
+                await contents.CopyToAsync(destination);
+                await destination.FlushAsync();
+            }
+            AccessibilityAnnouncements.Announce(this, success);
         }
-        catch (Exception ex) { Model.ErrorMessage = "Could not export the log: " + ex.Message; }
+        catch (Exception) { Model.ErrorMessage = error; }
         finally { SetFilePickerOpen(false); }
     }
 

@@ -24,15 +24,57 @@ public sealed class SettingsTests
         Assert.AreEqual("MAIN", fields.LocationCode);
         Assert.AreEqual("ITG", fields.VendorProfile);
         using var exported = new MemoryStream();
-        await SettingsStore.ExportAsync(exported, fields);
+        await SettingsStore.ExportAsync(exported, fields, includeCredentials: true);
         exported.Position = 0;
         var copy = await SettingsStore.ImportAsync(exported);
         Assert.AreEqual(fields.Server, copy.Server);
         Assert.AreEqual(fields.Port, copy.Port);
         Assert.AreEqual(fields.PatronPin, copy.PatronPin);
+        Assert.AreEqual(fields.Password, copy.Password);
         Assert.AreEqual("10", copy.Bq);
         copy.Ao = "different";
         Assert.AreEqual("CLC", fields.Ao);
+    }
+
+    [TestMethod]
+    [DataRow("{\"bp\":null,\"bq\":null,\"ao\":null,\"ap\":null,\"username\":null,\"password\":null,\"locationCode\":null,\"vendorProfile\":null,\"patronBarcode\":null,\"patronPIN\":null,\"itemBarcode\":null}", "", "")]
+    [DataRow("{\"bp\":\"\",\"bq\":\"\"}", "", "")]
+    [DataRow("{}", "1", "5")]
+    public async Task ImportedAndPersistedOptionalFieldsUseEstablishedEmptyValues(string json, string start, string end)
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        await File.WriteAllTextAsync(store.FilePath, "{\"defaults\":" + json + ",\"updateFeedUrl\":null}");
+        var preferences = await store.LoadAsync();
+        Assert.AreEqual("", preferences.UpdateFeedUrl);
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        foreach (var fields in new[] { await SettingsStore.ImportAsync(source), preferences.Defaults })
+        {
+            Assert.AreEqual(start, fields.Bp);
+            Assert.AreEqual(end, fields.Bq);
+            Assert.IsTrue(new[] { fields.Ao, fields.Ap, fields.Username, fields.Password, fields.LocationCode,
+                fields.VendorProfile, fields.PatronBarcode, fields.PatronPin, fields.ItemBarcode }.All(value => value == ""));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("{\"encodingName\":null}")]
+    [DataRow("{\"defaults\":{\"server\":null}}")]
+    public async Task InvalidRequiredDefaultsAreRejected(string json)
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        await File.WriteAllTextAsync(store.FilePath, json);
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync());
+    }
+
+    [TestMethod]
+    [DataRow("{\"port\":65536}")]
+    [DataRow("{\"bp\":{}}")]
+    public async Task InvalidSipcPropertyTypesAreRejected(string json)
+    {
+        using var source = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() => SettingsStore.ImportAsync(source));
     }
 
     [TestMethod(DisplayName = "Per-user defaults survive replacement")]

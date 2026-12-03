@@ -50,7 +50,8 @@ public sealed partial class DesktopParityTests
             {
                 "_Connect / Reconnect", "_Login", "_Execute selected command", "separator", "Focus SIP _command", "Focus _server address",
                 "Focus _patron barcode", "Focus _item barcode", "_Focus messages", "_Next panel", "Previous panel", "separator",
-                "Find in message log", "Find next (F3)", "Find previous (Shift+F3)", "Inspect message at caret", "Export message _log…", "Clear message log", "separator", "Reset selected options"
+                "Find in message log", "Find next (F3)", "Find previous (Shift+F3)", "Inspect message at caret", "Export message _log…",
+                "Export unredacted message log…", "Clear message log", "separator", "Reset selected options"
             }, actions.Items.Cast<Control>().Select(item => item is Separator ? "separator" : (string)((MenuItem)item).Header!).ToArray());
             CollectionAssert.AreEqual(new[] { "Always on top", "_Dark mode" },
                 window.FindControl<MenuItem>("ViewMenu")!.Items.Cast<MenuItem>().Select(item => (string)item.Header!).ToArray());
@@ -88,6 +89,7 @@ public sealed partial class DesktopParityTests
             }
             Assert.AreSame(window.FindControl<Button>("ExecuteButton")!.Command, window.FindControl<MenuItem>("ExecuteMenuItem")!.Command);
             Assert.AreSame(window.FindControl<Button>("ExportLogButton")!.Command, window.FindControl<MenuItem>("ExportLogMenuItem")!.Command);
+            Assert.IsNull(window.FindControl<MenuItem>("ExportRawLogMenuItem")!.InputGesture);
             Assert.AreEqual(MenuItemToggleType.CheckBox, window.FindControl<MenuItem>("DarkModeMenuItem")!.ToggleType);
             Assert.AreEqual(model.ExecuteLabel + " (F5)", window.FindControl<Button>("ExecuteButton")!.Content);
             Assert.AreEqual(isMacOS ? "Cmd+K" : "Ctrl+K", window.FindControl<TextBlock>("FocusCommandHint")!.Text);

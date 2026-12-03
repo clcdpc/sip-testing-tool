@@ -229,9 +229,9 @@ public partial class MainWindow
         }
     }
 
-    private async Task<bool> ConfirmAsync(string title, string message, string action)
+    private async Task<bool> ConfirmAsync(string title, string message, string action, bool duringFileExport = false)
     {
-        if (!WindowActionsAvailable) { return false; }
+        if (!CanShowConfirmation || (filePickerOpen && !duringFileExport)) { return false; }
         var focused = FocusManager.GetFocusedElement() as Control;
         confirmationOpen = true;
         RefreshActionCommands();
@@ -246,7 +246,7 @@ public partial class MainWindow
         {
             confirmationOpen = false;
             RefreshActionCommands();
-            if (WindowActionsAvailable && focused != null && CanFocusInput(focused)) { focused.Focus(); }
+            if (CanShowConfirmation && focused != null && CanFocusInput(focused)) { focused.Focus(); }
         }
     }
 }
