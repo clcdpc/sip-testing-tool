@@ -166,11 +166,13 @@ public sealed partial class DesktopParityTests
     {
         using var directory = new ScratchDirectory();
         var path = Path.Combine(directory.Path, settings ? "settings.sipc" : "messages.txt");
-        // Windows can block replacing an open file. On Unix a nonempty directory forces rename to fail.
+        // An exclusive Windows handle blocks the destination snapshot. On Unix a directory forces rename to fail.
         if (!OperatingSystem.IsWindows()) { Directory.CreateDirectory(path); }
         var original = OperatingSystem.IsWindows() ? path : Path.Combine(path, "original");
         await File.WriteAllTextAsync(original, "preserve");
-        using var lockFile = OperatingSystem.IsWindows() ? File.OpenRead(original) : null;
+        using var lockFile = OperatingSystem.IsWindows()
+            ? File.Open(original, FileMode.Open, FileAccess.Read, FileShare.None)
+            : null;
         var provider = new ExportStorageProvider();
         provider.Result.SetResult(StorageProxy.File(path));
         using var model = new MainWindowViewModel { Fields = SampleFields() };
@@ -181,6 +183,7 @@ public sealed partial class DesktopParityTests
         {
             var action = FileAction(window, settings ? "ExportSettingsMenuItem" : "ExportLogMenuItem");
             await action.ExecuteAsync(null);
+            lockFile?.Dispose();
             StringAssert.StartsWith(model.ErrorMessage!, "Could not export");
             Assert.IsTrue(string.IsNullOrEmpty(window.FindControl<TextBlock>("AccessibilityAnnouncement")!.Text));
             Assert.AreEqual("preserve", await File.ReadAllTextAsync(original));
