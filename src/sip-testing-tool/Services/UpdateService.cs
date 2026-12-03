@@ -14,8 +14,9 @@ public sealed class UpdateService : IDisposable
     private const string DisabledMessage = "No update repository configured.";
     private const string UnavailableMessage = "Update check unavailable. Try again later.";
     private const string BusyMessage = "An update operation is already running.";
-    private readonly Func<string, UpdatumManager> createManager;
+    private readonly Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater;
     private readonly Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>> installUpdate;
+    private readonly TimeSpan checkTimeout;
     private readonly bool supportsUpdates;
     private readonly ReleaseVersion currentVersion;
     private readonly object sync = new();
@@ -38,15 +39,16 @@ public sealed class UpdateService : IDisposable
     public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
         + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
 
-    public UpdateService() : this(url => new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version),
+    public UpdateService() : this(url => (new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version), GitHubReleaseDiscovery.Client),
         RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
         ((OperatingSystem.IsWindows() && EntryApplication.PackagingType == ApplicationPackagingType.DotNetSingleFile)
          || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage))) { }
 
-    internal UpdateService(Func<string, UpdatumManager> createManager, bool supportsUpdates, string? currentVersion = null,
-        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null)
+    internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater, bool supportsUpdates, string? currentVersion = null,
+        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeSpan? checkTimeout = null)
     {
-        this.createManager = createManager;
+        this.createUpdater = createUpdater;
+        this.checkTimeout = checkTimeout ?? TimeSpan.FromMinutes(5);
         this.supportsUpdates = supportsUpdates;
         this.installUpdate = installUpdate ?? ((manager, asset, token) =>
             manager.InstallUpdateAsync(asset, forceTerminate: false, runArguments: null, token));
@@ -65,7 +67,13 @@ public sealed class UpdateService : IDisposable
         {
             throw new ArgumentException("Enter a GitHub repository URL, such as " + DefaultRepositoryUrl + ".");
         }
-        return "https://github.com" + uri.AbsolutePath;
+        var path = uri.AbsolutePath;
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..^4];
+            if (path.Split('/')[^1] is "" or "." or "..") { throw new ArgumentException("Enter a GitHub repository URL."); }
+        }
+        return "https://github.com" + path;
     }
 
     internal async Task SetRepositoryAsync(string? repositoryUrl)
@@ -127,7 +135,7 @@ public sealed class UpdateService : IDisposable
             else
             {
                 check = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                check.CancelAfter(TimeSpan.FromMinutes(5));
+                check.CancelAfter(checkTimeout);
                 activeCheck = check;
                 state = new("Checking for updates…", IsBusy: true);
             }
@@ -142,7 +150,8 @@ public sealed class UpdateService : IDisposable
         try
         {
             check.Token.ThrowIfCancellationRequested();
-            manager = createManager(sourceRepository);
+            HttpClient discovery;
+            (manager, discovery) = createUpdater(sourceRepository);
             manager.EventSynchronizationContext = null;
             manager.AllowPreReleases = currentVersion.IsPrerelease;
             manager.FetchOnlyLatestRelease = false;
@@ -154,10 +163,8 @@ public sealed class UpdateService : IDisposable
             manager.InstallUpdateSingleFileExecutableName = Path.GetFileNameWithoutExtension(EntryApplication.ExecutablePath)
                 ?.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
             manager.InstallUpdateInjectCustomScript = CreateExitWaitScript(Environment.ProcessId, OperatingSystem.IsWindows());
-            // Updatum fetches releases, but its System.Version comparison ignores beta.1/beta.2.
-            // Select from the unfiltered releases ourselves and pass the exact release to download.
-            await manager.CheckForUpdatesAsync(check.Token).ConfigureAwait(false);
-            var release = SelectRelease(manager);
+            var releases = await GitHubReleaseDiscovery.GetAllAsync(discovery, sourceRepository, check.Token).ConfigureAwait(false);
+            var release = SelectRelease(manager, releases);
             if (release != null)
             {
                 lock (sync)
@@ -233,10 +240,10 @@ public sealed class UpdateService : IDisposable
         obsolete?.Manager.Dispose();
     }
 
-    private Release? SelectRelease(UpdatumManager updater)
+    private Release? SelectRelease(UpdatumManager updater, IEnumerable<Release> releases)
     {
         var candidates = new List<(Release Release, ReleaseVersion Version)>();
-        foreach (var release in updater.Releases)
+        foreach (var release in releases)
         {
             if (release.Draft || release.PublishedAt is null || release.TagName is not { Length: > 1 } tag
                 || tag[0] != 'v' || !ReleaseVersion.TryParse(tag[1..], out var version)

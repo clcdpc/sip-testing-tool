@@ -210,7 +210,7 @@ public sealed class DesktopWorkbenchTests
         using var scratch = new ScratchDirectory();
         var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
         using var updates = new UpdateService(url =>
-            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateManager(url), true, "2.1.1");
+            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateUpdater(url), true, "2.1.1");
         using var model = new MainWindowViewModel(settingsStore: store, updates: updates);
         var obsolete = model.CheckUpdatesCommand.ExecuteAsync(null);
         try
