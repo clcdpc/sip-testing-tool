@@ -1,4 +1,5 @@
 using System.Text;
+using Avalonia.Threading;
 using AvaloniaEdit.Document;
 using Clc.Sip.Desktop.Models;
 using Clc.Sip.Desktop.Services;
@@ -11,6 +12,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly SipSession session;
     private readonly SettingsStore settingsStore;
+    private readonly Func<AppPreferences, Task> savePreferences;
+    private readonly SemaphoreSlim preferencesAccess = new(1);
     private readonly UpdateService updates;
     private CancellationTokenSource? connectionCancellation;
     private readonly Dictionary<SipCommand, CommandOptions> commandOptions = CommandChoice.All
@@ -50,16 +53,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private NoticeMedium selectedNoticeMedium;
     [ObservableProperty] private NotificationType selectedNoticeType;
     [ObservableProperty] private string noticeComment = "";
-    [ObservableProperty] private string updateStatus = "";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanRestartUpdate))]
-    [NotifyCanExecuteChangedFor(nameof(RestartUpdateCommand))]
-    private bool updateReady;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanRestartUpdate))]
-    [NotifyCanExecuteChangedFor(nameof(RestartUpdateCommand))]
-    [NotifyCanExecuteChangedFor(nameof(CheckUpdatesCommand))]
-    private bool checkingUpdates;
 
     public IReadOnlyList<CommandChoice> Commands => CommandChoice.All;
     public IReadOnlyList<SummaryChoice> Summaries => SummaryChoice.All;
@@ -76,7 +69,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool CanRun => IsConnected && !IsBusy;
     public bool CanConnect => !IsBusy;
     public bool CanResetOptions => !IsBusy;
-    public bool CanRestartUpdate => UpdateReady && !IsBusy && !CheckingUpdates;
+    public string UpdateStatus => updates.State.Status;
+    public bool UpdateReady => updates.IsReady;
+    public bool CanRestartUpdate => UpdateReady && !IsBusy;
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
     public string ExecuteLabel => "Execute " + SelectedCommand.Name;
     public string WindowTitle => "SIP Testing Tool v" + ReleaseVersion.Current.DisplayValue;
@@ -123,19 +118,25 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task ToggleThemeAsync()
+    private Task ToggleThemeAsync() => WithPreferencesAsync(async () =>
     {
         Preferences.DarkTheme = !Preferences.DarkTheme;
         ThemeChanged?.Invoke();
-        try { await settingsStore.SaveAsync(Preferences); }
+        try { await savePreferences(Preferences); }
         catch (Exception ex) { ErrorMessage = "Theme changed, but the preference could not be saved: " + ex.Message; }
-    }
+    });
 
     public MainWindowViewModel(SipSession? session = null, SettingsStore? settingsStore = null, UpdateService? updates = null)
+        : this(session, settingsStore, updates, null) { }
+
+    internal MainWindowViewModel(SipSession? session, SettingsStore? settingsStore, UpdateService? updates,
+        Func<AppPreferences, Task>? savePreferences)
     {
         this.session = session ?? new SipSession();
         this.settingsStore = settingsStore ?? new SettingsStore();
+        this.savePreferences = savePreferences ?? this.settingsStore.SaveAsync;
         this.updates = updates ?? new UpdateService();
+        this.updates.StateChanged += OnUpdateStateChanged;
         defaultOptions = commandOptions.ToDictionary(pair => pair.Key, pair => pair.Value.Copy());
     }
 
@@ -153,17 +154,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task ReloadDefaultsAsync()
+    public Task ReloadDefaultsAsync() => WithPreferencesAsync(async () =>
     {
         try
         {
             var defaults = await settingsStore.LoadAsync();
-            ApplyPreferences(defaults, true);
+            await ApplyPreferencesAsync(defaults, true);
         }
         catch (Exception ex) { ErrorMessage = "Could not load defaults: " + ex.Message; }
-    }
+    });
 
-    public async Task SavePreferencesAsync(AppPreferences value)
+    public Task SavePreferencesAsync(AppPreferences value) => WithPreferencesAsync(async () =>
     {
         _ = Encoding.GetEncoding(value.EncodingName);
         if (!string.IsNullOrWhiteSpace(value.UpdateFeedUrl))
@@ -171,12 +172,20 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             _ = UpdateService.GetRepositoryUrl(value.UpdateFeedUrl);
         }
 
-        await settingsStore.SaveAsync(value);
-        ApplyPreferences(value, false);
+        await savePreferences(value);
+        await ApplyPreferencesAsync(value, false);
+    });
+
+    private async Task WithPreferencesAsync(Func<Task> operation)
+    {
+        await preferencesAccess.WaitAsync();
+        try { await operation(); }
+        finally { preferencesAccess.Release(); }
     }
 
-    private void ApplyPreferences(AppPreferences value, bool reloadFields)
+    private async Task ApplyPreferencesAsync(AppPreferences value, bool reloadFields)
     {
+        await updates.SetRepositoryAsync(value.UpdateFeedUrl);
         Preferences = value;
         if (reloadFields)
         {
@@ -296,47 +305,55 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void DismissError() => ErrorMessage = null;
 
-    private bool CanCheckUpdates() => !CheckingUpdates && !IsBusy;
-
-    [RelayCommand(CanExecute = nameof(CanCheckUpdates))]
-    private async Task CheckUpdatesAsync()
+    private void OnUpdateStateChanged()
     {
-        if (CheckingUpdates)
+        if (!Dispatcher.UIThread.CheckAccess())
         {
+            Dispatcher.UIThread.Post(OnUpdateStateChanged);
             return;
         }
 
-        CheckingUpdates = true;
-        UpdateStatus = "Checking for updates…";
-        try
-        {
-            UpdateStatus = await updates.CheckAndDownloadAsync(Preferences.UpdateFeedUrl);
-        }
-        catch { UpdateStatus = "Update check unavailable. Try again later."; }
-        finally
-        {
-            UpdateReady = updates.IsReady;
-            CheckingUpdates = false;
-        }
+        OnPropertyChanged(nameof(UpdateStatus));
+        OnPropertyChanged(nameof(UpdateReady));
+        OnPropertyChanged(nameof(CanRestartUpdate));
+        RestartUpdateCommand.NotifyCanExecuteChanged();
+        CheckUpdatesCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanCheckUpdates() => !updates.State.IsBusy && !IsBusy;
+
+    [RelayCommand(CanExecute = nameof(CanCheckUpdates), AllowConcurrentExecutions = true)]
+    private async Task CheckUpdatesAsync()
+    {
+        if (!CanCheckUpdates()) { return; }
+        try { await updates.CheckAndDownloadAsync(); }
+        catch { /* The service reports failures only for the current operation. */ }
     }
 
     [RelayCommand(CanExecute = nameof(CanRestartUpdate))]
     private async Task RestartUpdateAsync()
     {
-        if (!CanRestartUpdate) { return; }
+        var ready = updates.State;
+        if (!ready.IsReady || IsBusy) { return; }
         IsBusy = true;
         try
         {
-            await settingsStore.SaveAsync(Preferences);
-            await updates.PrepareRestartAsync(Preferences.UpdateFeedUrl);
-            session.Disconnect();
-            IsConnected = false;
-            UpdateReady = false;
-            RestartRequested?.Invoke();
+            await WithPreferencesAsync(async () =>
+            {
+                if (!ReferenceEquals(ready, updates.State))
+                {
+                    throw new InvalidOperationException("The staged update is no longer ready to install.");
+                }
+
+                await savePreferences(Preferences);
+                await updates.PrepareRestartAsync(ready);
+                session.Disconnect();
+                IsConnected = false;
+                RestartRequested?.Invoke();
+            });
         }
         catch (Exception ex)
         {
-            UpdateReady = updates.IsReady;
             ErrorMessage = "Could not install the update: " + ex.Message;
         }
         finally { IsBusy = false; }
@@ -345,6 +362,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         connectionCancellation?.Cancel();
+        updates.StateChanged -= OnUpdateStateChanged;
         updates.Dispose();
         session.Dispose();
     }

@@ -139,6 +139,175 @@ public sealed class DesktopWorkbenchTests
 
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
+    [TestMethod]
+    public Task UpdateControlsFollowSavedRepositoryAndReloadedDefaults() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        using var fixture = new UpdateServiceTests.UpdateFixture();
+        using var updates = fixture.CreateService();
+        using var model = new MainWindowViewModel(settingsStore: store, updates: updates);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            await model.CheckUpdatesCommand.ExecuteAsync(null);
+            LayoutNow(window);
+            var restart = window.GetVisualDescendants().OfType<Button>()
+                .Single(button => Equals(button.Content, "Restart to update"));
+            Assert.IsTrue(restart.IsVisible && restart.IsEffectivelyEnabled);
+            var original = fixture.Download!;
+            await model.SavePreferencesAsync(new AppPreferences
+            {
+                UpdateFeedUrl = " HTTPS://GITHUB.COM/CLCDPC/SIP-TESTING-TOOL/ ",
+                DarkTheme = true
+            });
+            Assert.IsTrue(original.FileExists && restart.IsVisible && restart.IsEffectivelyEnabled);
+            await model.CheckUpdatesCommand.ExecuteAsync(null);
+            Assert.AreEqual(1, fixture.DownloadCount);
+
+            // The .sipc import changes session fields. Only saved app preferences control the feed.
+            using var import = new MemoryStream("""{"server":"imported","updateFeedUrl":""}"""u8.ToArray());
+            model.Fields = await SettingsStore.ImportAsync(import);
+            Assert.AreEqual("imported", model.Fields.Server);
+            Assert.IsTrue(model.UpdateReady);
+
+            await model.SavePreferencesAsync(new AppPreferences { UpdateFeedUrl = "" });
+            Dispatcher.UIThread.RunJobs();
+            Assert.IsFalse(model.UpdateReady);
+            Assert.IsFalse(restart.IsVisible);
+            Assert.IsFalse(model.RestartUpdateCommand.CanExecute(null));
+            Assert.IsTrue(model.CheckUpdatesCommand.CanExecute(null));
+            Assert.IsFalse(original.FileExists);
+            await model.CheckUpdatesCommand.ExecuteAsync(null);
+            Assert.AreEqual("No update repository configured.", model.UpdateStatus);
+            Assert.IsFalse(model.UpdateReady);
+            Assert.AreEqual(1, fixture.DownloadCount);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => updates.PrepareRestartAsync());
+
+            await model.SavePreferencesAsync(new AppPreferences { UpdateFeedUrl = UpdateServiceTests.OtherRepository });
+            await model.CheckUpdatesCommand.ExecuteAsync(null);
+            Assert.IsTrue(model.UpdateReady);
+            Assert.AreEqual(UpdateServiceTests.OtherRepository, fixture.RequestedRepository);
+            File.Delete(store.FilePath);
+            await model.ReloadDefaultsAsync();
+            Assert.AreEqual(UpdateService.DefaultRepositoryUrl, model.Preferences.UpdateFeedUrl);
+            Dispatcher.UIThread.RunJobs();
+            Assert.IsFalse(model.UpdateReady || restart.IsVisible || model.RestartUpdateCommand.CanExecute(null));
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task NewRepositoryCheckCanFinishWhileOldCheckIsStillRunning() => ui.Dispatch(async () =>
+    {
+        var gate = new UpdateServiceTests.PhaseGate();
+        var transport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var first = new UpdateServiceTests.UpdateFixture(beforeDownload: () => transport.Task,
+            onDownloaded: _ => gate.PauseAsync().GetAwaiter().GetResult());
+        using var next = new UpdateServiceTests.UpdateFixture();
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        using var updates = new UpdateService(url =>
+            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateManager(url), true, "2.1.1");
+        using var model = new MainWindowViewModel(settingsStore: store, updates: updates);
+        var obsolete = model.CheckUpdatesCommand.ExecuteAsync(null);
+        try
+        {
+            transport.TrySetResult();
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual("Downloading update…", model.UpdateStatus);
+            await model.SavePreferencesAsync(new AppPreferences { UpdateFeedUrl = UpdateServiceTests.OtherRepository });
+            Assert.AreEqual("", model.UpdateStatus);
+            Assert.IsTrue(model.CheckUpdatesCommand.CanExecute(null));
+            await model.CheckUpdatesCommand.ExecuteAsync(null);
+            Assert.IsTrue(model.UpdateReady);
+            Assert.IsFalse(obsolete.IsCompleted);
+            gate.Release.TrySetResult();
+            await obsolete;
+            Dispatcher.UIThread.RunJobs();
+            Assert.IsTrue(model.UpdateReady);
+            Assert.AreEqual("Update downloaded. Restart when you are ready.", model.UpdateStatus);
+        }
+        finally { gate.Release.TrySetResult(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task RestartWaitsForRepositorySaveWithoutOverwritingIt() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        await store.SaveAsync(new AppPreferences());
+        var saving = new UpdateServiceTests.PhaseGate();
+        var writes = new List<string>();
+        var installAttempted = false;
+        using var fixture = new UpdateServiceTests.UpdateFixture();
+        using var model = new MainWindowViewModel(null, store, fixture.CreateService((_, _, _) =>
+        {
+            installAttempted = true;
+            return Task.FromResult(false);
+        }), async preferences =>
+        {
+            writes.Add(preferences.UpdateFeedUrl);
+            if (preferences.UpdateFeedUrl.Length == 0) { await saving.PauseAsync(); }
+            await store.SaveAsync(preferences);
+        });
+        var shutdownRequested = false;
+        model.RestartRequested += () => shutdownRequested = true;
+        await model.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var clear = model.SavePreferencesAsync(new AppPreferences { UpdateFeedUrl = "" });
+        Task? restart = null;
+        try
+        {
+            await saving.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(model.RestartUpdateCommand.CanExecute(null));
+            restart = model.RestartUpdateCommand.ExecuteAsync(null);
+            Assert.IsFalse(restart.IsCompleted);
+            CollectionAssert.AreEqual(new[] { "" }, writes);
+        }
+        finally
+        {
+            saving.Release.TrySetResult();
+            await clear;
+            if (restart != null) { await restart; }
+        }
+
+        CollectionAssert.AreEqual(new[] { "" }, writes);
+        Assert.AreEqual("", (await store.LoadAsync()).UpdateFeedUrl);
+        Assert.AreEqual("", model.Preferences.UpdateFeedUrl);
+        Assert.IsFalse(model.UpdateReady || installAttempted || shutdownRequested);
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task FailedUpdateAdmissionDoesNotRequestShutdown(bool missing) => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        var launchCount = 0;
+        using var fixture = new UpdateServiceTests.UpdateFixture();
+        using var model = new MainWindowViewModel(settingsStore: store, updates: fixture.CreateService((_, _, _) =>
+        {
+            launchCount++;
+            return Task.FromResult(false);
+        }));
+        var requested = false;
+        model.RestartRequested += () => requested = true;
+        await model.CheckUpdatesCommand.ExecuteAsync(null);
+        if (missing) { File.Delete(fixture.Download!.FilePath); }
+        await model.RestartUpdateCommand.ExecuteAsync(null);
+        Assert.IsFalse(requested || model.IsBusy);
+        Assert.AreEqual(missing ? 0 : 1, launchCount);
+        Assert.AreEqual(!missing, model.UpdateReady);
+        StringAssert.Contains(model.ErrorMessage!, missing ? "staged update file is missing" : "helper could not be started");
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
     [TestMethod(DisplayName = "Async commands keep the UI responsive")]
     public Task AsyncCommandsKeepTheUiResponsive() => ui.Dispatch(async () =>
     {
@@ -151,7 +320,9 @@ public sealed class DesktopWorkbenchTests
             await release.Task.WaitAsync(token);
             await WriteMessage(stream, "941", token);
         });
-        using var model = SampleModel();
+        using var fixture = new UpdateServiceTests.UpdateFixture();
+        using var model = new MainWindowViewModel(updates: fixture.CreateService()) { Fields = SampleFields() };
+        await model.CheckUpdatesCommand.ExecuteAsync(null);
         model.Fields.Server = "127.0.0.1";
         model.Fields.Port = server.Port.ToString();
         await model.ConnectCommand.ExecuteAsync(null);
@@ -162,7 +333,6 @@ public sealed class DesktopWorkbenchTests
         await model.ExecuteCommand.ExecuteAsync(null);
         Assert.IsTrue(model.HasError && !model.IsBusy && model.LogDocument.TextLength == 0, "Invalid notice dates should be rejected before sending.");
         model.SelectedCommand = CommandChoice.All.Single(c => c.Command == SipCommand.Checkout);
-        model.UpdateReady = true;
         Assert.IsTrue(model.RestartUpdateCommand.CanExecute(null), "A downloaded update should enable restart while idle.");
         var operation = model.ExecuteCommand.ExecuteAsync(null);
         await received.Task;

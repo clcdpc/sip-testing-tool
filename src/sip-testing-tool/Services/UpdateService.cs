@@ -11,17 +11,30 @@ public sealed class UpdateService : IDisposable
     public const string DefaultRepositoryUrl = "https://github.com/clcdpc/sip-testing-tool";
     internal const string LegacyFeedUrl = "https://siptool.clcohio.org/updates/desktop";
     private const string ReadyMessage = "Update downloaded. Restart when you are ready.";
+    private const string DisabledMessage = "No update repository configured.";
+    private const string UnavailableMessage = "Update check unavailable. Try again later.";
+    private const string BusyMessage = "An update operation is already running.";
     private readonly Func<string, UpdatumManager> createManager;
+    private readonly Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>> installUpdate;
     private readonly bool supportsUpdates;
     private readonly ReleaseVersion currentVersion;
-    private readonly SemaphoreSlim operation = new(1);
+    private readonly object sync = new();
+    // Applying preferences and handing off to the installer are mutually exclusive.
+    private readonly SemaphoreSlim repositoryChanges = new(1);
     private readonly CancellationTokenSource shutdown = new();
-    private UpdatumManager? manager;
-    private UpdatumDownloadedAsset? pending;
-    private string? pendingRepository;
+    private string? repository = DefaultRepositoryUrl;
+    // The token source also identifies the check across repository changes.
+    private CancellationTokenSource? activeCheck;
+    private StagedUpdate? staged;
+    private volatile UpdateState state = new("");
     private bool disposed;
 
-    public bool IsReady => pending != null;
+    internal sealed record UpdateState(string Status, bool IsReady = false, bool IsBusy = false);
+    private sealed record StagedUpdate(UpdatumManager Manager, UpdatumDownloadedAsset Asset);
+
+    internal UpdateState State => state;
+    internal event Action? StateChanged;
+    public bool IsReady => State.IsReady;
     public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
         + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
 
@@ -30,10 +43,13 @@ public sealed class UpdateService : IDisposable
         ((OperatingSystem.IsWindows() && EntryApplication.PackagingType == ApplicationPackagingType.DotNetSingleFile)
          || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage))) { }
 
-    internal UpdateService(Func<string, UpdatumManager> createManager, bool supportsUpdates, string? currentVersion = null)
+    internal UpdateService(Func<string, UpdatumManager> createManager, bool supportsUpdates, string? currentVersion = null,
+        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null)
     {
         this.createManager = createManager;
         this.supportsUpdates = supportsUpdates;
+        this.installUpdate = installUpdate ?? ((manager, asset, token) =>
+            manager.InstallUpdateAsync(asset, forceTerminate: false, runArguments: null, token));
         // InformationalVersion retains beta identifiers and may include SDK-added commit metadata.
         this.currentVersion = currentVersion is null ? ReleaseVersion.Current : ReleaseVersion.Parse(currentVersion);
     }
@@ -52,23 +68,81 @@ public sealed class UpdateService : IDisposable
         return "https://github.com" + uri.AbsolutePath;
     }
 
-    public async Task<string> CheckAndDownloadAsync(string repositoryUrl, CancellationToken cancellationToken = default)
+    internal async Task SetRepositoryAsync(string? repositoryUrl)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        if (string.IsNullOrWhiteSpace(repositoryUrl)) { return "No update repository configured."; }
-        if (currentVersion.DisplayValue == "0.0.0-dev") { return "Updates are disabled for development builds."; }
-        if (!supportsUpdates) { return "Updates are available in the portable Windows EXE and Linux AppImage."; }
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown.Token);
-        linked.CancelAfter(TimeSpan.FromMinutes(5));
-        if (!await operation.WaitAsync(0, linked.Token)) { return "An update operation is already running."; }
+        string? next = null;
+        var status = DisabledMessage;
+        if (!string.IsNullOrWhiteSpace(repositoryUrl))
+        {
+            try { next = GetRepositoryUrl(repositoryUrl); }
+            catch (ArgumentException) { status = UnavailableMessage; }
+        }
+
+        StagedUpdate? obsolete;
+        await repositoryChanges.WaitAsync().ConfigureAwait(false);
         try
         {
-            var repository = GetRepositoryUrl(repositoryUrl);
-            if (pending != null && pendingRepository == repository) { return ReadyMessage; }
-            pending?.SafeDeleteFile();
-            pending = null;
-            manager?.Dispose();
-            manager = createManager(repository);
+            lock (sync)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (string.Equals(repository, next, StringComparison.OrdinalIgnoreCase)
+                    && (next != null || State.Status == status)) { return; }
+
+                repository = next;
+                obsolete = staged;
+                staged = null;
+                state = new(next == null ? status : "");
+                CancelCheck();
+            }
+        }
+        finally { repositoryChanges.Release(); }
+
+        StateChanged?.Invoke();
+        Discard(obsolete);
+    }
+
+    public async Task<string> CheckAndDownloadAsync(CancellationToken cancellationToken = default)
+    {
+        CancellationTokenSource? check = null;
+        StagedUpdate? missing;
+        string sourceRepository;
+        string? unavailable;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (repository is null) { return State.Status; }
+            if (State.IsBusy) { return BusyMessage; }
+            if (staged?.Asset.FileExists == true) { return ReadyMessage; }
+
+            missing = staged;
+            staged = null;
+            sourceRepository = repository;
+            unavailable = currentVersion.DisplayValue == "0.0.0-dev" ? "Updates are disabled for development builds."
+                : !supportsUpdates ? "Updates are available in the portable Windows EXE and Linux AppImage."
+                : null;
+            if (unavailable != null)
+            {
+                state = new(unavailable);
+            }
+            else
+            {
+                check = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                check.CancelAfter(TimeSpan.FromMinutes(5));
+                activeCheck = check;
+                state = new("Checking for updates…", IsBusy: true);
+            }
+        }
+
+        StateChanged?.Invoke();
+        Discard(missing);
+        if (check is null) { return unavailable!; }
+
+        UpdatumManager? manager = null;
+        UpdatumDownloadedAsset? downloaded = null;
+        try
+        {
+            check.Token.ThrowIfCancellationRequested();
+            manager = createManager(sourceRepository);
             manager.EventSynchronizationContext = null;
             manager.AllowPreReleases = currentVersion.IsPrerelease;
             manager.FetchOnlyLatestRelease = false;
@@ -82,26 +156,81 @@ public sealed class UpdateService : IDisposable
             manager.InstallUpdateInjectCustomScript = CreateExitWaitScript(Environment.ProcessId, OperatingSystem.IsWindows());
             // Updatum fetches releases, but its System.Version comparison ignores beta.1/beta.2.
             // Select from the unfiltered releases ourselves and pass the exact release to download.
-            await manager.CheckForUpdatesAsync(linked.Token);
+            await manager.CheckForUpdatesAsync(check.Token).ConfigureAwait(false);
             var release = SelectRelease(manager);
-            if (release is null) { return "You have the latest version."; }
-            var downloaded = await manager.DownloadUpdateAsync(release, linked.Token)
-                ?? throw new InvalidOperationException("The release has no compatible download.");
-            if (!downloaded.IsChecksumVerified)
+            if (release != null)
             {
-                downloaded.SafeDeleteFile();
-                throw new InvalidDataException("The update download was not verified.");
+                lock (sync)
+                {
+                    CheckIsCurrent(check);
+                    state = new("Downloading update…", IsBusy: true);
+                }
+                StateChanged?.Invoke();
+                // Updatum gives each download a unique workspace and cleans failed partial downloads.
+                downloaded = await manager.DownloadUpdateAsync(release, check.Token).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The release has no compatible download.");
+                if (!downloaded.IsChecksumVerified)
+                {
+                    throw new InvalidDataException("The update download was not verified.");
+                }
             }
-            if (linked.IsCancellationRequested)
+
+            var result = release is null ? "You have the latest version." : ReadyMessage;
+            lock (sync)
             {
-                downloaded.SafeDeleteFile();
-                linked.Token.ThrowIfCancellationRequested();
+                CheckIsCurrent(check);
+                if (downloaded != null)
+                {
+                    staged = new(manager, downloaded);
+                    manager = null;
+                    downloaded = null;
+                }
+                activeCheck = null;
+                state = new(result, IsReady: staged != null);
             }
-            pending = downloaded;
-            pendingRepository = repository;
-            return ReadyMessage;
+            StateChanged?.Invoke();
+            return result;
         }
-        finally { operation.Release(); }
+        catch
+        {
+            var changed = false;
+            lock (sync)
+            {
+                if (activeCheck == check)
+                {
+                    activeCheck = null;
+                    state = new(UnavailableMessage);
+                    changed = true;
+                }
+            }
+            if (changed) { StateChanged?.Invoke(); }
+            throw;
+        }
+        finally
+        {
+            downloaded?.SafeDeleteFile();
+            manager?.Dispose();
+            check.Dispose();
+        }
+    }
+
+    private void CheckIsCurrent(CancellationTokenSource check)
+    {
+        if (activeCheck != check) { throw new OperationCanceledException(check.Token); }
+        check.Token.ThrowIfCancellationRequested();
+    }
+
+    private void CancelCheck()
+    {
+        var obsolete = activeCheck;
+        activeCheck = null;
+        obsolete?.Cancel();
+    }
+
+    private static void Discard(StagedUpdate? obsolete)
+    {
+        obsolete?.Asset.SafeDeleteFile();
+        obsolete?.Manager.Dispose();
     }
 
     private Release? SelectRelease(UpdatumManager updater)
@@ -127,33 +256,68 @@ public sealed class UpdateService : IDisposable
         return null;
     }
 
-    public async Task PrepareRestartAsync(string repositoryUrl)
+    public Task PrepareRestartAsync() => PrepareRestartAsync(null);
+
+    internal async Task PrepareRestartAsync(UpdateState? expectedState)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        if (!await operation.WaitAsync(0)) { throw new InvalidOperationException("An update operation is already running."); }
+        if (!await repositoryChanges.WaitAsync(0).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(BusyMessage);
+        }
         try
         {
-            if (manager == null || pending == null) { throw new InvalidOperationException("No update is ready to install."); }
-            if (string.IsNullOrWhiteSpace(repositoryUrl) || pendingRepository != GetRepositoryUrl(repositoryUrl))
+            StagedUpdate ready;
+            CancellationToken token;
+            lock (sync)
             {
-                pending.SafeDeleteFile();
-                pending = null;
-                throw new InvalidOperationException("The update repository changed. Check for updates again.");
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (State.IsBusy) { throw new InvalidOperationException(BusyMessage); }
+                ready = staged ?? throw new InvalidOperationException("No update is ready to install.");
+                if (expectedState != null && !ReferenceEquals(expectedState, State))
+                {
+                    throw new InvalidOperationException("The update repository changed. Check for updates again.");
+                }
+                token = shutdown.Token;
+                staged = null;
+                state = new("Preparing to restart…", IsBusy: true);
             }
-            // The generated helper waits for this PID. Avalonia owns normal shutdown and disposal.
-            if (!await manager.InstallUpdateAsync(pending, forceTerminate: false, runArguments: null, shutdown.Token))
+
+            var handedOff = false;
+            var invalid = false;
+            try
             {
-                throw new IOException("The update helper could not be started.");
+                StateChanged?.Invoke();
+                if (!ready.Asset.FileExists) { throw new FileNotFoundException("The staged update file is missing."); }
+                // The generated helper waits for this PID. Avalonia owns normal shutdown and disposal.
+                handedOff = await installUpdate(ready.Manager, ready.Asset, token).ConfigureAwait(false);
+                if (!handedOff) { throw new IOException("The update helper could not be started."); }
             }
-            pending = null; // The helper now owns the download and its cleanup.
+            catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException)
+            {
+                invalid = true;
+                throw;
+            }
+            finally
+            {
+                var restored = false;
+                lock (sync)
+                {
+                    if (!disposed)
+                    {
+                        restored = !handedOff && !invalid;
+                        if (restored) { staged = ready; }
+                        state = new(restored ? ReadyMessage : "", IsReady: restored);
+                    }
+                }
+                if (!restored)
+                {
+                    if (!handedOff) { ready.Asset.SafeDeleteFile(); }
+                    ready.Manager.Dispose();
+                }
+                StateChanged?.Invoke();
+            }
         }
-        catch (InvalidDataException)
-        {
-            pending?.SafeDeleteFile();
-            pending = null;
-            throw;
-        }
-        finally { operation.Release(); }
+        finally { repositoryChanges.Release(); }
     }
 
     internal static string CreateExitWaitScript(int processId, bool windows) => windows
@@ -171,11 +335,18 @@ public sealed class UpdateService : IDisposable
 
     public void Dispose()
     {
-        if (disposed) { return; }
-        disposed = true;
-        shutdown.Cancel();
-        manager?.Dispose();
-        pending?.SafeDeleteFile();
-        pending = null;
+        StagedUpdate? obsolete;
+        lock (sync)
+        {
+            if (disposed) { return; }
+            disposed = true;
+            obsolete = staged;
+            staged = null;
+            state = new("");
+            CancelCheck();
+            shutdown.Cancel();
+        }
+        Discard(obsolete);
+        StateChanged?.Invoke();
     }
 }
