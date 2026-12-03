@@ -104,6 +104,7 @@ public sealed class UpdateService : IDisposable
     public async Task<string> CheckAndDownloadAsync(CancellationToken cancellationToken = default)
     {
         CancellationTokenSource? check = null;
+        StagedUpdate? missing;
         string sourceRepository;
         string? unavailable;
         lock (sync)
@@ -111,8 +112,10 @@ public sealed class UpdateService : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             if (repository is null) { return State.Status; }
             if (State.IsBusy) { return BusyMessage; }
-            if (staged != null) { return ReadyMessage; }
+            if (staged?.Asset.FileExists == true) { return ReadyMessage; }
 
+            missing = staged;
+            staged = null;
             sourceRepository = repository;
             unavailable = currentVersion.DisplayValue == "0.0.0-dev" ? "Updates are disabled for development builds."
                 : !supportsUpdates ? "Updates are available in the portable Windows EXE and Linux AppImage."
@@ -131,6 +134,7 @@ public sealed class UpdateService : IDisposable
         }
 
         StateChanged?.Invoke();
+        Discard(missing);
         if (check is null) { return unavailable!; }
 
         UpdatumManager? manager = null;

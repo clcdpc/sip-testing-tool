@@ -12,6 +12,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 {
     private readonly SipSession session;
     private readonly SettingsStore settingsStore;
+    private readonly Func<AppPreferences, Task> savePreferences;
+    private readonly SemaphoreSlim preferencesAccess = new(1);
     private readonly UpdateService updates;
     private CancellationTokenSource? connectionCancellation;
     private readonly Dictionary<SipCommand, CommandOptions> commandOptions = CommandChoice.All
@@ -116,18 +118,23 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task ToggleThemeAsync()
+    private Task ToggleThemeAsync() => WithPreferencesAsync(async () =>
     {
         Preferences.DarkTheme = !Preferences.DarkTheme;
         ThemeChanged?.Invoke();
-        try { await settingsStore.SaveAsync(Preferences); }
+        try { await savePreferences(Preferences); }
         catch (Exception ex) { ErrorMessage = "Theme changed, but the preference could not be saved: " + ex.Message; }
-    }
+    });
 
     public MainWindowViewModel(SipSession? session = null, SettingsStore? settingsStore = null, UpdateService? updates = null)
+        : this(session, settingsStore, updates, null) { }
+
+    internal MainWindowViewModel(SipSession? session, SettingsStore? settingsStore, UpdateService? updates,
+        Func<AppPreferences, Task>? savePreferences)
     {
         this.session = session ?? new SipSession();
         this.settingsStore = settingsStore ?? new SettingsStore();
+        this.savePreferences = savePreferences ?? this.settingsStore.SaveAsync;
         this.updates = updates ?? new UpdateService();
         this.updates.StateChanged += OnUpdateStateChanged;
         defaultOptions = commandOptions.ToDictionary(pair => pair.Key, pair => pair.Value.Copy());
@@ -147,7 +154,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    public async Task ReloadDefaultsAsync()
+    public Task ReloadDefaultsAsync() => WithPreferencesAsync(async () =>
     {
         try
         {
@@ -155,9 +162,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             await ApplyPreferencesAsync(defaults, true);
         }
         catch (Exception ex) { ErrorMessage = "Could not load defaults: " + ex.Message; }
-    }
+    });
 
-    public async Task SavePreferencesAsync(AppPreferences value)
+    public Task SavePreferencesAsync(AppPreferences value) => WithPreferencesAsync(async () =>
     {
         _ = Encoding.GetEncoding(value.EncodingName);
         if (!string.IsNullOrWhiteSpace(value.UpdateFeedUrl))
@@ -165,8 +172,15 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             _ = UpdateService.GetRepositoryUrl(value.UpdateFeedUrl);
         }
 
-        await settingsStore.SaveAsync(value);
+        await savePreferences(value);
         await ApplyPreferencesAsync(value, false);
+    });
+
+    private async Task WithPreferencesAsync(Func<Task> operation)
+    {
+        await preferencesAccess.WaitAsync();
+        try { await operation(); }
+        finally { preferencesAccess.Release(); }
     }
 
     private async Task ApplyPreferencesAsync(AppPreferences value, bool reloadFields)
@@ -324,11 +338,19 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
-            await settingsStore.SaveAsync(Preferences);
-            await updates.PrepareRestartAsync(ready);
-            session.Disconnect();
-            IsConnected = false;
-            RestartRequested?.Invoke();
+            await WithPreferencesAsync(async () =>
+            {
+                if (!ReferenceEquals(ready, updates.State))
+                {
+                    throw new InvalidOperationException("The staged update is no longer ready to install.");
+                }
+
+                await savePreferences(Preferences);
+                await updates.PrepareRestartAsync(ready);
+                session.Disconnect();
+                IsConnected = false;
+                RestartRequested?.Invoke();
+            });
         }
         catch (Exception ex)
         {

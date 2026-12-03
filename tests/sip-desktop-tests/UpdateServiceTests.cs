@@ -407,6 +407,21 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    public async Task CheckingAgainReplacesMissingStagedArtifact()
+    {
+        using var fixture = new UpdateFixture();
+        using var updates = fixture.CreateService();
+        await updates.CheckAndDownloadAsync();
+        var missing = fixture.Download!;
+        File.Delete(missing.FilePath);
+
+        Assert.AreEqual("Update downloaded. Restart when you are ready.", await updates.CheckAndDownloadAsync());
+        Assert.AreEqual(2, fixture.DownloadCount);
+        Assert.AreNotEqual(missing.FilePath, fixture.Download!.FilePath);
+        Assert.IsTrue(updates.IsReady && fixture.Download.FileExists);
+    }
+
+    [TestMethod]
     public async Task MissingStagedArtifactDisablesRestart()
     {
         using var fixture = new UpdateFixture();

@@ -235,6 +235,54 @@ public sealed class DesktopWorkbenchTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task RestartWaitsForRepositorySaveWithoutOverwritingIt() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        await store.SaveAsync(new AppPreferences());
+        var saving = new UpdateServiceTests.PhaseGate();
+        var writes = new List<string>();
+        var installAttempted = false;
+        using var fixture = new UpdateServiceTests.UpdateFixture();
+        using var model = new MainWindowViewModel(null, store, fixture.CreateService((_, _, _) =>
+        {
+            installAttempted = true;
+            return Task.FromResult(false);
+        }), async preferences =>
+        {
+            writes.Add(preferences.UpdateFeedUrl);
+            if (preferences.UpdateFeedUrl.Length == 0) { await saving.PauseAsync(); }
+            await store.SaveAsync(preferences);
+        });
+        var shutdownRequested = false;
+        model.RestartRequested += () => shutdownRequested = true;
+        await model.CheckUpdatesCommand.ExecuteAsync(null);
+
+        var clear = model.SavePreferencesAsync(new AppPreferences { UpdateFeedUrl = "" });
+        Task? restart = null;
+        try
+        {
+            await saving.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(model.RestartUpdateCommand.CanExecute(null));
+            restart = model.RestartUpdateCommand.ExecuteAsync(null);
+            Assert.IsFalse(restart.IsCompleted);
+            CollectionAssert.AreEqual(new[] { "" }, writes);
+        }
+        finally
+        {
+            saving.Release.TrySetResult();
+            await clear;
+            if (restart != null) { await restart; }
+        }
+
+        CollectionAssert.AreEqual(new[] { "" }, writes);
+        Assert.AreEqual("", (await store.LoadAsync()).UpdateFeedUrl);
+        Assert.AreEqual("", model.Preferences.UpdateFeedUrl);
+        Assert.IsFalse(model.UpdateReady || installAttempted || shutdownRequested);
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public Task FailedUpdateAdmissionDoesNotRequestShutdown(bool missing) => ui.Dispatch(async () =>
