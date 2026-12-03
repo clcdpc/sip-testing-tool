@@ -26,8 +26,7 @@ public static partial class SipLogFields
             var identifier = message.AsSpan(offset, 2);
             var value = message.AsSpan(offset + 2, end - offset - 2);
             var terminated = end < message.Length && message[end] == '|';
-            var credential = IsCredentialTag(identifier, StringComparison.OrdinalIgnoreCase);
-            if (credential)
+            if (IsCredentialTag(identifier))
             {
                 output.Append(identifier);
                 if (!value.IsEmpty)
@@ -75,11 +74,13 @@ public static partial class SipLogFields
     {
         for (var index = 0; index + 1 < value.Length; index++)
         {
-            if (IsCredentialTag(value.Slice(index, 2), StringComparison.Ordinal)) { return true; }
+            if (IsCredentialTag(value.Slice(index, 2))) { return true; }
         }
         return false;
     }
 
-    private static bool IsCredentialTag(ReadOnlySpan<char> identifier, StringComparison comparison) =>
-        identifier.Equals("AC", comparison) || identifier.Equals("AD", comparison) || identifier.Equals("CO", comparison);
+    private static bool IsCredentialTag(ReadOnlySpan<char> identifier) =>
+        identifier.Equals("AC", StringComparison.OrdinalIgnoreCase) ||
+        identifier.Equals("AD", StringComparison.OrdinalIgnoreCase) ||
+        identifier.Equals("CO", StringComparison.OrdinalIgnoreCase);
 }

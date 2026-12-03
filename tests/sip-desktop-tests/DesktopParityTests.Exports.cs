@@ -29,7 +29,7 @@ public sealed partial class DesktopParityTests
         using var model = new MainWindowViewModel(settingsStore: store) { Fields = SampleFields() };
         model.Fields.Ao = "Bibliothèque";
         model.AppendTransaction(new() { Message = "9300CNoperator|COtest-secret|CPmain|", Response = "941ACterm-secret|AD2468|CQY|AFcafé|" });
-        model.AppendTransaction(new() { Message = "9300CNoperatorCOjoined-secret|CPmain|", Response = "unknown COomitted-secret" });
+        model.AppendTransaction(new() { Message = "9300CNoperatorcOjoined-secret|CPmain|", Response = "unknown COomitted-secret" });
         var raw = model.LogDocument.Text;
         var window = new MainWindow { DataContext = model };
         TestStorageProviderFactory.Windows.Add(window, provider);
