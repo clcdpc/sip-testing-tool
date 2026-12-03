@@ -19,9 +19,9 @@ public static class Program
         {
             System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
             var input = args[0].TrimStart();
-            var json = input.StartsWith('{') ? input : File.ReadAllText(args[0]);
-            var sequence = JsonConvert.DeserializeObject<SipConsoleCommandSequence>(json)
-                ?? throw new ArgumentException("The input must contain a SIP command sequence.");
+            var inline = input.StartsWith('{') || (input.StartsWith('[') && !File.Exists(args[0]));
+            var json = inline ? input : File.ReadAllText(args[0]);
+            var sequence = ReadSequence(json);
             Console.WriteLine(FormatResults(sequence.Run()));
             return 0;
         }
@@ -29,6 +29,22 @@ public static class Program
         {
             Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", FormatSensorText(ex.Message))));
             return 1;
+        }
+    }
+
+    private static SipConsoleCommandSequence ReadSequence(string json)
+    {
+        try
+        {
+            return JsonConvert.DeserializeObject<SipConsoleCommandSequence>(json)
+                ?? throw new ArgumentException("The input must contain a SIP command sequence.");
+        }
+        catch (JsonException ex)
+        {
+            // Newtonsoft's conversion errors can quote the value, including credentials.
+            var path = ex is JsonReaderException reader ? reader.Path : (ex as JsonSerializationException)?.Path;
+            var location = JsonConvert.ToString(path ?? "", '"', StringEscapeHandling.EscapeNonAscii);
+            throw new ArgumentException($"Invalid command sequence JSON at {location}.");
         }
     }
 

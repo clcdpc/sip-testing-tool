@@ -1,6 +1,7 @@
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
 using Clc.Sip;
-using Newtonsoft.Json;
 
 namespace sip_console
 {
@@ -11,11 +12,6 @@ namespace sip_console
         public string EncodingName { get; set; } = "UTF-8";
         public bool CheckChecksum { get; set; } = true;
         public int TransactionTimeoutSeconds { get; set; } = 15;
-
-        int _seq = -1;
-
-        [JsonIgnore]
-        public int Sequence => _seq == 9 ? 0 : ++_seq;
 
         public SipConsoleCommandSequence()
         {
@@ -40,11 +36,11 @@ namespace sip_console
             return Commands;
         }
 
-        public List<SipResponse> Run()
-        {
-            var output = new List<SipResponse>();
+        public List<SipResponse> Run() => Run(() => DateTime.Now);
 
-            if (string.IsNullOrWhiteSpace(Host) || Port < 1 || Port > 65535)
+        internal List<SipResponse> Run(Func<DateTime> localNow)
+        {
+            if (Uri.CheckHostName(Host) == UriHostNameType.Unknown || Port < 1 || Port > 65535)
             {
                 throw new ArgumentException("Host and a port between 1 and 65535 are required.");
             }
@@ -54,30 +50,63 @@ namespace sip_console
                 throw new ArgumentOutOfRangeException(nameof(TransactionTimeoutSeconds), "Use a transaction timeout between 1 and 300 seconds.");
             }
 
+            Encoding encoding;
+            try
+            {
+                encoding = Encoding.GetEncoding(EncodingName);
+            }
+            catch (ArgumentException)
+            {
+                throw new ArgumentException("EncodingName must identify a supported SIP text encoding.");
+            }
+
+            if (Commands is not { Count: > 0 })
+                throw new ArgumentException("Commands must contain at least one command.");
+
+            var prepared = new List<(SipConsoleCommand Command, string Body, Regex Matcher)>();
+            for (var i = 0; i < Commands.Count; i++)
+            {
+                var command = Commands[i] ?? throw new ArgumentException($"Command {i + 1} must be an object.");
+                try
+                {
+                    XmlConvert.VerifyXmlChars(command.Name ?? "");
+                    prepared.Add((command, command.PrepareBody(encoding), command.CreateSuccessMatcher()));
+                }
+                catch (XmlException)
+                {
+                    throw new ArgumentException($"Command {i + 1}: Name contains a character invalid in PRTG XML.");
+                }
+                catch (ArgumentException ex)
+                {
+                    throw new ArgumentException($"Command {i + 1}: {ex.Message}");
+                }
+            }
+
             using var sip = new sip2(Host, Port)
             {
-                TextEncoding = Encoding.GetEncoding(EncodingName),
+                TextEncoding = encoding,
                 ValidateResponseChecksum = CheckChecksum,
                 TransactionTimeout = TimeSpan.FromSeconds(TransactionTimeoutSeconds)
             };
             sip.Connect();
 
-            foreach (var cmd in Commands.OrderBy(c => c.Sequence))
+            var output = new List<SipResponse>(prepared.Count);
+            foreach (var (command, body, matcher) in prepared.OrderBy(p => p.Command.Sequence))
             {
-                var cmdString = cmd.ToCommandString(sip.TextEncoding);
+                var cmdString = SipConsoleCommand.Expand(body, localNow());
                 var txn = sip.Custom(cmdString);
                 if (txn.ConnectionReset)
                 {
                     throw new IOException(txn.TransportError);
                 }
 
-                output.Add(new SipResponse(cmd, txn.Response, txn.ResponseTime)
+                output.Add(new SipResponse(command, txn.Response, txn.ResponseTime, matcher)
                 {
                     ChecksumStatus = txn.ChecksumStatus
                 });
             }
 
-            return output.OrderBy(o => o.Command.Sequence).ToList();
+            return output;
         }
     }
 }

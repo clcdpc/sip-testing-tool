@@ -1,12 +1,20 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Clc.Sip;
+using Clc.Sip.Helpers;
+using Newtonsoft.Json;
 
 namespace sip_console
 {
     public class SipConsoleCommand
     {
         private const string DefaultFieldTerminator = "|";
+        private const string NowToken = "{now}";
+        // NUL cannot occur in validated wire fields, so even a token spanning two fields stays literal.
+        private const string TimestampSlot = "\0";
+        // Cover every timestamp digit and space using the same format and width as a real send.
+        private static readonly string ValidationTimestamp = new DateTime(1987, 6, 25, 13, 45, 9).ToSipString();
 
         public int? Sequence { get; set; }
         public string Name { get; set; }
@@ -30,9 +38,26 @@ namespace sip_console
             ["itemTitle"] = "AJ",
         };
 
-        public string ToCommandString() => ToCommandString(Encoding.UTF8);
+        public string ToCommandString() => Expand(PrepareBody(Encoding.UTF8), DateTime.Now);
 
-        internal string ToCommandString(Encoding encoding)
+        internal static string Expand(string body, DateTime now) => body.Replace(TimestampSlot, now.ToSipString());
+
+        internal Regex CreateSuccessMatcher()
+        {
+            if (string.IsNullOrWhiteSpace(SuccessRegex))
+                return null;
+
+            try
+            {
+                return new Regex(SuccessRegex, RegexOptions.None, TimeSpan.FromMilliseconds(250));
+            }
+            catch (ArgumentException)
+            {
+                throw new ArgumentException("SuccessRegex must be a valid .NET regular expression.");
+            }
+        }
+
+        internal string PrepareBody(Encoding encoding)
         {
             var fieldTerminator = string.IsNullOrEmpty(FieldTerminator) && VariableFields is not { Count: > 0 }
                 ? DefaultFieldTerminator : FieldTerminator;
@@ -43,29 +68,42 @@ namespace sip_console
             }
 
             var delimiter = fieldTerminator[0];
-            var now = DateTime.Now.ToSipString();
-            var method = Method?.Replace("{now}", now);
-            var fixedFields = FixedFields?.Replace("{now}", now);
-            if (method?.Length != 2 || !method.All(char.IsAsciiDigit))
+            if (Method?.Length != 2 || !Method.All(char.IsAsciiDigit))
             {
                 throw new ArgumentException("Method must be a two-digit SIP command code.");
             }
 
-            sip2.ValidateFieldValue(nameof(FixedFields), fixedFields, delimiter, encoding, fixedHeaderCommand: method);
-            if (method == "37" && VariableFields?.ContainsKey("BV") != true)
+            var message = new StringBuilder(Method);
+            void AppendField(string field, string template, string fixedHeaderCommand = null)
+            {
+                var sample = template?.Replace(NowToken, ValidationTimestamp);
+                sip2.ValidateFieldValue(field, sample, delimiter, encoding, fixedHeaderCommand);
+                if (sample != null && encoding.GetString(encoding.GetBytes(sample)) != sample)
+                    throw new ArgumentException($"SIP {field} cannot be represented in the selected encoding.");
+
+                message.Append(template?.Replace(NowToken, TimestampSlot));
+            }
+
+            AppendField(nameof(FixedFields), FixedFields, Method);
+            if (Method == "37" && VariableFields?.ContainsKey("BV") != true)
             {
                 throw new ArgumentException("Fee Paid requires a payment amount in SIP field BV.");
             }
 
-            var message = new StringBuilder().Append(method).Append(fixedFields);
             foreach (var (key, input) in VariableFields ?? [])
             {
                 var identifier = ParameterNameMap.GetValueOrDefault(key, key);
-                var value = input?.Replace("{now}", now);
-                sip2.ValidateFieldValue("variable field identifier", identifier, delimiter, encoding);
-                sip2.ValidateFieldValue(identifier, value, delimiter, encoding);
-                if (method == "37" && identifier == "BV")
+                if (!SipLogFields.IsFieldIdentifier(identifier))
                 {
+                    var label = JsonConvert.ToString(key, '"', StringEscapeHandling.EscapeNonAscii);
+                    throw new ArgumentException($"Invalid variable field identifier {label}. Use a field alias or an uppercase ASCII letter followed by an uppercase letter or digit.");
+                }
+
+                sip2.ValidateFieldValue($"field identifier {identifier}", identifier, delimiter, encoding);
+                var value = input;
+                if (Method == "37" && identifier == "BV")
+                {
+                    sip2.ValidateFieldValue(identifier, value, delimiter, encoding);
                     if (!sip2.TryParseFeeAmount(value, ".", out var amount))
                     {
                         throw new ArgumentException("Enter a non-negative payment amount in SIP field BV using digits and an optional decimal point. The amount must fit exactly in decimal precision and range.");
@@ -74,7 +112,9 @@ namespace sip_console
                     value = amount.ToString(CultureInfo.InvariantCulture);
                 }
 
-                message.Append(identifier).Append(value).Append(delimiter);
+                message.Append(identifier);
+                AppendField(identifier, value);
+                message.Append(delimiter);
             }
 
             return message.ToString();
