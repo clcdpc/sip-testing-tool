@@ -9,7 +9,7 @@ namespace Clc.Sip.Desktop.Services;
 
 internal static class AtomicFile
 {
-    public static async Task WriteAsync(string path, Func<Stream, Task> write)
+    public static async Task WriteAsync(string path, Func<Stream, Task> write, Action? beforeWindowsPublication = null)
     {
         path = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
@@ -52,7 +52,7 @@ internal static class AtomicFile
                 return;
             }
             if (!replacing) { File.Move(temporary, path); }
-            else if (OperatingSystem.IsWindows()) { ReplaceWindowsFile(temporary, path, acl!); }
+            else if (OperatingSystem.IsWindows()) { ReplaceWindowsFile(temporary, path, acl!, beforeWindowsPublication); }
             else { File.Replace(temporary, path, destinationBackupFileName: null); }
             created = false;
         }
@@ -80,30 +80,48 @@ internal static class AtomicFile
         new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions,
             FileShare.None, 4096, FileOptions.Asynchronous, acl);
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct FileRenameInfo
-    {
-        public uint Flags;
-        public IntPtr RootDirectory;
-        public uint FileNameLength;
-        public char FileName;
-    }
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct WindowsFileId(ulong Volume, ulong IdLow, ulong IdHigh);
 
-    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle OpenForRename(string path, uint access, uint share, IntPtr security,
-        uint disposition, uint attributes, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+        out WindowsFileId information, uint informationSize);
+
+    [SupportedOSPlatform("windows")]
+    private static WindowsFileId GetWindowsFileId(FileStream file)
+    {
+        const int fileIdInfo = 18;
+        if (!GetFileInformationByHandleEx(file.SafeFileHandle, fileIdInfo, out var id,
+            (uint)Marshal.SizeOf<WindowsFileId>()))
+        {
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+        return id;
+    }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CreateHardLink(string link, string existing, IntPtr reserved);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("ktmw32.dll", SetLastError = true)]
+    private static extern SafeFileHandle CreateTransaction(IntPtr security, IntPtr unitOfWork,
+        uint options, uint isolationLevel, uint isolationFlags, uint timeout, IntPtr description);
+
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileTransactedW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
-        IntPtr information, uint informationLength);
+    private static extern bool MoveFileTransacted(string source, string destination, IntPtr progress,
+        IntPtr data, uint flags, SafeFileHandle transaction);
+
+    [DllImport("ktmw32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CommitTransaction(SafeFileHandle transaction);
+
+    private static FileStream OpenWindowsSnapshot(string path) =>
+        File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     [SupportedOSPlatform("windows")]
-    private static void ReplaceWindowsFile(string temporary, string path, FileSecurity privateAcl)
+    private static void ReplaceWindowsFile(string temporary, string path, FileSecurity privateAcl, Action? beforePublication)
     {
         var temporaryFile = new FileInfo(temporary);
         if (!SameDacl(temporaryFile.GetAccessControl(AccessControlSections.Access), privateAcl))
@@ -111,11 +129,21 @@ internal static class AtomicFile
             throw new UnauthorizedAccessException("The temporary export ACL changed before publication.");
         }
 
-        var destinationAcl = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+        using var original = OpenWindowsSnapshot(path);
+        var destinationId = GetWindowsFileId(original);
+        var destinationAcl = original.GetAccessControl();
         var staged = Path.Combine(Path.GetDirectoryName(path)!, ".sip-testing-tool-" + Guid.NewGuid().ToString("N") + ".stage");
         if (!CreateHardLink(staged, path, IntPtr.Zero)) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
         try
         {
+            using (var donor = OpenWindowsSnapshot(staged))
+            {
+                if (GetWindowsFileId(donor) != destinationId)
+                {
+                    throw new IOException("The export destination changed during staging.");
+                }
+            }
+
             // Merge the destination's metadata through its temporary hard link, keeping the destination name bound.
             File.Replace(temporary, staged, destinationBackupFileName: null, ignoreMetadataErrors: false);
             var stagedFile = new FileInfo(staged);
@@ -130,40 +158,42 @@ internal static class AtomicFile
             {
                 throw new UnauthorizedAccessException("The replacement did not retain the destination ACL.");
             }
-            RenameWindowsFile(staged, path);
+            beforePublication?.Invoke();
+            PublishWindowsFile(staged, path, destinationId, destinationAcl);
         }
-        finally { TryDelete(staged); }
+        catch
+        {
+            TryDelete(staged);
+            throw;
+        }
     }
 
     [SupportedOSPlatform("windows")]
-    private static void RenameWindowsFile(string staged, string path)
+    private static void PublishWindowsFile(string staged, string path, WindowsFileId destinationId, FileSecurity destinationAcl)
     {
-        using var handle = OpenForRename(staged, (uint)FileSystemRights.Delete,
-            (uint)(FileShare.ReadWrite | FileShare.Delete), IntPtr.Zero, (uint)FileMode.Open,
-            (uint)FileAttributes.Normal, IntPtr.Zero);
-        if (handle.IsInvalid) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
+        using var transaction = CreateTransaction(IntPtr.Zero, IntPtr.Zero, 0, 0, 0, 0, IntPtr.Zero);
+        if (transaction.IsInvalid) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
 
-        var name = path.ToCharArray();
-        var nameOffset = Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileName)).ToInt32();
-        var information = Marshal.AllocHGlobal(nameOffset + (name.Length + 1) * sizeof(char));
+        // Reserve the name before checking its still-visible, committed file. Closing without committing rolls back the move.
+        const uint replaceExisting = 1;
+        if (!MoveFileTransacted(staged, path, IntPtr.Zero, IntPtr.Zero, replaceExisting, transaction))
+        {
+            throw new IOException("The export destination changed or could not be reserved for replacement.",
+                new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
         try
         {
-            const int replaceExistingWithPosixSemantics = 0x3;
-            const int fileRenameInfoEx = 22;
-            Marshal.WriteInt32(information, replaceExistingWithPosixSemantics);
-            Marshal.WriteIntPtr(information, Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.RootDirectory)).ToInt32(), IntPtr.Zero);
-            Marshal.WriteInt32(information, Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileNameLength)).ToInt32(),
-                name.Length * sizeof(char));
-            Marshal.Copy(name, 0, IntPtr.Add(information, nameOffset), name.Length);
-            Marshal.WriteInt16(information, nameOffset + name.Length * sizeof(char), 0);
-            // A single rename keeps the target name bound while open readers retain the old file.
-            if (!SetFileInformationByHandle(handle, fileRenameInfoEx, information,
-                (uint)(nameOffset + (name.Length + 1) * sizeof(char))))
+            using var current = OpenWindowsSnapshot(path);
+            if (GetWindowsFileId(current) != destinationId || !SameDacl(current.GetAccessControl(), destinationAcl))
             {
-                throw new Win32Exception(Marshal.GetLastPInvokeError());
+                throw new IOException("The export destination changed during staging.");
             }
         }
-        finally { Marshal.FreeHGlobal(information); }
+        catch (FileNotFoundException error)
+        {
+            throw new IOException("The export destination changed during staging.", error);
+        }
+        if (!CommitTransaction(transaction)) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
     }
 
     [SupportedOSPlatform("windows")]
