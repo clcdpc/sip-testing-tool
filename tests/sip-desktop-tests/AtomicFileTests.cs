@@ -11,6 +11,7 @@ public sealed class AtomicFileTests
 {
     [TestMethod]
     [OSCondition(OperatingSystems.Windows)]
+    [SupportedOSPlatform("windows")]
     public async Task WindowsReadersAlwaysSeeACompleteOldOrNewFile()
     {
         using var scratch = new ScratchDirectory();
@@ -18,6 +19,7 @@ public sealed class AtomicFileTests
         var first = new string('a', 8192);
         var second = new string('b', 16384);
         await File.WriteAllTextAsync(path, first);
+        var originalAcl = new FileInfo(path).GetAccessControl();
 
         static StreamReader OpenReader(string path) =>
             new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
@@ -51,6 +53,7 @@ public sealed class AtomicFileTests
         }
         Assert.AreEqual(first, original.ReadToEnd());
         Assert.AreEqual(second, await File.ReadAllTextAsync(path));
+        AssertSameDacl(originalAcl, new FileInfo(path).GetAccessControl());
     }
 
     [TestMethod]

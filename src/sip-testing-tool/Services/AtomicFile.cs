@@ -118,7 +118,13 @@ internal static class AtomicFile
         {
             // Merge the destination's metadata through its temporary hard link, keeping the destination name bound.
             File.Replace(temporary, staged, destinationBackupFileName: null, ignoreMetadataErrors: false);
-            if (!SameDacl(new FileInfo(staged).GetAccessControl(AccessControlSections.Access), destinationAcl))
+            var stagedFile = new FileInfo(staged);
+            if (!SameDacl(stagedFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
+            {
+                // ReplaceFile can leave the source DACL on the staged file; restore it before publication.
+                stagedFile.SetAccessControl(destinationAcl);
+            }
+            if (!SameDacl(stagedFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
             {
                 throw new UnauthorizedAccessException("The replacement did not retain the destination ACL.");
             }
