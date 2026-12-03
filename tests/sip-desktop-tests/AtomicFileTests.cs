@@ -128,6 +128,43 @@ public sealed class AtomicFileTests
     }
 
     [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
+    [SupportedOSPlatform("windows")]
+    public async Task WindowsStagedContentsStayPrivateUntilPublication()
+    {
+        using var scratch = new ScratchDirectory();
+        using var identity = WindowsIdentity.GetCurrent();
+        var destination = new FileInfo(Path.Combine(scratch.Path, "existing.txt"));
+        await File.WriteAllTextAsync(destination.FullName, "original");
+        var acl = destination.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.Read, AccessControlType.Allow));
+        destination.SetAccessControl(acl);
+        var expected = destination.GetAccessControl();
+        var checkedBeforePublication = false;
+
+        await AtomicFile.WriteAsync(destination.FullName,
+            stream => TranscriptExport.WriteAsync(stream, "new export", includeCredentials: true),
+            beforeWindowsPublication: () =>
+            {
+                Assert.AreEqual("original", File.ReadAllText(destination.FullName));
+                foreach (var file in new DirectoryInfo(scratch.Path).EnumerateFiles())
+                {
+                    if (file.FullName != destination.FullName)
+                    {
+                        AssertPrivate(file.GetAccessControl(), identity.User!);
+                    }
+                }
+                checkedBeforePublication = true;
+            });
+
+        Assert.IsTrue(checkedBeforePublication);
+        Assert.AreEqual("new export", await File.ReadAllTextAsync(destination.FullName));
+        AssertSameDacl(expected, destination.GetAccessControl());
+        CollectionAssert.AreEqual(new[] { destination.FullName }, Directory.GetFileSystemEntries(scratch.Path));
+    }
+
+    [TestMethod]
     [DataRow("removed")]
     [DataRow("replaced")]
     [DataRow("DACL changed")]
