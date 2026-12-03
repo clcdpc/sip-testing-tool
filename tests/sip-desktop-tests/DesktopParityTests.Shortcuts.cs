@@ -424,7 +424,7 @@ public sealed partial class DesktopParityTests
         var path = Path.Combine(directory.Path, "messages.txt");
         await File.WriteAllTextAsync(path, new string('x', 2000));
         using var model = new MainWindowViewModel { Fields = SampleFields() };
-        model.LogDocument.Text = "--> café\n<-- λ\n\n--> next";
+        model.LogDocument.Text = "--> 9300CNcafé|COlogin-secret|\n<-- 941AFλ|\n\n--> 96";
         var window = new MainWindow { DataContext = model };
         TestStorageProviderFactory.Windows.Add(window, provider);
         window.Show();
@@ -474,12 +474,14 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual("Export message log", options.Title);
             Assert.AreEqual("sip-messages.txt", options.SuggestedFileName);
             Assert.AreEqual("txt", options.DefaultExtension);
+            Assert.IsTrue(options.ShowOverwritePrompt);
             Assert.AreEqual("Text files", options.FileTypeChoices!.Single().Name);
             CollectionAssert.AreEqual(new[] { "*.txt" }, options.FileTypeChoices!.Single().Patterns!.ToArray());
             provider.Result.SetResult(StorageProxy.File(path));
             await operation;
-            CollectionAssert.AreEqual(new UTF8Encoding(false).GetBytes(model.LogDocument.Text.Replace("\n", Environment.NewLine)),
-                await File.ReadAllBytesAsync(path), "Both paths must truncate old content and write identical UTF-8 without a BOM.");
+            var expected = model.LogDocument.Text.Replace("login-secret", "[redacted]").Replace("\n", Environment.NewLine);
+            CollectionAssert.AreEqual(new UTF8Encoding(false).GetBytes(expected), await File.ReadAllBytesAsync(path));
+            StringAssert.Contains(model.LogDocument.Text, "login-secret");
             Assert.IsFalse(model.HasError);
             Assert.IsTrue(command.CanExecute(null));
             actions.IsSubMenuOpen = true;
@@ -508,9 +510,9 @@ public sealed partial class DesktopParityTests
             Assert.IsFalse(model.HasError);
             provider.Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Press(window, Key.S, ShortcutModifier);
-            provider.Result.SetException(new IOException("save denied"));
+            provider.Result.SetException(new IOException("login-secret"));
             await command.ExecutionTask!;
-            Assert.AreEqual("Could not export the log: save denied", model.ErrorMessage);
+            Assert.AreEqual("Could not export the message log. Check the selected destination.", model.ErrorMessage);
             provider.Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Press(window, Key.S, ShortcutModifier);
             Assert.HasCount(3, provider.Saves);

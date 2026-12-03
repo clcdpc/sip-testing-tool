@@ -37,11 +37,7 @@ public sealed class SipSession : IDisposable
             throw new CommandValidationException(nameof(SessionFields.Server), "Server is required.");
         }
 
-        if (!int.TryParse(fields.Port, out var port) || port is < 1 or > 65535)
-        {
-            throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
-        }
-
+        var port = ValidatePort(fields.Port);
         var textEncoding = Encoding.GetEncoding(encoding);
         var server = fields.Server.Trim();
         var endpoint = $"{server}:{port}";
@@ -186,12 +182,7 @@ public sealed class SipSession : IDisposable
         }
         if (command == SipCommand.PatronInformation)
         {
-            var start = Range(fields.Bp, nameof(SessionFields.Bp));
-            var end = Range(fields.Bq, nameof(SessionFields.Bq));
-            if (start.HasValue && end.HasValue && start > end)
-            {
-                throw new CommandValidationException(nameof(SessionFields.Bq), "End item must be greater than or equal to start item.");
-            }
+            ValidatePatronRange(fields);
         }
         if (options.FeeAcknowledged is not ("" or "N" or "Y") || options.Cancel is not ("" or "N" or "Y"))
         {
@@ -257,6 +248,22 @@ public sealed class SipSession : IDisposable
     }
 
     private static string Flag(bool value) => value ? "Y" : "N";
+
+    internal static int ValidatePort(string value)
+    {
+        if (int.TryParse(value, out var port) && port is >= 1 and <= 65535) { return port; }
+        throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
+    }
+
+    internal static void ValidatePatronRange(SessionFields fields)
+    {
+        var start = Range(fields.Bp, nameof(SessionFields.Bp));
+        var end = Range(fields.Bq, nameof(SessionFields.Bq));
+        if (start > end)
+        {
+            throw new CommandValidationException(nameof(SessionFields.Bq), "End item must be greater than or equal to start item.");
+        }
+    }
 
     private static int? Range(string value, string field)
     {

@@ -151,6 +151,9 @@ internal static class SipFixedFields
     internal static bool HasFixedFieldWidth(string messageId, int length) =>
         layouts.TryGetValue(messageId, out var layout) && layout.HeaderLength - 2 == length;
 
+    internal static int HeaderLength(ReadOnlySpan<char> messageId) =>
+        layouts.TryGetValue(messageId.ToString(), out var layout) ? layout.HeaderLength : -1;
+
     public static int ReadDetails(string message, List<SipLogDetail> fields, out string name)
     {
         name = null;

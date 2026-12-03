@@ -19,8 +19,10 @@ internal sealed class ExportStorageProvider
 {
     public List<FilePickerSaveOptions> Saves { get; } = [];
     public TaskCompletionSource<IStorageFile?> Result { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public IReadOnlyList<IStorageFile> OpenFiles { get; set; } = [];
     public IStorageProvider CreateProvider() => StorageProxy.Create<IStorageProvider>((name, args) =>
     {
+        if (name == nameof(IStorageProvider.OpenFilePickerAsync)) { return Task.FromResult(OpenFiles); }
         if (name != nameof(IStorageProvider.SaveFilePickerAsync)) { throw new NotSupportedException(name); }
         Saves.Add((FilePickerSaveOptions)args![0]!);
         return Result.Task;
@@ -42,6 +44,10 @@ public class StorageProxy : DispatchProxy
     }
 
     internal static IStorageFile File(string path) => Create<IStorageFile>((name, _) =>
-        name == nameof(IStorageFile.OpenWriteAsync)
-            ? Task.FromResult<Stream>(System.IO.File.OpenWrite(path)) : throw new NotSupportedException(name));
+        name switch
+        {
+            "get_Path" => new Uri(path),
+            nameof(IStorageFile.OpenReadAsync) => Task.FromResult<Stream>(System.IO.File.OpenRead(path)),
+            _ => throw new NotSupportedException(name)
+        });
 }

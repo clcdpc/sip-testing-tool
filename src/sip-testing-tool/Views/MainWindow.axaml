@@ -12,8 +12,9 @@
                Opacity="0" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Content" AutomationProperties.LiveSetting="Polite" />
     <Menu x:Name="MainMenu" Grid.Row="0" Background="{DynamicResource RibbonBrush}">
       <MenuItem x:Name="SettingsMenuItem" Header="_Settings">
-        <MenuItem Header="_Import settings…" Click="ImportSettings_Click" />
-        <MenuItem Header="_Export settings…" Click="ExportSettings_Click" />
+        <MenuItem x:Name="ImportSettingsMenuItem" Header="_Import settings…" />
+        <MenuItem x:Name="ExportSettingsMenuItem" Header="_Export settings…" />
+        <MenuItem x:Name="ExportCredentialsMenuItem" Header="Export settings with credentials…" />
         <Separator />
         <MenuItem x:Name="DefaultSettingsMenuItem" Header="_Change default settings…" Click="Settings_Click" />
         <MenuItem Header="_Reload default values" Click="ReloadDefaults_Click" />
@@ -36,6 +37,7 @@
         <MenuItem x:Name="FindPreviousMenuItem" Header="Find previous" />
         <MenuItem x:Name="InspectMessageMenuItem" Header="Inspect message at caret" />
         <MenuItem x:Name="ExportLogMenuItem" Header="Export message _log…" />
+        <MenuItem x:Name="ExportRawLogMenuItem" Header="Export unredacted message log…" />
         <MenuItem x:Name="ClearLogMenuItem" Header="Clear message log" />
         <Separator />
         <MenuItem x:Name="ResetOptionsMenuItem" Header="Reset selected options" />
