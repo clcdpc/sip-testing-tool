@@ -20,6 +20,7 @@ namespace sip_console
         public string Name { get; set; }
         public string Method { get; set; }
         public string FixedFields { get; set; }
+        [JsonConverter(typeof(VariableFieldsConverter))]
         public Dictionary<string, string> VariableFields { get; set; } = new Dictionary<string, string>();
         public string SuccessRegex { get; set; }
         public string FieldTerminator { get; set; } = DefaultFieldTerminator;
@@ -37,6 +38,18 @@ namespace sip_console
             ["sipPassword"] = "CO",
             ["itemTitle"] = "AJ",
         };
+
+        // Every field key is SIP input, including names Newtonsoft would consume as object metadata.
+        private sealed class VariableFieldsConverter : JsonConverter<Dictionary<string, string>>
+        {
+            public override Dictionary<string, string> ReadJson(JsonReader reader, Type type,
+                Dictionary<string, string> existing, bool hasExisting, JsonSerializer serializer) =>
+                new JsonSerializer { MetadataPropertyHandling = MetadataPropertyHandling.Ignore }
+                    .Deserialize<Dictionary<string, string>>(reader);
+
+            public override void WriteJson(JsonWriter writer, Dictionary<string, string> value, JsonSerializer serializer) =>
+                serializer.Serialize(writer, value);
+        }
 
         public string ToCommandString() => Expand(PrepareBody(Encoding.UTF8), DateTime.Now);
 
@@ -77,6 +90,8 @@ namespace sip_console
             void AppendField(string field, string template, string fixedHeaderCommand = null)
             {
                 var sample = template?.Replace(NowToken, ValidationTimestamp);
+                if (fixedHeaderCommand == "37")
+                    ValidateFeePaidHeader(sample);
                 sip2.ValidateFieldValue(field, sample, delimiter, encoding, fixedHeaderCommand);
                 if (sample != null && encoding.GetString(encoding.GetBytes(sample)) != sample)
                     throw new ArgumentException($"SIP {field} cannot be represented in the selected encoding.");
@@ -118,6 +133,18 @@ namespace sip_console
             }
 
             return message.ToString();
+        }
+
+        private static void ValidateFeePaidHeader(string header)
+        {
+            if (header?.Length != 25)
+                throw new ArgumentException("Fee Paid FixedFields requires an 18-character transaction date, two-digit fee and payment types, and a three-letter currency.");
+            if (header.Substring(8, 3) != "   " || (header[11] != ' ' && !char.IsAsciiLetterUpper(header[11]))
+                || !DateTime.TryParseExact(header[..8] + header.Substring(12, 6), "yyyyMMddHHmmss",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+                throw new ArgumentException("Fee Paid FixedFields requires a valid SIP transaction date.");
+            if (!header[18..22].All(char.IsAsciiDigit) || !header[22..].All(char.IsAsciiLetter))
+                throw new ArgumentException("Fee Paid FixedFields requires two-digit fee and payment types and a three-letter currency.");
         }
     }
 }

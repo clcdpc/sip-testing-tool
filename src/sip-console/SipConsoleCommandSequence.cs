@@ -64,12 +64,17 @@ namespace sip_console
                 throw new ArgumentException("Commands must contain at least one command.");
 
             var prepared = new List<(SipConsoleCommand Command, string Body, Regex Matcher)>();
+            var channelNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < Commands.Count; i++)
             {
                 var command = Commands[i] ?? throw new ArgumentException($"Command {i + 1} must be an object.");
                 try
                 {
-                    XmlConvert.VerifyXmlChars(command.Name ?? "");
+                    if (string.IsNullOrWhiteSpace(command.Name))
+                        throw new ArgumentException("Name is required for the PRTG channel.");
+                    if (!channelNames.Add(command.Name.Trim()))
+                        throw new ArgumentException("Name must be unique within this sensor.");
+                    XmlConvert.VerifyXmlChars(command.Name);
                     prepared.Add((command, command.PrepareBody(encoding), command.CreateSuccessMatcher()));
                 }
                 catch (XmlException)

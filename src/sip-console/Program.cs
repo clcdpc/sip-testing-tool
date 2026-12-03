@@ -18,10 +18,7 @@ public static class Program
         try
         {
             System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-            var input = args[0].TrimStart();
-            var inline = input.StartsWith('{') || (input.StartsWith('[') && !File.Exists(args[0]));
-            var json = inline ? input : File.ReadAllText(args[0]);
-            var sequence = ReadSequence(json);
+            var sequence = ReadSequence(args[0]);
             Console.WriteLine(FormatResults(sequence.Run()));
             return 0;
         }
@@ -32,11 +29,28 @@ public static class Program
         }
     }
 
-    private static SipConsoleCommandSequence ReadSequence(string json)
+    private static SipConsoleCommandSequence ReadSequence(string argument)
     {
+        var input = argument.TrimStart();
+        if (input.StartsWith('\uFEFF'))
+            input = input[1..].TrimStart();
+
+        var inline = input.StartsWith('{') || (input.StartsWith('[') && !File.Exists(argument));
+        if (!inline)
+        {
+            try
+            {
+                input = File.ReadAllText(argument);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                throw new ArgumentException("Could not read the command sequence file.");
+            }
+        }
+
         try
         {
-            return JsonConvert.DeserializeObject<SipConsoleCommandSequence>(json)
+            return JsonConvert.DeserializeObject<SipConsoleCommandSequence>(input)
                 ?? throw new ArgumentException("The input must contain a SIP command sequence.");
         }
         catch (JsonException ex)

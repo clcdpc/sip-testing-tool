@@ -47,12 +47,34 @@ public sealed class ConsoleTests
     }
 
     [TestMethod]
-    public void InvalidInlineArrayDoesNotEchoCredentials()
+    [DataRow("[{\"sipPassword\":\"secret\"}]", "Invalid command sequence JSON")]
+    [DataRow("\uFEFF  [{\"sipPassword\":\"secret\"}]", "Invalid command sequence JSON")]
+    [DataRow("unreadable-secret/commands.json", "read the command sequence file")]
+    public void InputErrorsDoNotEchoTheArgument(string argument, string diagnostic)
     {
-        var (exit, output) = RunConsole(["""[{"sipPassword":"secret"}]"""]);
+        var (exit, output) = RunConsole([argument]);
         Assert.AreEqual(1, exit);
-        Assert.AreEqual("1", XDocument.Parse(output).Root.Element("error")?.Value);
+        var root = XDocument.Parse(output).Root;
+        Assert.AreEqual("1", root.Element("error")?.Value);
+        StringAssert.Contains(root.Element("text")?.Value, diagnostic);
         Assert.IsFalse(output.Contains("secret"));
+    }
+
+    [TestMethod]
+    [DataRow("20240229   Q2359590102USD")]
+    [DataRow("20240229    2359599900EUR")]
+    public void BomPrefixedFeeScriptSendsItsHeaderAndVendorField(string header)
+    {
+        using var server = new CommandProbe();
+        var sequence = new SipConsoleCommandSequence("127.0.0.1", server.Port);
+        sequence.AddCommand(new SipConsoleCommand { Name = "Payment", Method = "37", FixedFields = header,
+            VariableFields = new() { ["BV"] = "1.25", ["AO"] = "branch", ["patronBarcode"] = "test", ["U4"] = "sample" } });
+
+        var (exit, output) = RunConsole(["\uFEFF  " + JsonConvert.SerializeObject(sequence)]);
+
+        Assert.AreEqual(0, exit, output);
+        Assert.AreEqual("1", XDocument.Parse(output).Root.Element("result")?.Element("value")?.Value);
+        StringAssert.StartsWith(server.Messages.Single(), $"37{header}BV1.25|AObranch|AAtest|U4sample|AY0AZ");
     }
 
     [TestMethod(DisplayName = "Bundled ACS Status end to end")]
@@ -92,7 +114,7 @@ public sealed class ConsoleTests
     {
         using var server = new CommandProbe();
         var sequence = new SipConsoleCommandSequence("127.0.0.1", server.Port);
-        var command = new SipConsoleCommand { Method = "93", FixedFields = "00", FieldTerminator = delimiter, SuccessRegex = "^98" };
+        var command = new SipConsoleCommand { Name = "Login", Method = "93", FixedFields = "00", FieldTerminator = delimiter, SuccessRegex = "^98" };
         command.VariableFields.Add("SIPUsername", username);
         if (password != null)
         {
@@ -131,7 +153,7 @@ public sealed class ConsoleTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var sequence = new SipConsoleCommandSequence("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port) { EncodingName = encoding };
-        var command = new SipConsoleCommand { Method = "93", FixedFields = "00", FieldTerminator = delimiter };
+        var command = new SipConsoleCommand { Name = "Login", Method = "93", FixedFields = "00", FieldTerminator = delimiter };
         command.VariableFields.Add("sipUsername", value);
         sequence.AddCommand(command);
 
@@ -156,7 +178,19 @@ public sealed class ConsoleTests
     [DataRow("Commands[1].Method", "ab", "Command 2: Method")]
     [DataRow("Commands[1].FixedFields", "{now}|secret", "Command 2: SIP FixedFields")]
     [DataRow("Commands[1].Name", "secret\0", "Command 2: Name")]
-    [DataRow("Commands[1].Method", "37", "BV")]
+    [DataRow("Commands[1]", """{"Method":"99"}""", "Command 2: Name")]
+    [DataRow("Commands[1].Name", null, "Command 2: Name")]
+    [DataRow("Commands[1].Name", "  ", "Command 2: Name")]
+    [DataRow("Commands[1].Name", "ACS & status", "Command 2: Name")]
+    [DataRow("Commands[1].Name", " acs & STATUS ", "Command 2: Name")]
+    [DataRow("Commands[1].VariableFields", "{}", "BV", "37")]
+    [DataRow("Commands[1].FixedFields", null, "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "{now}01", "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "20250229    1200000102USD", "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "20240229  QQ1200000102USD", "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "{now}Q102USD", "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "{now}01Q2USD", "Command 2: Fee Paid FixedFields", "37")]
+    [DataRow("Commands[1].FixedFields", "{now}0102US1", "Command 2: Fee Paid FixedFields", "37")]
     [DataRow("Commands[1].FieldTerminator", "||", "Command 2: FieldTerminator")]
     [DataRow("Commands[1].FieldTerminator", "9", "Command 2: SIP AD")]
     [DataRow("Commands[1].Sequence", "secret", "Commands[1].Sequence")]
@@ -164,6 +198,8 @@ public sealed class ConsoleTests
     [DataRow("Commands[1].VariableFields", """{"sipPassword":"secret|"}""", "Command 2: SIP CO")]
     [DataRow("Commands[1].VariableFields", """{"sipPassword":"secret🙂"}""", "Command 2: SIP CO")]
     [DataRow("Commands[1].VariableFields", """{"itemBarcod":"secret"}""", "itemBarcod")]
+    [DataRow("Commands[1].VariableFields", """{"$id":"secret","U4":"sample"}""", """Command 2: Invalid variable field identifier "$id".""")]
+    [DataRow("Commands[1].VariableFields", """{"$ref":"secret"}""", """Command 2: Invalid variable field identifier "$ref".""")]
     [DataRow("Commands[1].VariableFields", """{"aB":"secret"}""", "aB")]
     [DataRow("Commands[1].VariableFields", """{"A":"secret"}""", "identifier")]
     [DataRow("Commands[1].VariableFields", """{"4A":"secret"}""", "identifier")]
@@ -177,7 +213,8 @@ public sealed class ConsoleTests
         sequence.TransactionTimeoutSeconds = 1;
         sequence.EncodingName = "us-ascii";
         sequence.AddCommand(new SipConsoleCommand { Method = method, Name = "Second", SuccessRegex = "^98",
-            VariableFields = new() { ["patronPin"] = "{now}" } });
+            FixedFields = method == "37" ? "{now}0102USD" : null,
+            VariableFields = new() { ["patronPin"] = "{now}", ["BV"] = "1.25" } });
         var json = JObject.FromObject(sequence);
         var token = json.SelectToken(path);
         var jsonValue = path is "Commands" or "Commands[1]" or "Commands[1].VariableFields";
