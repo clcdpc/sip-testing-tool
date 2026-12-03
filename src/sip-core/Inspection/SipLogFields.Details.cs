@@ -60,7 +60,7 @@ public static partial class SipLogFields
         return new(name, fields);
     }
 
-    private static bool IsFieldIdentifier(ReadOnlySpan<char> identifier) => identifier.Length == 2 && char.IsAsciiLetterUpper(identifier[0]) &&
+    public static bool IsFieldIdentifier(ReadOnlySpan<char> identifier) => identifier.Length == 2 && char.IsAsciiLetterUpper(identifier[0]) &&
         (char.IsAsciiLetterUpper(identifier[1]) || char.IsAsciiDigit(identifier[1]));
 
     private static int VariableFieldEnd(ReadOnlySpan<char> message, int offset)

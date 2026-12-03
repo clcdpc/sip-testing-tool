@@ -15,7 +15,7 @@ internal sealed class CommandProbe : IDisposable
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
     public string[] Messages => messages.ToArray();
 
-    public CommandProbe()
+    public CommandProbe(string response = "98YAY0AZFDD1\r")
     {
         listener.Start();
         worker = Task.Run(() =>
@@ -44,7 +44,7 @@ internal sealed class CommandProbe : IDisposable
                     }
 
                     messages.Enqueue(Encoding.UTF8.GetString(bytes.ToArray()));
-                    stream.Write(Encoding.ASCII.GetBytes("98YAY0AZFDD1\r"));
+                    stream.Write(Encoding.ASCII.GetBytes(response));
                 }
             }
             catch (Exception ex) when (disposed && ex is IOException or SocketException or ObjectDisposedException) { }

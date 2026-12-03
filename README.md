@@ -133,9 +133,17 @@ On Unix, temporary and published files have at most owner read/write mode bits. 
 
 Both apps read through SIP's carriage-return terminator and limit each response to 1 MiB on the wire through that terminator. A trailing line feed already buffered or immediately available on the socket is retained for console regex matching. A line feed that arrives later is consumed before the next response. An incomplete or oversized response, network failure, or timeout closes the affected connection and discards its buffered data. Reconnect to run another command. The apps never replay commands automatically.
 
-The console project includes `Examples/acs-status.json`. Supply a JSON filename or inline JSON as its command-line argument. Existing field aliases, `{now}` placeholders, and success regular expressions are supported. For Fee Paid, set `BV` to a non-negative amount string with a decimal point if it has a fractional part. `FieldTerminator` defaults to `|` and can be set to a single character agreed with the server.
+The console project includes `Examples/acs-status.json`. Supply a JSON filename or inline JSON. The console validates the entire script, including every command and success expression, before connecting. Each command needs a nonblank PRTG channel `Name`. Names must be unique when compared without case or surrounding whitespace. A configuration error produces a PRTG sensor error and exit code 1.
+
+Variable fields accept case-insensitive aliases (`patronBarcode`, `itemBarcode`, `patronPin`, `itemProperties`, `feeAcknowledged`, `vendorProfile`, `locationCode`, `sipUsername`, `sipPassword`, `itemTitle`) or a raw tag matching `[A-Z][A-Z0-9]`, including vendor tags such as `U4`. Field data must be representable in the selected encoding. `FieldTerminator` defaults to `|` and can be set to a single character agreed with the server.
+
+For Fee Paid, `FixedFields` must contain a SIP timestamp, two digits each for fee type and payment type, and a three-letter currency code, for example `{now}0102USD`. Set `BV` to a non-negative amount string with a decimal point if it has a fractional part.
+
+Each command expands all its `{now}` placeholders to the same local SIP timestamp immediately before sending. A custom separator must be safe for every possible timestamp wherever it would terminate a field.
 
 The console allows 10 seconds to resolve the host and establish a connection, then 15 seconds per command to send the request and receive a complete response. Set `TransactionTimeoutSeconds` in the JSON to override the per-command deadline (1 to 300 seconds).
+
+Each nonblank `SuccessRegex` gets a 250 ms match deadline for responses up to the 1 MiB wire limit. Exceeding it sets that channel to 0 and adds a deadline message to the sensor text. Other channel results are retained, and the console exits normally, as for a nonmatch.
 
 With `CheckChecksum` enabled (the default), the client verifies the checksum against the bytes received. Missing, malformed, or incorrect checksums make the PRTG channel fail even when the response matches `SuccessRegex`. Set `CheckChecksum` to `false` for servers without checksum validation. A transport failure produces a PRTG sensor error. The desktop log retains complete responses with checksum failures for inspection.
 

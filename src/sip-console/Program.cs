@@ -18,10 +18,7 @@ public static class Program
         try
         {
             System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-            var input = args[0].TrimStart();
-            var json = input.StartsWith('{') ? input : File.ReadAllText(args[0]);
-            var sequence = JsonConvert.DeserializeObject<SipConsoleCommandSequence>(json)
-                ?? throw new ArgumentException("The input must contain a SIP command sequence.");
+            var sequence = ReadSequence(args[0]);
             Console.WriteLine(FormatResults(sequence.Run()));
             return 0;
         }
@@ -29,6 +26,39 @@ public static class Program
         {
             Console.WriteLine(new XElement("prtg", new XElement("error", 1), new XElement("text", FormatSensorText(ex.Message))));
             return 1;
+        }
+    }
+
+    private static SipConsoleCommandSequence ReadSequence(string argument)
+    {
+        var input = argument.TrimStart();
+        if (input.StartsWith('\uFEFF'))
+            input = input[1..].TrimStart();
+
+        var inline = input.StartsWith('{') || (input.StartsWith('[') && !File.Exists(argument));
+        if (!inline)
+        {
+            try
+            {
+                input = File.ReadAllText(argument);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                throw new ArgumentException("Could not read the command sequence file.");
+            }
+        }
+
+        try
+        {
+            return JsonConvert.DeserializeObject<SipConsoleCommandSequence>(input)
+                ?? throw new ArgumentException("The input must contain a SIP command sequence.");
+        }
+        catch (JsonException ex)
+        {
+            // Newtonsoft's conversion errors can quote the value, including credentials.
+            var path = ex is JsonReaderException reader ? reader.Path : (ex as JsonSerializationException)?.Path;
+            var location = JsonConvert.ToString(path ?? "", '"', StringEscapeHandling.EscapeNonAscii);
+            throw new ArgumentException($"Invalid command sequence JSON at {location}.");
         }
     }
 

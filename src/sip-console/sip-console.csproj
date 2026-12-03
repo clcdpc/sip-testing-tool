@@ -10,6 +10,7 @@
     <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="sip-tests" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <ProjectReference Include="..\sip-core\sip-core.csproj" />
   </ItemGroup>
