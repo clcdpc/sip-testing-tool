@@ -14,16 +14,26 @@ public sealed class SettingsStore
             "Clc", "SipTestingTool", "settings.json");
     }
 
-    public async Task<AppPreferences> LoadAsync()
-    {
-        if (!File.Exists(FilePath))
-        {
-            return new AppPreferences();
-        }
+    public async Task<AppPreferences> LoadAsync() => await LoadIfPresentAsync() ?? new AppPreferences();
 
-        await using var stream = File.OpenRead(FilePath);
-        var preferences = await JsonSerializer.DeserializeAsync<AppPreferences>(stream, SessionFields.JsonOptions)
-            ?? throw new InvalidDataException("The defaults file is empty.");
+    internal async Task<AppPreferences?> LoadIfPresentAsync()
+    {
+        FileStream stream;
+        try { stream = File.OpenRead(FilePath); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+
+        await using (stream)
+        {
+            var preferences = await JsonSerializer.DeserializeAsync<AppPreferences>(stream, SessionFields.JsonOptions)
+                ?? throw new InvalidDataException("The defaults file is empty.");
+            NormalizePreferences(preferences);
+            return preferences;
+        }
+    }
+
+    internal static void NormalizePreferences(AppPreferences preferences)
+    {
         preferences.Defaults = Normalize(preferences.Defaults ?? new SessionFields());
         if (string.IsNullOrWhiteSpace(preferences.EncodingName))
         {
@@ -35,13 +45,18 @@ public sealed class SettingsStore
         {
             preferences.UpdateFeedUrl = UpdateService.DefaultRepositoryUrl;
         }
-        return preferences;
+        if (!string.IsNullOrWhiteSpace(preferences.UpdateFeedUrl))
+        {
+            _ = UpdateService.GetRepositoryUrl(preferences.UpdateFeedUrl);
+        }
     }
 
-    public async Task SaveAsync(AppPreferences preferences)
+    public Task SaveAsync(AppPreferences preferences) => SaveAsync(preferences, overwrite: true);
+
+    internal async Task SaveAsync(AppPreferences preferences, bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FilePath))!);
-        await AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions));
+        await AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions), overwrite);
     }
 
     public static async Task<SessionFields> ImportAsync(Stream source)

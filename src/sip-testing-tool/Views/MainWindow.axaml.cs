@@ -273,7 +273,7 @@ public partial class MainWindow : Window
         await command.ExecuteAsync(null);
         // Busy state disables inputs and clears their focus. Restore it only if neither
         // validation nor the user has focused something else while the request was running.
-        if (ReferenceEquals(current, model) && !current.HasError && WindowActionsAvailable && IsActive
+        if (ReferenceEquals(current, model) && !current.HasErrorOtherThanRecovery && WindowActionsAvailable && IsActive
             && FocusManager.GetFocusedElement() == null && focused?.IsEffectivelyEnabled == true && focused.IsEffectivelyVisible)
         {
             focused.Focus();
@@ -318,7 +318,7 @@ public partial class MainWindow : Window
         if (button.Command is not IAsyncRelayCommand command || !command.CanExecute(null)) { return; }
         button.Focus();
         await command.ExecuteAsync(null);
-        if (!Model.HasError) { button.Focus(); }
+        if (!Model.HasErrorOtherThanRecovery) { button.Focus(); }
     }
 
     private void FocusInvalidField(string property)

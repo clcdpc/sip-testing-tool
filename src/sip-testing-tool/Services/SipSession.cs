@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Clc.Sip.Desktop.Models;
@@ -12,11 +13,43 @@ public sealed class SipSession : IDisposable
     private readonly TimeSpan timeout;
     private readonly TimeSpan connectTimeout;
     private readonly Func<sip2, CancellationToken, Task> connect;
-    private sip2? client;
+    private readonly object stateLock = new();
+    private SessionConnection? client;
+    private SessionConnection? transmitting;
     private bool disposed;
 
-    public bool IsConnected => client?.IsConnected() == true;
-    public string Endpoint { get; private set; } = "";
+    private const string ReconnectRequired = "The connection has changed. Reconnect to the selected server and port before executing a command.";
+
+    private sealed class SessionConnection(SipSession session, DnsEndPoint target, string ao, string ap)
+        : sip2(target.Host, target.Port, ao, ap)
+    {
+        public DnsEndPoint Target { get; } = target;
+        public bool Established { get; set; }
+        public string Display => $"{Target.Host}:{Target.Port}";
+        public bool Matches(SessionFields fields) => TryGetPort(fields.Port, out var port) && port == Target.Port
+            && string.Equals(Target.Host, NormalizeHost(fields.Server), StringComparison.OrdinalIgnoreCase);
+
+        protected override Task<SipTransaction> SendMessageAsync(CancellationToken cancellationToken)
+        {
+            lock (session.stateLock)
+            {
+                if (session.client != this) { throw new InvalidOperationException(ReconnectRequired); }
+                session.transmitting = this;
+                // Start the socket write under the same lock as retirement. The response can finish after an edit.
+                return base.SendMessageAsync(cancellationToken);
+            }
+        }
+    }
+
+    public bool IsConnected
+    {
+        get { lock (stateLock) { return client is { Established: true } && client.IsConnected(); } }
+    }
+
+    public string Endpoint
+    {
+        get { lock (stateLock) { return client is { Established: true } ? client.Display : ""; } }
+    }
 
     public SipSession(TimeSpan? timeout = null, TimeSpan? connectTimeout = null)
         : this((connection, cancellation) => connection.ConnectAsync(cancellation).AsTask(), timeout, connectTimeout) { }
@@ -30,49 +63,47 @@ public sealed class SipSession : IDisposable
 
     public async Task ConnectAsync(SessionFields fields, string encoding, bool checkChecksum, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        fields = fields.Copy();
-        if (string.IsNullOrWhiteSpace(fields.Server))
+        SessionConnection connection;
+        CancellationToken shutdown;
+        lock (stateLock)
         {
-            throw new CommandValidationException(nameof(SessionFields.Server), "Server is required.");
+            ObjectDisposedException.ThrowIf(disposed, this);
+            DisconnectLocked();
+            if (string.IsNullOrWhiteSpace(fields.Server))
+            {
+                throw new CommandValidationException(nameof(SessionFields.Server), "Server is required.");
+            }
+            var host = NormalizeHost(fields.Server) ?? throw new CommandValidationException(nameof(SessionFields.Server),
+                "Enter a valid server name or IP address. Put the port in the Port field.");
+            if (!TryGetPort(fields.Port, out var port))
+            {
+                throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
+            }
+            connection = new(this, new DnsEndPoint(host, port), fields.Ao, fields.Ap)
+            {
+                TextEncoding = Encoding.GetEncoding(encoding),
+                ValidateResponseChecksum = checkChecksum,
+                ConnectTimeout = connectTimeout,
+                TransactionTimeout = timeout
+            };
+            client = connection;
+            shutdown = lifetime.Token;
         }
-
-        if (!int.TryParse(fields.Port, out var port) || port is < 1 or > 65535)
-        {
-            throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
-        }
-
-        var textEncoding = Encoding.GetEncoding(encoding);
-        var server = fields.Server.Trim();
-        var endpoint = $"{server}:{port}";
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellationToken);
+        var endpoint = connection.Display;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown, cancellationToken);
         cancellation.CancelAfter(connectTimeout);
         try
         {
             await gate.WaitAsync(cancellation.Token).ConfigureAwait(false);
             try
             {
-                ObjectDisposedException.ThrowIf(disposed, this);
-                Disconnect();
-                var connection = new sip2(server, port, fields.Ao, fields.Ap)
+                // Bound the entire attempt, including DNS, even if a connector is slow to acknowledge cancellation.
+                await connect(connection, cancellation.Token).WaitAsync(cancellation.Token).ConfigureAwait(false);
+                lock (stateLock)
                 {
-                    TextEncoding = textEncoding,
-                    ValidateResponseChecksum = checkChecksum,
-                    ConnectTimeout = connectTimeout,
-                    TransactionTimeout = timeout
-                };
-                client = connection;
-                try
-                {
-                    // Bound the entire attempt, including DNS, even if a connector is slow to acknowledge cancellation.
-                    await connect(connection, cancellation.Token).WaitAsync(cancellation.Token).ConfigureAwait(false);
                     cancellation.Token.ThrowIfCancellationRequested();
-                    Endpoint = endpoint;
-                }
-                catch
-                {
-                    Disconnect();
-                    throw;
+                    if (client != connection) { throw new OperationCanceledException("The connection attempt is no longer current."); }
+                    connection.Established = true;
                 }
             }
             finally { gate.Release(); }
@@ -80,7 +111,7 @@ public sealed class SipSession : IDisposable
         catch (Exception ex) when (cancellation.IsCancellationRequested)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (lifetime.IsCancellationRequested)
+            if (shutdown.IsCancellationRequested)
             {
                 throw new OperationCanceledException("The connection attempt was cancelled.", ex, cancellation.Token);
             }
@@ -90,7 +121,7 @@ public sealed class SipSession : IDisposable
         {
             var message = ex.SocketErrorCode switch
             {
-                SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain => $"Could not resolve server '{server}'. Check the server name or use its IP address.",
+                SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain => $"Could not resolve server '{connection.Target.Host}'. Check the server name or use its IP address.",
                 SocketError.ConnectionRefused => $"The server refused the connection to {endpoint}. Check the port and that the SIP service is running.",
                 SocketError.NetworkUnreachable or SocketError.HostUnreachable => $"Cannot reach {endpoint}. Check your network or VPN connection.",
                 SocketError.TimedOut => $"Connection to {endpoint} timed out. Check the server and port, then try again.",
@@ -98,12 +129,56 @@ public sealed class SipSession : IDisposable
             };
             throw new IOException(message, ex);
         }
+        finally
+        {
+            lock (stateLock)
+            {
+                if (client == connection && !connection.Established) { DisconnectLocked(); }
+            }
+        }
+    }
+
+    private static bool TryGetPort(string? text, out int port) =>
+        int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
+
+    private static string? NormalizeHost(string? value)
+    {
+        var host = value?.Trim();
+        if (string.IsNullOrEmpty(host)) { return null; }
+        // IPAddress.TryParse accepts a bracketed endpoint and discards its port.
+        if (host[0] == '[' && host.IndexOf(']') != host.Length - 1) { return null; }
+        if (IPAddress.TryParse(host, out var address)) { return address.ToString(); }
+        if (Ascii.IsValid(host)) { return host; }
+        try
+        {
+            var dnsName = new IdnMapping().GetAscii(host);
+            // IDN mapping can turn full-width separators into an embedded port.
+            return dnsName.Contains(':') ? null : dnsName;
+        }
+        catch (ArgumentException) { return null; }
+    }
+
+    internal bool InvalidateIfEndpointChanged(SessionFields fields)
+    {
+        lock (stateLock)
+        {
+            if (client == null || client.Matches(fields)) { return false; }
+            DisconnectLocked();
+            return true;
+        }
     }
 
     public async Task<SipTransaction> ExecuteAsync(SipCommand command, SessionFields fields, CommandFields inputs,
         string encoding, bool checkChecksum)
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
+        SessionConnection? connection;
+        CancellationToken cancellationToken;
+        lock (stateLock)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            connection = client is { Established: true } ? client : null;
+            cancellationToken = lifetime.Token;
+        }
         fields = fields.Copy();
         var options = (inputs.Options ?? CommandOptions.Create(command)).Copy();
         inputs = inputs with { Options = options };
@@ -111,14 +186,17 @@ public sealed class SipSession : IDisposable
         var usesDate = command is SipCommand.Checkout or SipCommand.Checkin or SipCommand.Renew or SipCommand.NoticeUpdate;
         var date = usesDate && options.UseDate ? DateTime.ParseExact(options.DateText, CommandOptions.DateFormat, CultureInfo.InvariantCulture) : (DateTime?)null;
         var textEncoding = Encoding.GetEncoding(encoding);
-        var cancellationToken = lifetime.Token;
+        if (connection == null)
+        {
+            throw new InvalidOperationException("Connect before executing a command.");
+        }
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var connection = client;
-            if (connection == null || !connection.IsConnected())
+            lock (stateLock)
             {
-                throw new InvalidOperationException("Connect before executing a command.");
+                if (client != connection || !connection.Matches(fields)) { throw new InvalidOperationException(ReconnectRequired); }
+                if (!connection.IsConnected()) { throw new InvalidOperationException("Connect before executing a command."); }
             }
 
             connection.AO = fields.Ao;
@@ -151,21 +229,21 @@ public sealed class SipSession : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (transaction.ConnectionReset)
             {
-                Disconnect();
+                lock (stateLock) { if (client == connection) { DisconnectLocked(); } }
             }
 
             return transaction;
         }
-        catch
+        finally
         {
-            if (client?.IsConnected() != true)
+            lock (stateLock)
             {
-                Disconnect();
+                transmitting = null;
+                if (client != connection) { connection.Dispose(); }
+                else if (!connection.IsConnected()) { DisconnectLocked(); }
             }
-
-            throw;
+            gate.Release();
         }
-        finally { gate.Release(); }
     }
 
     public static void Validate(SipCommand command, SessionFields fields, CommandFields inputs) => Validate(command, fields, inputs, out _);
@@ -267,20 +345,25 @@ public sealed class SipSession : IDisposable
 
     public void Disconnect()
     {
-        Interlocked.Exchange(ref client, null)?.Dispose();
-        Endpoint = "";
+        lock (stateLock) { DisconnectLocked(); }
+    }
+
+    private void DisconnectLocked()
+    {
+        if (client != transmitting) { client?.Dispose(); }
+        client = null;
     }
 
     public void Dispose()
     {
-        if (disposed)
+        lock (stateLock)
         {
-            return;
+            if (disposed) { return; }
+            disposed = true;
+            lifetime.Cancel();
+            DisconnectLocked();
+            transmitting?.Dispose();
+            lifetime.Dispose();
         }
-
-        disposed = true;
-        lifetime.Cancel();
-        Disconnect();
-        lifetime.Dispose();
     }
 }

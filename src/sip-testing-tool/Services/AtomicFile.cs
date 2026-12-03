@@ -9,12 +9,13 @@ namespace Clc.Sip.Desktop.Services;
 
 internal static class AtomicFile
 {
-    public static async Task WriteAsync(string path, Func<Stream, Task> write, Action? beforeWindowsPublication = null)
+    public static async Task WriteAsync(string path, Func<Stream, Task> write, bool overwrite = true,
+        Action? beforeWindowsPublication = null)
     {
         path = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
         var temporary = Path.Combine(directory, ".sip-testing-tool-" + Guid.NewGuid().ToString("N") + ".tmp");
-        var replacing = File.Exists(path);
+        var replacing = overwrite && File.Exists(path);
         var acl = OperatingSystem.IsWindows() ? PrivateWindowsAcl() : null;
         var created = false;
         try

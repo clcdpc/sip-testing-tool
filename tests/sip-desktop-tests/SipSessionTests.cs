@@ -14,6 +14,53 @@ namespace Clc.Sip.Desktop.Tests;
 [TestCategory("Avalonia")]
 public sealed class SipSessionTests
 {
+    [TestMethod]
+    public async Task EveryCommandRejectsAMismatchedEndpointBeforeWriting()
+    {
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token), "A mismatched request reached the server."));
+        using var session = new SipSession();
+        var fields = SampleFields();
+        fields.Server = "127.0.0.1";
+        fields.Port = server.Port.ToString();
+        await session.ConnectAsync(fields, "UTF-8", true);
+        var inputs = new CommandFields { Summary = "none", FeeType = "4", PaymentType = "0", Amount = "1" };
+        foreach (var command in CommandChoice.All)
+        {
+            var wrong = fields.Copy();
+            if (command.Command == SipCommand.Login) { wrong.Server = "localhost"; }
+            else { wrong.Port = server.Port == 1 ? "2" : "1"; }
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                session.ExecuteAsync(command.Command, wrong, inputs, "UTF-8", true));
+            StringAssert.Contains(error.Message, "Reconnect");
+        }
+        session.Disconnect();
+        await server.Completion;
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedOrCancelledReconnectionRetiresThePreviousSocket(bool cancel)
+    {
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token)));
+        var attempts = 0;
+        using var session = new SipSession((connection, token) => ++attempts == 1
+            ? connection.ConnectAsync(token).AsTask() : Task.FromException(new SocketException((int)SocketError.ConnectionRefused)));
+        var fields = SampleFields();
+        fields.Server = "127.0.0.1";
+        fields.Port = server.Port.ToString();
+        await session.ConnectAsync(fields, "UTF-8", true);
+        var retry = session.ConnectAsync(fields, "UTF-8", true, new CancellationToken(cancel));
+        if (cancel) { await Assert.ThrowsAsync<OperationCanceledException>(() => retry); }
+        else { await Assert.ThrowsAsync<IOException>(() => retry); }
+        Assert.IsFalse(session.IsConnected);
+        Assert.AreEqual("", session.Endpoint);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExecuteAsync(SipCommand.Login, fields, new(), "UTF-8", true));
+        await server.Completion;
+    }
+
     [TestMethod(DisplayName = "All twelve commands use the shared SIP client")]
     public async Task AllCommandsApplySharedFieldsOverTcp()
     {

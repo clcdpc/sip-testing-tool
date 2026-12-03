@@ -47,15 +47,15 @@ public sealed partial class DesktopParityTests
             Assert.IsTrue(model.IsConnected && !model.IsBusy && !model.HasError);
             StringAssert.Contains(model.Status, initial.Port.ToString());
             model.Fields.Port = "";
+            await initial.Completion;
             Activate(window, activation, "ConnectButton", "ConnectMenuItem", Key.N);
             await command.ExecutionTask!;
-            Assert.IsTrue(model.HasError && model.IsConnected);
+            Assert.IsTrue(model.HasError && !model.IsConnected);
             Assert.IsTrue(window.FindControl<TextBox>("PortField")!.IsFocused);
-            StringAssert.Contains(model.Status, initial.Port.ToString());
+            Assert.AreEqual("Not connected", model.Status);
             model.Fields.Port = replacement.Port.ToString();
             Activate(window, activation, "ConnectButton", "ConnectMenuItem", Key.N);
             await command.ExecutionTask!;
-            await initial.Completion;
             Assert.IsTrue(model.IsConnected && !model.HasError);
             StringAssert.Contains(model.Status, replacement.Port.ToString());
             await model.LoginCommand.ExecuteAsync(null);
