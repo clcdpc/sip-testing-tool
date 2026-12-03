@@ -78,6 +78,7 @@ public sealed class AtomicFileTests
         });
         AssertPrivate(file.GetAccessControl(), user);
         Assert.AreEqual("--> 9300COtest-secret|", await File.ReadAllTextAsync(file.FullName));
+        await File.WriteAllTextAsync(file.FullName + ":metadata", "destination stream");
 
         // A distinct explicit ACE makes a replacement that just keeps the temp ACL detectable.
         var destinationAcl = file.GetAccessControl();
@@ -94,6 +95,7 @@ public sealed class AtomicFileTests
             return SettingsStore.ExportAsync(stream, SessionTestData.SampleFields(), includeCredentials: true);
         });
         AssertSameDacl(expected, file.GetAccessControl());
+        Assert.AreEqual("destination stream", await File.ReadAllTextAsync(file.FullName + ":metadata"));
         await using var saved = file.OpenRead();
         Assert.AreEqual("test-secret", (await SettingsStore.ImportAsync(saved)).Password);
         CollectionAssert.AreEqual(new[] { file.FullName }, Directory.GetFileSystemEntries(scratch.Path));

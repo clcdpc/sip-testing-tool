@@ -93,6 +93,10 @@ internal static class AtomicFile
     private static extern SafeFileHandle OpenForRename(string path, uint access, uint share, IntPtr security,
         uint disposition, uint attributes, IntPtr template);
 
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string link, string existing, IntPtr reserved);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
@@ -108,16 +112,25 @@ internal static class AtomicFile
         }
 
         var destinationAcl = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
-        var replacementAcl = new FileSecurity();
-        replacementAcl.SetSecurityDescriptorSddlForm(
-            destinationAcl.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
-        temporaryFile.SetAccessControl(replacementAcl);
-        if (!SameDacl(temporaryFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
+        var staged = Path.Combine(Path.GetDirectoryName(path)!, ".sip-testing-tool-" + Guid.NewGuid().ToString("N") + ".stage");
+        if (!CreateHardLink(staged, path, IntPtr.Zero)) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
+        try
         {
-            throw new UnauthorizedAccessException("The replacement did not retain the destination ACL.");
+            // Merge the destination's metadata through its temporary hard link, keeping the destination name bound.
+            File.Replace(temporary, staged, destinationBackupFileName: null, ignoreMetadataErrors: false);
+            if (!SameDacl(new FileInfo(staged).GetAccessControl(AccessControlSections.Access), destinationAcl))
+            {
+                throw new UnauthorizedAccessException("The replacement did not retain the destination ACL.");
+            }
+            RenameWindowsFile(staged, path);
         }
+        finally { TryDelete(staged); }
+    }
 
-        using var handle = OpenForRename(temporary, (uint)FileSystemRights.Delete,
+    [SupportedOSPlatform("windows")]
+    private static void RenameWindowsFile(string staged, string path)
+    {
+        using var handle = OpenForRename(staged, (uint)FileSystemRights.Delete,
             (uint)(FileShare.ReadWrite | FileShare.Delete), IntPtr.Zero, (uint)FileMode.Open,
             (uint)FileAttributes.Normal, IntPtr.Zero);
         if (handle.IsInvalid) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
