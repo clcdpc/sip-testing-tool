@@ -38,19 +38,24 @@ public sealed class SettingsStore
         return preferences;
     }
 
-    public Task SaveAsync(AppPreferences preferences)
+    public async Task SaveAsync(AppPreferences preferences)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FilePath))!);
-        return AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions));
+        await AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions));
     }
 
     public static async Task<SessionFields> ImportAsync(Stream source)
-        => Normalize(await JsonSerializer.DeserializeAsync<SessionFields>(source, SessionFields.JsonOptions)
+    {
+        var fields = Normalize(await JsonSerializer.DeserializeAsync<SessionFields>(source, SessionFields.JsonOptions)
             ?? throw new InvalidDataException("The settings file is empty."));
+        ValidateSipc(fields);
+        return fields;
+    }
 
     public static Task ExportAsync(Stream destination, SessionFields fields, bool includeCredentials = false)
     {
         fields = Normalize(fields.Copy());
+        ValidateSipc(fields);
         if (!includeCredentials)
         {
             fields.Password = "";
@@ -65,11 +70,6 @@ public sealed class SettingsStore
         {
             throw new InvalidDataException("Server and port must be text. Leave them blank in a configuration without a connection.");
         }
-        if (!string.IsNullOrWhiteSpace(fields.Port))
-        {
-            SipSession.ValidatePort(fields.Port);
-        }
-
         fields.Ao ??= "";
         fields.Ap ??= "";
         fields.Username ??= "";
@@ -81,7 +81,12 @@ public sealed class SettingsStore
         fields.ItemBarcode ??= "";
         fields.Bp ??= "";
         fields.Bq ??= "";
-        SipSession.ValidatePatronRange(fields);
         return fields;
+    }
+
+    private static void ValidateSipc(SessionFields fields)
+    {
+        if (!string.IsNullOrWhiteSpace(fields.Port)) { SipSession.ValidatePort(fields.Port); }
+        SipSession.ValidatePatronRange(fields);
     }
 }
