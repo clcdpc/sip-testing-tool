@@ -44,8 +44,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool isConnecting;
     [ObservableProperty] private string status = "Not connected";
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasError))]
+    [NotifyPropertyChangedFor(nameof(HasError), nameof(OperationMessage), nameof(HasOperationMessage))]
     private string? errorMessage;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(OperationMessage), nameof(HasOperationMessage))]
+    private bool showEndpointChangeMessage;
     [ObservableProperty] private bool alwaysOnTop;
     [ObservableProperty] private string feeType = "";
     [ObservableProperty] private string paymentType = "";
@@ -77,6 +80,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool CanRestartUpdate => UpdateReady && !IsBusy;
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
     internal bool HasErrorOtherThanRecovery => HasError && ErrorMessage != recoveryWarning;
+    public string? OperationMessage => ShowEndpointChangeMessage
+        ? "Disconnected because the server or port changed. Reconnect to continue."
+        : ErrorMessage;
+    public bool HasOperationMessage => HasError || ShowEndpointChangeMessage;
     public string ExecuteLabel => "Execute " + SelectedCommand.Name;
     public string WindowTitle => "SIP Testing Tool v" + ReleaseVersion.Current.DisplayValue;
 
@@ -160,11 +167,21 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void InvalidateChangedEndpoint()
     {
-        if (!session.InvalidateIfEndpointChanged(Fields)) { return; }
+        if (!session.InvalidateIfEndpointChanged(Fields, out var wasEstablished)) { return; }
         connectionCancellation?.Cancel();
         IsConnecting = false;
         IsConnected = false;
         Status = "Not connected";
+        if (wasEstablished)
+        {
+            ErrorMessage = null;
+            ShowEndpointChangeMessage = true;
+        }
+    }
+
+    partial void OnErrorMessageChanged(string? value)
+    {
+        if (!string.IsNullOrEmpty(value)) { ShowEndpointChangeMessage = false; }
     }
 
     public async Task InitializeAsync()
@@ -283,6 +300,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         await RunAsync(async () =>
         {
+            ShowEndpointChangeMessage = false;
             using var cancellation = new CancellationTokenSource();
             connectionCancellation = cancellation;
             IsConnecting = true;
@@ -395,7 +413,11 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ClearLog() => LogDocument.Text = "";
 
     [RelayCommand]
-    private void DismissError() => ErrorMessage = null;
+    private void DismissOperationMessage()
+    {
+        ShowEndpointChangeMessage = false;
+        ErrorMessage = null;
+    }
 
     private void OnUpdateStateChanged()
     {

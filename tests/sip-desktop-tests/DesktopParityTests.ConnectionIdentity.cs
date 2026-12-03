@@ -1,4 +1,7 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Media;
 using Clc.Sip.Desktop.Models;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.Tests.TestSupport;
@@ -11,6 +14,8 @@ namespace Clc.Sip.Desktop.Tests;
 
 public sealed partial class DesktopParityTests
 {
+    private const string EndpointChangeMessage = "Disconnected because the server or port changed. Reconnect to continue.";
+
     [TestMethod]
     public Task InternationalizedEndpointUsesItsAsciiDnsNameForDialingAndComparison() => ui.Dispatch(async () =>
     {
@@ -114,13 +119,19 @@ public sealed partial class DesktopParityTests
         window.Show();
         try
         {
+            var message = window.FindControl<TextBlock>("OperationMessageText")!;
+            var oldPort = model.Fields.Port;
+            Assert.IsFalse(model.HasOperationMessage || message.IsEffectivelyVisible);
             await model.ConnectCommand.ExecuteAsync(null);
             Assert.IsTrue(model.IsConnected);
             switch (change)
             {
                 case "reload":
+                    await File.WriteAllTextAsync(store.FilePath, "{");
+                    Assert.IsFalse(await model.ReloadDefaultsAsync());
+                    Assert.IsTrue(model.HasError);
                     await store.SaveAsync(new() { Defaults = selected, ConnectOnStartup = true });
-                    await model.ReloadDefaultsAsync();
+                    Assert.IsTrue(await model.ReloadDefaultsAsync());
                     break;
                 case "import":
                     await using (var file = File.Create(path)) { await SettingsStore.ExportAsync(file, selected); }
@@ -136,20 +147,116 @@ public sealed partial class DesktopParityTests
             Layout(window);
             Assert.IsFalse(model.IsConnected || session.IsConnected);
             Assert.AreEqual("Not connected", model.Status);
+            Assert.IsFalse(model.HasError);
+            Assert.IsTrue(message.IsEffectivelyVisible);
+            Assert.AreEqual(EndpointChangeMessage, message.Text);
             Assert.IsFalse(window.FindControl<Button>("LoginButton")!.IsEffectivelyEnabled);
             Assert.IsFalse(window.FindControl<Button>("ExecuteButton")!.IsEffectivelyEnabled);
             Assert.IsTrue(window.FindControl<Button>("ConnectButton")!.IsEffectivelyEnabled);
-            Assert.AreEqual(1, attempts);
             await first.Completion;
 
-            if (change == "server") { model.Fields.Port = selected.Port; }
+            window.FindControl<TextBox>("ServerField")!.Text = "127.0.0.1";
+            Assert.AreEqual(EndpointChangeMessage, message.Text);
+            window.FindControl<TextBox>("PortField")!.Text = oldPort;
+            Assert.IsFalse(model.IsConnected || session.IsConnected);
+            Assert.AreEqual(EndpointChangeMessage, message.Text);
+            Assert.AreEqual(1, attempts);
+
+            model.Fields.Port = selected.Port;
             await model.ConnectCommand.ExecuteAsync(null);
+            Layout(window);
+            Assert.IsFalse(model.HasOperationMessage || message.IsEffectivelyVisible);
             Assert.IsTrue(model.LoginCommand.CanExecute(null) && model.ExecuteCommand.CanExecute(null));
             await model.LoginCommand.ExecuteAsync(null);
             await model.ExecuteCommand.ExecuteAsync(null);
             await next.Completion;
             StringAssert.Contains(model.LogDocument.Text, "<-- 12");
             Assert.IsFalse(model.HasError);
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task EndpointNoticeAndConnectionFailureShareTheMessageRow(bool dark) => ui.Dispatch(async () =>
+    {
+        const string failure = "Connection timed out.";
+        var reconnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token)));
+        using var session = new SipSession((connection, token) => connection.hostname == "127.0.0.1"
+            ? connection.ConnectAsync(token).AsTask() : reconnect.Task);
+        using var model = new MainWindowViewModel(session);
+        model.Preferences.DarkTheme = dark;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            var serverField = window.FindControl<TextBox>("ServerField")!;
+            var portField = window.FindControl<TextBox>("PortField")!;
+            var area = window.FindControl<Border>("OperationMessageArea")!;
+            var icon = window.FindControl<PathIcon>("EndpointNoticeIcon")!;
+            var message = window.FindControl<TextBlock>("OperationMessageText")!;
+            var dismiss = window.FindControl<Button>("DismissOperationMessageButton")!;
+            serverField.Text = "127.0.0.1";
+            portField.Text = server.Port.ToString();
+            Layout(window);
+            Assert.IsFalse(area.IsVisible);
+            Assert.IsNull(model.OperationMessage);
+
+            await model.ConnectCommand.ExecuteAsync(null);
+            serverField.Text = "another.example.test";
+            Layout(window);
+            Assert.AreEqual(EndpointChangeMessage, message.Text);
+            Assert.IsTrue(area.IsVisible);
+            Assert.AreEqual(AutomationLiveSetting.Polite, Peer(message).GetLiveSetting());
+            AssertNamed(dismiss, "Dismiss message");
+            Assert.IsTrue(icon.IsEffectivelyVisible);
+            Assert.IsFalse(Peer(icon).IsControlElement());
+            Assert.AreEqual(Color.Parse(dark ? "#3A3020" : "#FFF8E6"), ((ISolidColorBrush)area.Background!).Color);
+            Assert.AreEqual(Color.Parse(dark ? "#E9BD68" : "#795400"), ((ISolidColorBrush)message.Foreground!).Color);
+            Assert.AreEqual(Color.Parse(dark ? "#E9BD68" : "#946200"), ((ISolidColorBrush)icon.Foreground!).Color);
+            var noticeBounds = area.Bounds.Inflate(area.Margin);
+            SaveFrame(window, dark ? "endpoint-change-dark" : "endpoint-change-light");
+
+            window.SetRenderScaling(1.5);
+            area.MaxWidth = 360;
+            Layout(window);
+            Assert.IsTrue(message.TextLayout.TextLines.Count > 1);
+            Assert.IsFalse(message.TextLayout.TextLines.Any(line => line.HasOverflowed || line.HasCollapsed));
+            Assert.IsTrue(icon.Bounds.Right < message.Bounds.Left);
+            Assert.AreEqual(message.Bounds.Center.Y, icon.Bounds.Center.Y, 1);
+            SaveFrame(window, dark ? "endpoint-change-narrow-dark" : "endpoint-change-narrow-light");
+            area.ClearValue(Border.MaxWidthProperty);
+            window.SetRenderScaling(1);
+
+            var attempt = model.ConnectCommand.ExecuteAsync(null);
+            try
+            {
+                Layout(window);
+                Assert.IsTrue(model.IsConnecting);
+                Assert.IsFalse(area.IsVisible);
+                Assert.IsNull(model.OperationMessage);
+            }
+            finally { reconnect.TrySetException(new TimeoutException(failure)); }
+            await attempt;
+            Layout(window);
+            Assert.IsTrue(area.IsVisible);
+            Assert.AreEqual(failure, model.ErrorMessage);
+            Assert.AreEqual(failure, message.Text);
+            Assert.IsFalse(icon.IsEffectivelyVisible);
+            Assert.AreEqual(AutomationLiveSetting.Assertive, Peer(message).GetLiveSetting());
+            AssertNamed(dismiss, "Dismiss error");
+            Assert.AreEqual(Color.Parse(dark ? "#452C2C" : "#FFF0F0"), ((ISolidColorBrush)area.Background!).Color);
+            Assert.AreEqual(Color.Parse(dark ? "#FFB5B5" : "#A62929"), ((ISolidColorBrush)message.Foreground!).Color);
+            Assert.AreEqual(noticeBounds, area.Bounds);
+            SaveFrame(window, dark ? "endpoint-reconnect-error-dark" : "endpoint-reconnect-error-light");
+
+            model.DismissOperationMessageCommand.Execute(null);
+            Assert.IsFalse(area.IsVisible);
+            Assert.IsNull(model.OperationMessage);
         }
         finally { window.Close(); }
         return true;
@@ -178,6 +285,7 @@ public sealed partial class DesktopParityTests
         copy.ItemBarcode = "new-item";
         copy.Ao = "new-institution";
         Assert.IsTrue(model.LoginCommand.CanExecute(null) && model.ExecuteCommand.CanExecute(null));
+        Assert.IsNull(model.OperationMessage);
         await model.ExecuteCommand.ExecuteAsync(null);
         Assert.IsTrue(model.IsConnected && !model.HasError);
         copy.Server = "127.0.0.1";
@@ -216,6 +324,7 @@ public sealed partial class DesktopParityTests
         await attempt;
         Assert.IsFalse(model.IsConnected || model.IsConnecting || session.IsConnected);
         Assert.AreEqual("Not connected", model.Status);
+        Assert.IsNull(model.OperationMessage);
         Assert.IsFalse(model.LoginCommand.CanExecute(null) || model.ExecuteCommand.CanExecute(null));
         Assert.IsTrue(model.ConnectCommand.CanExecute(null));
         await server.Completion;
@@ -257,6 +366,7 @@ public sealed partial class DesktopParityTests
         StringAssert.Contains(model.LogDocument.Text, "<-- 941");
         Assert.IsFalse(model.HasError || model.IsConnected);
         Assert.AreEqual("Not connected", model.Status);
+        Assert.AreEqual(EndpointChangeMessage, model.OperationMessage);
         return true;
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 }

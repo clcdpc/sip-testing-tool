@@ -303,8 +303,7 @@ public sealed partial class DesktopParityTests
             {
                 if (args.Property == AutomationElementIdentifiers.HelpTextProperty) { descriptions.Add((string)args.NewValue!); }
             };
-            var banner = Peer(window.FindControl<TextBlock>("ErrorMessageText")!);
-            Assert.AreEqual(AutomationLiveSetting.Assertive, banner.GetLiveSetting());
+            var banner = Peer(window.FindControl<TextBlock>("OperationMessageText")!);
             var changes = new List<string?>();
             banner.PropertyChanged += (_, args) =>
             {
@@ -319,6 +318,7 @@ public sealed partial class DesktopParityTests
                 AssertNamed(server, "SIP Server");
                 Assert.AreEqual("Server is required.", Peer(server).GetHelpText());
                 Assert.AreEqual("Server is required.", banner.GetName());
+                Assert.AreEqual(AutomationLiveSetting.Assertive, banner.GetLiveSetting());
                 Assert.HasCount(OperatingSystem.IsWindows() ? failure : 0, announcements,
                     "Only an already focused invalid editor needs the live-region fallback.");
             }
@@ -335,7 +335,7 @@ public sealed partial class DesktopParityTests
             Assert.IsTrue(port.IsFocused);
             Assert.AreEqual(model.ErrorMessage, Peer(port).GetHelpText());
             Assert.AreEqual(originalHelp, Peer(server).GetHelpText());
-            var dismiss = window.FindControl<Button>("DismissErrorButton")!;
+            var dismiss = window.FindControl<Button>("DismissOperationMessageButton")!;
             AssertNamed(dismiss, "Dismiss error");
             Peer(dismiss).GetProvider<IInvokeProvider>()!.Invoke();
             Layout(window);
@@ -402,7 +402,7 @@ public sealed partial class DesktopParityTests
                 Peer(dateInput.GetVisualDescendants().OfType<CheckBox>().Single()).GetProvider<IToggleProvider>()!.Toggle();
                 Assert.IsFalse(model.HasError, "Removing a date override resolves its validation error.");
             }
-            else { model.DismissErrorCommand.Execute(null); }
+            else { model.DismissOperationMessageCommand.Execute(null); }
             Assert.AreNotEqual(error, Peer(editor).GetHelpText());
         }
         finally { window.Close(); }
