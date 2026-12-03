@@ -2,9 +2,12 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AvaloniaEdit;
+using AvaloniaEdit.Rendering;
 using Clc.Sip.Desktop.Models;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.ViewModels;
@@ -111,6 +114,35 @@ public sealed class DesktopWorkbenchTests
         }
         finally { window.Close(); }
 
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task PatronEmailUsesReceivedMessageColorInDarkMode() => ui.Dispatch(() =>
+    {
+        using var model = SampleModel();
+        model.Preferences.DarkTheme = true;
+        const string email = "patron@example.org";
+        model.AppendTransaction(new()
+        {
+            Message = "6300020261021    104200  Y       AOCLC|AAP123|",
+            Response = $"64              00020261021    104200000000003000000000000000AOCLC|AAP123|BM{email}|"
+        });
+
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            LayoutNow(window);
+            Assert.AreEqual(ThemeVariant.Dark, window.ActualThemeVariant);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var response = log.TextArea.TextView.VisualLines.Single(line => line.FirstDocumentLine.LineNumber == 2);
+            Assert.IsFalse(response.Elements.OfType<VisualLineLinkText>().Any(), "The email was rendered as a hyperlink.");
+            var emailOffset = model.LogDocument.GetText(response.FirstDocumentLine).IndexOf(email, StringComparison.Ordinal);
+            var emailRun = response.Elements.Single(element => element.RelativeTextOffset <= emailOffset
+                && emailOffset + email.Length <= element.RelativeTextOffset + element.DocumentLength);
+            Assert.AreEqual(Color.FromRgb(138, 180, 248), ((ISolidColorBrush)emailRun.TextRunProperties.ForegroundBrush).Color);
+        }
+        finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod(DisplayName = "Settings edits are isolated until saved")]
