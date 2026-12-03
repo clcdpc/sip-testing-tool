@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 
 namespace Clc.Sip.Desktop.Services;
 
@@ -78,30 +80,83 @@ internal static class AtomicFile
         new FileInfo(path).Create(FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.ReadPermissions,
             FileShare.None, 4096, FileOptions.Asynchronous, acl);
 
-    [SupportedOSPlatform("windows")]
-    private static void ReplaceWindowsFile(string temporary, string path, FileSecurity acl)
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FileRenameInfo
     {
-        // Without a backup, ReplaceFile can lose the original on a late rename failure.
-        var backup = Path.Combine(Path.GetDirectoryName(path)!, ".sip-testing-tool-" + Guid.NewGuid().ToString("N") + ".bak");
-        using (CreateWindowsFile(backup, acl)) { }
+        public uint Flags;
+        public IntPtr RootDirectory;
+        public uint FileNameLength;
+        public char FileName;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle OpenForRename(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint attributes, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+        IntPtr information, uint informationLength);
+
+    [SupportedOSPlatform("windows")]
+    private static void ReplaceWindowsFile(string temporary, string path, FileSecurity privateAcl)
+    {
+        var temporaryFile = new FileInfo(temporary);
+        if (!SameDacl(temporaryFile.GetAccessControl(AccessControlSections.Access), privateAcl))
+        {
+            throw new UnauthorizedAccessException("The temporary export ACL changed before publication.");
+        }
+
+        var destinationAcl = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+        var replacementAcl = new FileSecurity();
+        replacementAcl.SetSecurityDescriptorSddlForm(
+            destinationAcl.GetSecurityDescriptorSddlForm(AccessControlSections.Access), AccessControlSections.Access);
+        temporaryFile.SetAccessControl(replacementAcl);
+        if (!SameDacl(temporaryFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
+        {
+            throw new UnauthorizedAccessException("The replacement did not retain the destination ACL.");
+        }
+
+        using var handle = OpenForRename(temporary, (uint)FileSystemRights.Delete,
+            (uint)(FileShare.ReadWrite | FileShare.Delete), IntPtr.Zero, (uint)FileMode.Open,
+            (uint)FileAttributes.Normal, IntPtr.Zero);
+        if (handle.IsInvalid) { throw new Win32Exception(Marshal.GetLastPInvokeError()); }
+
+        var name = path.ToCharArray();
+        var nameOffset = Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileName)).ToInt32();
+        var information = Marshal.AllocHGlobal(nameOffset + (name.Length + 1) * sizeof(char));
         try
         {
-            File.Replace(temporary, path, backup, ignoreMetadataErrors: false);
+            const int replaceExistingWithPosixSemantics = 0x3;
+            const int fileRenameInfoEx = 22;
+            Marshal.WriteInt32(information, replaceExistingWithPosixSemantics);
+            Marshal.WriteIntPtr(information, Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.RootDirectory)).ToInt32(), IntPtr.Zero);
+            Marshal.WriteInt32(information, Marshal.OffsetOf<FileRenameInfo>(nameof(FileRenameInfo.FileNameLength)).ToInt32(),
+                name.Length * sizeof(char));
+            Marshal.Copy(name, 0, IntPtr.Add(information, nameOffset), name.Length);
+            Marshal.WriteInt16(information, nameOffset + name.Length * sizeof(char), 0);
+            // A single rename keeps the target name bound while open readers retain the old file.
+            if (!SetFileInformationByHandle(handle, fileRenameInfoEx, information,
+                (uint)(nameOffset + (name.Length + 1) * sizeof(char))))
+            {
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            }
         }
-        catch (IOException error) when (error.HResult == unchecked((int)0x80070499)) // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
-        {
-            // The original now has the backup name. Never overwrite a concurrent writer during recovery.
-            try { File.Move(backup, path); }
-            catch (IOException) { error.Data["OriginalFile"] = backup; }
-            catch (UnauthorizedAccessException) { error.Data["OriginalFile"] = backup; }
-            throw;
-        }
-        catch
-        {
-            TryDelete(backup);
-            throw;
-        }
-        TryDelete(backup);
+        finally { Marshal.FreeHGlobal(information); }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool SameDacl(FileSecurity left, FileSecurity right)
+    {
+        if (left.AreAccessRulesProtected != right.AreAccessRulesProtected) { return false; }
+        var leftAcl = new RawSecurityDescriptor(left.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl;
+        var rightAcl = new RawSecurityDescriptor(right.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl;
+        if (leftAcl is null || rightAcl is null) { return leftAcl is null && rightAcl is null; }
+        var leftBytes = new byte[leftAcl.BinaryLength];
+        var rightBytes = new byte[rightAcl.BinaryLength];
+        leftAcl.GetBinaryForm(leftBytes, 0);
+        rightAcl.GetBinaryForm(rightBytes, 0);
+        return leftBytes.AsSpan().SequenceEqual(rightBytes);
     }
 
     private static void TryDelete(string path)

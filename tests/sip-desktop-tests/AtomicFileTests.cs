@@ -10,6 +10,50 @@ namespace Clc.Sip.Desktop.Tests;
 public sealed class AtomicFileTests
 {
     [TestMethod]
+    [OSCondition(OperatingSystems.Windows)]
+    public async Task WindowsReadersAlwaysSeeACompleteOldOrNewFile()
+    {
+        using var scratch = new ScratchDirectory();
+        var path = Path.Combine(scratch.Path, "existing.txt");
+        var first = new string('a', 8192);
+        var second = new string('b', 16384);
+        await File.WriteAllTextAsync(path, first);
+
+        static StreamReader OpenReader(string path) =>
+            new(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
+        using var original = OpenReader(path);
+        using var stop = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reader = Task.Run(() =>
+        {
+            do
+            {
+                using var snapshot = OpenReader(path);
+                var text = snapshot.ReadToEnd();
+                Assert.IsTrue(text == first || text == second, "A reader saw an incomplete export.");
+                started.TrySetResult();
+            } while (!stop.IsCancellationRequested);
+        });
+        try
+        {
+            await await Task.WhenAny(started.Task, reader);
+            for (var i = 0; i < 41; i++)
+            {
+                await AtomicFile.WriteAsync(path, stream => TranscriptExport.WriteAsync(stream,
+                    i % 2 == 0 ? second : first, includeCredentials: true));
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await reader;
+        }
+        Assert.AreEqual(first, original.ReadToEnd());
+        Assert.AreEqual(second, await File.ReadAllTextAsync(path));
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     [OSCondition(OperatingSystems.Windows)]
@@ -41,7 +85,7 @@ public sealed class AtomicFileTests
         destinationAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
             FileSystemRights.Read, AccessControlType.Allow));
         file.SetAccessControl(destinationAcl);
-        var expected = file.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var expected = file.GetAccessControl();
         Assert.AreEqual(!protectDestination, file.GetAccessControl().GetAccessRules(false, true, typeof(SecurityIdentifier))
             .Cast<FileSystemAccessRule>().Any(rule => rule.IdentityReference.Equals(everyone)));
         await AtomicFile.WriteAsync(file.FullName, stream =>
@@ -49,7 +93,7 @@ public sealed class AtomicFileTests
             AssertPrivate(((FileStream)stream).GetAccessControl(), user);
             return SettingsStore.ExportAsync(stream, SessionTestData.SampleFields(), includeCredentials: true);
         });
-        Assert.AreEqual(expected, file.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        AssertSameDacl(expected, file.GetAccessControl());
         await using var saved = file.OpenRead();
         Assert.AreEqual("test-secret", (await SettingsStore.ImportAsync(saved)).Password);
         CollectionAssert.AreEqual(new[] { file.FullName }, Directory.GetFileSystemEntries(scratch.Path));
@@ -65,6 +109,19 @@ public sealed class AtomicFileTests
         Assert.IsFalse(rule.IsInherited);
     }
 
+    [SupportedOSPlatform("windows")]
+    private static void AssertSameDacl(FileSecurity expected, FileSecurity actual)
+    {
+        Assert.AreEqual(expected.AreAccessRulesProtected, actual.AreAccessRulesProtected);
+        var expectedRules = expected.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(rule => (rule.IdentityReference.Value, rule.FileSystemRights, rule.AccessControlType,
+                rule.IsInherited, rule.InheritanceFlags, rule.PropagationFlags)).ToArray();
+        var actualRules = actual.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(rule => (rule.IdentityReference.Value, rule.FileSystemRights, rule.AccessControlType,
+                rule.IsInherited, rule.InheritanceFlags, rule.PropagationFlags)).ToArray();
+        CollectionAssert.AreEqual(expectedRules, actualRules);
+    }
+
     [TestMethod]
     [OSCondition(OperatingSystems.Windows)]
     [SupportedOSPlatform("windows")]
@@ -74,20 +131,20 @@ public sealed class AtomicFileTests
         using var identity = WindowsIdentity.GetCurrent();
         var file = new FileInfo(Path.Combine(scratch.Path, "existing.txt"));
         await File.WriteAllTextAsync(file.FullName, "original");
-        var expected = file.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var expected = file.GetAccessControl();
         var writeCompleted = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => AtomicFile.WriteAsync(file.FullName, async stream =>
         {
             await TranscriptExport.WriteAsync(stream, "--> 96");
-            // Deny reopening the replacement for the metadata merge while leaving rename permitted.
+            // A changed temporary DACL must stop publication before replacement.
             var temporary = new DirectoryInfo(scratch.Path).GetFiles("*.tmp").Single();
             var restricted = temporary.GetAccessControl();
-            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            restricted.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ChangePermissions, AccessControlType.Deny));
             temporary.SetAccessControl(restricted);
             writeCompleted = true;
         }));
         Assert.IsTrue(writeCompleted);
-        Assert.AreEqual(expected, file.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        AssertSameDacl(expected, file.GetAccessControl());
         Assert.AreEqual("original", await File.ReadAllTextAsync(file.FullName));
         CollectionAssert.AreEqual(new[] { file.FullName }, Directory.GetFileSystemEntries(scratch.Path));
     }
