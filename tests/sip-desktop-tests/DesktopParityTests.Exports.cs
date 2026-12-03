@@ -88,6 +88,7 @@ public sealed partial class DesktopParityTests
             export = withCredentials.ExecuteAsync(null);
             RespondToConfirmation(window, true);
             provider.Result.SetResult(StorageProxy.File(path));
+            ConfirmLinuxExportOverwrite(window);
             await export;
             var fullExport = await File.ReadAllBytesAsync(path);
             if (settings)
@@ -110,6 +111,48 @@ public sealed partial class DesktopParityTests
         finally
         {
             provider.Result.TrySetResult(null);
+            foreach (var dialog in window.OwnedWindows.ToArray()) { dialog.Close(); }
+            window.Close();
+        }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    [OSCondition(OperatingSystems.Linux)]
+    [DataRow("ExportLogMenuItem", "txt")]
+    [DataRow("ExportSettingsMenuItem", "sipc")]
+    public Task CancellingFinalExportPathConfirmationPreservesExistingFile(string menuItem, string extension) => ui.Dispatch(async () =>
+    {
+        using var directory = new ScratchDirectory();
+        var path = Path.Combine(directory.Path, "draft." + extension);
+        await File.WriteAllTextAsync(path, "original export");
+        var provider = new ExportStorageProvider();
+        // The portal returned an extensionless name and Avalonia added the suffix.
+        provider.Result.SetResult(StorageProxy.File(path));
+        using var model = new MainWindowViewModel { Fields = SampleFields() };
+        model.LogDocument.Text = "--> 96";
+        var window = new MainWindow { DataContext = model };
+        TestStorageProviderFactory.Windows.Add(window, provider);
+        window.Show();
+        try
+        {
+            var action = FileAction(window, menuItem);
+            var export = action.ExecuteAsync(null);
+            var dialog = window.OwnedWindows.Single();
+            Layout(dialog);
+            Assert.IsTrue(dialog.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text?.Contains(path, StringComparison.Ordinal) == true));
+            Assert.IsFalse(action.CanExecute(null));
+            RespondToConfirmation(window, false);
+            await export;
+
+            Assert.AreEqual("original export", await File.ReadAllTextAsync(path));
+            CollectionAssert.AreEqual(new[] { path }, Directory.GetFileSystemEntries(directory.Path));
+            Assert.IsFalse(model.HasError);
+            Assert.IsTrue(string.IsNullOrEmpty(window.FindControl<TextBlock>("AccessibilityAnnouncement")!.Text));
+            Assert.IsTrue(action.CanExecute(null));
+        }
+        finally
+        {
             foreach (var dialog in window.OwnedWindows.ToArray()) { dialog.Close(); }
             window.Close();
         }
@@ -235,4 +278,11 @@ public sealed partial class DesktopParityTests
 
     private static IAsyncRelayCommand FileAction(MainWindow window, string name)
         => (IAsyncRelayCommand)window.FindControl<MenuItem>(name)!.Command!;
+
+    private static void ConfirmLinuxExportOverwrite(MainWindow window)
+    {
+        if (!OperatingSystem.IsLinux()) { return; }
+        Layout(window);
+        RespondToConfirmation(window, true);
+    }
 }

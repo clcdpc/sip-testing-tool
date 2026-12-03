@@ -55,7 +55,7 @@ public static partial class SipLogFields
                 return OmittedMessage;
             }
             // A missing delimiter can make a credential look like part of another field's value.
-            else if (ContainsCredentialTag(message.AsSpan(offset + 1, end - offset - 1)))
+            else if (ContainsCredentialTag(value))
             {
                 output.Append(identifier).Append("[omitted: ambiguous field]");
                 changed = true;

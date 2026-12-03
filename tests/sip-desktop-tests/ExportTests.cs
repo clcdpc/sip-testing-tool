@@ -24,6 +24,12 @@ public sealed class ExportTests
         => Assert.AreEqual(expected, SipLogFields.RedactCredentials(message));
 
     [TestMethod]
+    [DataRow("2300020261202    100000AOmain|AAC123|")]
+    [DataRow("24" + "              " + "00020261202    100000AOmain|AAD123|AEReader|BLY|CQY|")]
+    public void RedactionPreservesPatronBarcodesAcrossFieldBoundaries(string message)
+        => Assert.AreEqual(message, SipLogFields.RedactCredentials(message));
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task WriterFailurePreservesExistingExportAndCleansUp(bool settings)

@@ -140,7 +140,9 @@ public partial class MainWindow : Window
         if (MessageLog.SearchPanel?.IsOpened != true) { MessageLog.ScrollToEnd(); }
     }
 
-    private bool WindowActionsAvailable => IsEffectivelyEnabled && IsEffectivelyVisible && !filePickerOpen && !confirmationOpen
+    private bool WindowActionsAvailable => !filePickerOpen && CanShowConfirmation;
+
+    private bool CanShowConfirmation => IsEffectivelyEnabled && IsEffectivelyVisible && !confirmationOpen
         && !OwnedWindows.Any(window => window.IsVisible && window.IsDialog);
 
     private void RefreshActionCommands()
@@ -489,6 +491,12 @@ public partial class MainWindow : Window
 
             if (file.TryGetLocalPath() is { } path)
             {
+                // The Linux portal can append the extension after the native overwrite check.
+                if (OperatingSystem.IsLinux() && File.Exists(path) && !await ConfirmAsync("Replace existing file?",
+                    "Replace the existing file at " + path + "?", "Replace", duringFileExport: true))
+                {
+                    return;
+                }
                 await AtomicFile.WriteAsync(path, write);
             }
             else

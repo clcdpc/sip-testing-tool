@@ -478,6 +478,7 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual("Text files", options.FileTypeChoices!.Single().Name);
             CollectionAssert.AreEqual(new[] { "*.txt" }, options.FileTypeChoices!.Single().Patterns!.ToArray());
             provider.Result.SetResult(StorageProxy.File(path));
+            ConfirmLinuxExportOverwrite(window);
             await operation;
             var expected = model.LogDocument.Text.Replace("login-secret", "[redacted]").Replace("\n", Environment.NewLine);
             CollectionAssert.AreEqual(new UTF8Encoding(false).GetBytes(expected), await File.ReadAllBytesAsync(path));
