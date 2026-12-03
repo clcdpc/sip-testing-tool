@@ -26,6 +26,8 @@ public sealed class SipSession : IDisposable
         public DnsEndPoint Target { get; } = target;
         public bool Established { get; set; }
         public string Display => $"{Target.Host}:{Target.Port}";
+        public bool Matches(SessionFields fields) => TryGetPort(fields.Port, out var port) && port == Target.Port
+            && string.Equals(Target.Host, NormalizeHost(fields.Server), StringComparison.OrdinalIgnoreCase);
 
         protected override Task<SipTransaction> SendMessageAsync(CancellationToken cancellationToken)
         {
@@ -71,9 +73,12 @@ public sealed class SipSession : IDisposable
             {
                 throw new CommandValidationException(nameof(SessionFields.Server), "Server is required.");
             }
-            var target = GetEndpoint(fields) ?? throw new CommandValidationException(nameof(SessionFields.Port),
-                "Port must be a number between 1 and 65535.");
-            connection = new(this, target, fields.Ao, fields.Ap)
+            var host = NormalizeHost(fields.Server) ?? throw new CommandValidationException(nameof(SessionFields.Server), "Enter a valid server name.");
+            if (!TryGetPort(fields.Port, out var port))
+            {
+                throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
+            }
+            connection = new(this, new DnsEndPoint(host, port), fields.Ao, fields.Ap)
             {
                 TextEncoding = Encoding.GetEncoding(encoding),
                 ValidateResponseChecksum = checkChecksum,
@@ -132,19 +137,24 @@ public sealed class SipSession : IDisposable
         }
     }
 
-    private static DnsEndPoint? GetEndpoint(SessionFields fields)
+    private static bool TryGetPort(string? text, out int port) =>
+        int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) && port is >= 1 and <= 65535;
+
+    private static string? NormalizeHost(string? value)
     {
-        var host = fields.Server?.Trim();
-        if (string.IsNullOrEmpty(host) || !int.TryParse(fields.Port, NumberStyles.Integer, CultureInfo.InvariantCulture,
-            out var port) || port is < 1 or > 65535) { return null; }
-        return new DnsEndPoint(IPAddress.TryParse(host, out var address) ? address.ToString() : host, port);
+        var host = value?.Trim();
+        if (string.IsNullOrEmpty(host)) { return null; }
+        if (IPAddress.TryParse(host, out var address)) { return address.ToString(); }
+        if (Ascii.IsValid(host)) { return host; }
+        try { return new IdnMapping().GetAscii(host); }
+        catch (ArgumentException) { return null; }
     }
 
     internal bool InvalidateIfEndpointChanged(SessionFields fields)
     {
         lock (stateLock)
         {
-            if (client == null || client.Target.Equals(GetEndpoint(fields))) { return false; }
+            if (client == null || client.Matches(fields)) { return false; }
             DisconnectLocked();
             return true;
         }
@@ -172,13 +182,12 @@ public sealed class SipSession : IDisposable
         {
             throw new InvalidOperationException("Connect before executing a command.");
         }
-        var target = GetEndpoint(fields);
         await gate.WaitAsync(cancellationToken);
         try
         {
             lock (stateLock)
             {
-                if (client != connection || !connection.Target.Equals(target)) { throw new InvalidOperationException(ReconnectRequired); }
+                if (client != connection || !connection.Matches(fields)) { throw new InvalidOperationException(ReconnectRequired); }
                 if (!connection.IsConnected()) { throw new InvalidOperationException("Connect before executing a command."); }
             }
 

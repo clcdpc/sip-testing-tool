@@ -10,6 +10,70 @@ namespace Clc.Sip.Desktop.Tests;
 
 public sealed partial class DesktopParityTests
 {
+    [TestMethod]
+    public Task FirstPreferenceSavePreservesSettingsRestoredSinceStartup() => ui.Dispatch(async () =>
+    {
+        using var directory = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(directory.Path, "settings.json"));
+        using var model = new MainWindowViewModel(settingsStore: store);
+        Assert.IsTrue(await model.ReloadDefaultsAsync());
+        var restored = """{"defaults":{"server":"restored.example.test","port":"5002"}}"""u8.ToArray();
+        await File.WriteAllBytesAsync(store.FilePath, restored);
+        await model.ToggleThemeCommand.ExecuteAsync(null);
+        CollectionAssert.AreEqual(restored, await File.ReadAllBytesAsync(store.FilePath));
+        Assert.IsTrue(model.Preferences.DarkTheme && model.HasError);
+        Assert.IsTrue(await model.ReloadDefaultsAsync());
+        Assert.IsFalse(model.HasError);
+        await model.ToggleThemeCommand.ExecuteAsync(null);
+        var saved = await store.LoadAsync();
+        Assert.IsTrue(saved.DarkTheme);
+        Assert.AreEqual("restored.example.test", saved.Defaults.Server);
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task PartiallyRepairedDefaultsRemainProtectedUntilTheyPassSaveValidation() => ui.Dispatch(async () =>
+    {
+        using var directory = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(directory.Path, "settings.json"));
+        using var model = new MainWindowViewModel(settingsStore: store);
+        await File.WriteAllBytesAsync(store.FilePath, RecoverableDefaults());
+        Assert.IsFalse(await model.ReloadDefaultsAsync());
+        var partial = """{"defaults":{"server":"training.example.test"},"encodingName":"UTF-8","updateFeedUrl":"invalid"}"""u8.ToArray();
+        await File.WriteAllBytesAsync(store.FilePath, partial);
+        Assert.IsFalse(await model.ReloadDefaultsAsync());
+        StringAssert.Contains(model.ErrorMessage!, "GitHub repository URL");
+        await model.ToggleThemeCommand.ExecuteAsync(null);
+        CollectionAssert.AreEqual(partial, await File.ReadAllBytesAsync(store.FilePath));
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task ThemeRestoresRecoveryWarningAfterManualConnection() => ui.Dispatch(async () =>
+    {
+        using var directory = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(directory.Path, "settings.json"));
+        var original = RecoverableDefaults();
+        await File.WriteAllBytesAsync(store.FilePath, original);
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token)));
+        using var model = new MainWindowViewModel(settingsStore: store);
+        Assert.IsFalse(await model.ReloadDefaultsAsync());
+        model.Fields.Server = "127.0.0.1";
+        model.Fields.Port = server.Port.ToString();
+        await model.ConnectCommand.ExecuteAsync(null);
+        Assert.IsTrue(model.IsConnected);
+        StringAssert.Contains(model.ErrorMessage!, "Could not load defaults");
+        model.DismissErrorCommand.Execute(null);
+        Assert.IsFalse(model.HasError);
+        await model.ToggleThemeCommand.ExecuteAsync(null);
+        Assert.IsTrue(model.Preferences.DarkTheme);
+        StringAssert.Contains(model.ErrorMessage!, "Could not load defaults");
+        StringAssert.Contains(model.ErrorMessage!, "in memory");
+        CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(store.FilePath));
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
     private static byte[] RecoverableDefaults() => """
         {"defaults":{"server":"training.example.test","port":"5002","username":"test-user","password":"synthetic"},
          "encodingName":"unsupported-test-encoding","connectOnStartup":true,"checkUpdatesOnStartup":true}

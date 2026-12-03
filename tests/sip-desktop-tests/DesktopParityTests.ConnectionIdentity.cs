@@ -12,6 +12,35 @@ namespace Clc.Sip.Desktop.Tests;
 public sealed partial class DesktopParityTests
 {
     [TestMethod]
+    public Task InternationalizedEndpointUsesItsAsciiDnsNameForDialingAndComparison() => ui.Dispatch(async () =>
+    {
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token)));
+        string? dialed = null;
+        using var session = new SipSession((connection, token) =>
+        {
+            dialed = connection.hostname;
+            connection.hostname = "127.0.0.1"; // Stand in for DNS without resolving the fixture names.
+            return connection.ConnectAsync(token).AsTask();
+        });
+        using var model = new MainWindowViewModel(session);
+        model.Fields.Server = "οσ.example.test";
+        model.Fields.Port = server.Port.ToString();
+        await model.ConnectCommand.ExecuteAsync(null);
+        Assert.IsTrue(model.IsConnected);
+        Assert.AreEqual("xn--0xai.example.test", dialed);
+        model.Fields.Server = "XN--0XAI.example.test";
+        Assert.IsTrue(model.IsConnected);
+        var other = model.Fields.Copy();
+        other.Server = "ος.example.test";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExecuteAsync(SipCommand.Login, other, new(), "UTF-8", true));
+        model.Fields = other;
+        Assert.IsFalse(model.IsConnected || model.LoginCommand.CanExecute(null) || model.ExecuteCommand.CanExecute(null));
+        await server.Completion;
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow("reload")]
     [DataRow("import")]
     [DataRow("server")]

@@ -1,8 +1,10 @@
+using System.Runtime.InteropServices;
+
 namespace Clc.Sip.Desktop.Services;
 
 internal static class AtomicFile
 {
-    public static async Task WriteAsync(string path, Func<Stream, Task> write)
+    public static async Task WriteAsync(string path, Func<Stream, Task> write, bool overwrite = true)
     {
         path = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(path)!;
@@ -29,7 +31,13 @@ internal static class AtomicFile
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporary, path, overwrite: true);
+            if (!overwrite && !OperatingSystem.IsWindows())
+            {
+                // Unix File.Move can check for absence and then rename over a newly restored file.
+                if (Link(temporary, path) != 0) { throw new IOException(Marshal.GetLastPInvokeErrorMessage()); }
+                return; // The destination owns the completed file. Finally removes its temporary name.
+            }
+            File.Move(temporary, path, overwrite);
             created = false;
         }
         finally
@@ -43,4 +51,7 @@ internal static class AtomicFile
             }
         }
     }
+
+    [DllImport("libc", EntryPoint = "link", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern int Link(string existingPath, string newPath);
 }

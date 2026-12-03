@@ -16,7 +16,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly SemaphoreSlim preferencesAccess = new(1);
     private enum DefaultsState { Unread, Missing, Loaded, Failed }
     private DefaultsState defaultsState;
-    private const string DefaultsLoadError = "Could not load defaults: ";
+    private string? recoveryWarning;
     private readonly UpdateService updates;
     private CancellationTokenSource? connectionCancellation;
     private readonly Dictionary<SipCommand, CommandOptions> commandOptions = CommandChoice.All
@@ -202,8 +202,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
-            defaultsState = DefaultsState.Failed;
-            ErrorMessage = DefaultsLoadError + ex.Message;
+            ProtectDefaults("Could not load defaults: " + ex.Message);
             return false;
         }
     }
@@ -213,30 +212,47 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task SaveCurrentPreferencesAsync()
     {
-        if (defaultsState is DefaultsState.Missing or DefaultsState.Loaded)
+        if (defaultsState == DefaultsState.Failed)
         {
-            await savePreferences(Preferences);
+            ErrorMessage = recoveryWarning;
+            return;
+        }
+        if (defaultsState == DefaultsState.Missing)
+        {
+            try { await settingsStore.SaveAsync(Preferences, overwrite: false); }
+            catch (IOException) when (File.Exists(settingsStore.FilePath))
+            {
+                ProtectDefaults("A settings file appeared after defaults were loaded.");
+                return;
+            }
             defaultsState = DefaultsState.Loaded;
         }
+        else if (defaultsState == DefaultsState.Loaded)
+        {
+            await savePreferences(Preferences);
+        }
+    }
+
+    private void ProtectDefaults(string reason)
+    {
+        defaultsState = DefaultsState.Failed;
+        recoveryWarning = reason + " Preference changes stay in memory until you reload valid defaults or explicitly save them.";
+        ErrorMessage = recoveryWarning;
     }
 
     private void AcceptDefaults(DefaultsState state)
     {
-        if (defaultsState == DefaultsState.Failed && ErrorMessage?.StartsWith(DefaultsLoadError, StringComparison.Ordinal) == true)
+        if (defaultsState == DefaultsState.Failed && ErrorMessage == recoveryWarning)
         {
             ErrorMessage = null;
         }
+        recoveryWarning = null;
         defaultsState = state;
     }
 
     public Task SavePreferencesAsync(AppPreferences value) => WithPreferencesAsync(async () =>
     {
         SettingsStore.NormalizePreferences(value);
-        if (!string.IsNullOrWhiteSpace(value.UpdateFeedUrl))
-        {
-            _ = UpdateService.GetRepositoryUrl(value.UpdateFeedUrl);
-        }
-
         await savePreferences(value);
         await ApplyPreferencesAsync(value, false);
         AcceptDefaults(DefaultsState.Loaded);
@@ -345,7 +361,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         IsBusy = true;
-        ErrorMessage = null;
+        if (ErrorMessage != recoveryWarning) { ErrorMessage = null; }
         string? invalidField = null;
         try
         {

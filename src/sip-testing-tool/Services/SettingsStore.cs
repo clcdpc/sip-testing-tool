@@ -45,12 +45,18 @@ public sealed class SettingsStore
         {
             preferences.UpdateFeedUrl = UpdateService.DefaultRepositoryUrl;
         }
+        if (!string.IsNullOrWhiteSpace(preferences.UpdateFeedUrl))
+        {
+            _ = UpdateService.GetRepositoryUrl(preferences.UpdateFeedUrl);
+        }
     }
 
-    public async Task SaveAsync(AppPreferences preferences)
+    public Task SaveAsync(AppPreferences preferences) => SaveAsync(preferences, overwrite: true);
+
+    internal async Task SaveAsync(AppPreferences preferences, bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FilePath))!);
-        await AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions));
+        await AtomicFile.WriteAsync(FilePath, stream => JsonSerializer.SerializeAsync(stream, preferences, SessionFields.JsonOptions), overwrite);
     }
 
     public static async Task<SessionFields> ImportAsync(Stream source)
