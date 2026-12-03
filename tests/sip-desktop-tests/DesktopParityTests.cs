@@ -67,6 +67,40 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task EnterConnectsAndRestoresKeyboardFocusDuringSettingsRecovery() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        await File.WriteAllBytesAsync(store.FilePath, RecoverableDefaults());
+        await using var server = new SipServer(async (stream, token) =>
+            Assert.AreEqual(0, await stream.ReadAsync(new byte[1], token)));
+        using var model = new MainWindowViewModel(settingsStore: store);
+        Assert.IsFalse(await model.ReloadDefaultsAsync());
+        var warning = model.ErrorMessage;
+        StringAssert.Contains(warning!, "Could not load defaults");
+        model.Fields.Server = "127.0.0.1";
+        model.Fields.Port = server.Port.ToString();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            window.FindControl<TextBox>("PortField")!.Focus();
+            Press(window, Key.Enter);
+            await model.ConnectCommand.ExecutionTask!;
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.IsTrue(model.IsConnected);
+            Assert.AreEqual(warning, model.ErrorMessage);
+            Assert.IsTrue(window.FindControl<Button>("ConnectButton")!.IsFocused);
+            Press(window, Key.Tab);
+            Assert.IsTrue(window.FindControl<TextBox>("UsernameField")!.IsFocused);
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task EnterInConnectionFieldsValidatesBeforeReconnectingToTheEditedEndpoint() => ui.Dispatch(async () =>
     {
         await using var initial = new SipServer(async (stream, token) =>

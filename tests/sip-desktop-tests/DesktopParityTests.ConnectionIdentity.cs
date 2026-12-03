@@ -41,6 +41,44 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    [DataRow("[::1]:")]
+    [DataRow("［：：１］：")]
+    public Task EmbeddedIpv6PortIsRejectedForConnectingAndSending(string endpointPrefix) => ui.Dispatch(async () =>
+    {
+        var received = 0;
+        await using var server = new SipServer(async (stream, token) => { received = await stream.ReadAsync(new byte[1], token); });
+        var attempts = 0;
+        using var session = new SipSession((connection, token) =>
+        {
+            attempts++;
+            Assert.AreEqual("::1", connection.hostname);
+            connection.hostname = "127.0.0.1"; // Use the IPv4 loopback fixture for the transport.
+            return connection.ConnectAsync(token).AsTask();
+        });
+        using var model = new MainWindowViewModel(session);
+        model.Fields.Server = "::1";
+        model.Fields.Port = server.Port.ToString();
+        await model.ConnectCommand.ExecuteAsync(null);
+        model.Fields.Server = "[::1]";
+        Assert.IsTrue(model.IsConnected, "A bracketed address without a port is equivalent.");
+
+        var embeddedPort = server.Port == 5002 ? 5003 : 5002;
+        var invalid = model.Fields.Copy();
+        invalid.Server = endpointPrefix + embeddedPort;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExecuteAsync(SipCommand.Login, invalid, new(), "UTF-8", true));
+
+        model.Fields.Server = invalid.Server;
+        Assert.IsFalse(model.IsConnected || model.LoginCommand.CanExecute(null) || model.ExecuteCommand.CanExecute(null));
+        await server.Completion;
+        Assert.AreEqual(0, received);
+        await model.ConnectCommand.ExecuteAsync(null);
+        Assert.AreEqual(1, attempts);
+        Assert.IsFalse(model.IsConnected);
+        StringAssert.Contains(model.ErrorMessage!, "Port field");
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow("reload")]
     [DataRow("import")]
     [DataRow("server")]

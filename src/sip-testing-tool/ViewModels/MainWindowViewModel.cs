@@ -76,6 +76,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool UpdateReady => updates.IsReady;
     public bool CanRestartUpdate => UpdateReady && !IsBusy;
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
+    internal bool HasErrorOtherThanRecovery => HasError && ErrorMessage != recoveryWarning;
     public string ExecuteLabel => "Execute " + SelectedCommand.Name;
     public string WindowTitle => "SIP Testing Tool v" + ReleaseVersion.Current.DisplayValue;
 

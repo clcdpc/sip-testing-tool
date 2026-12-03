@@ -73,7 +73,8 @@ public sealed class SipSession : IDisposable
             {
                 throw new CommandValidationException(nameof(SessionFields.Server), "Server is required.");
             }
-            var host = NormalizeHost(fields.Server) ?? throw new CommandValidationException(nameof(SessionFields.Server), "Enter a valid server name.");
+            var host = NormalizeHost(fields.Server) ?? throw new CommandValidationException(nameof(SessionFields.Server),
+                "Enter a valid server name or IP address. Put the port in the Port field.");
             if (!TryGetPort(fields.Port, out var port))
             {
                 throw new CommandValidationException(nameof(SessionFields.Port), "Port must be a number between 1 and 65535.");
@@ -144,9 +145,16 @@ public sealed class SipSession : IDisposable
     {
         var host = value?.Trim();
         if (string.IsNullOrEmpty(host)) { return null; }
+        // IPAddress.TryParse accepts a bracketed endpoint and discards its port.
+        if (host[0] == '[' && host.IndexOf(']') != host.Length - 1) { return null; }
         if (IPAddress.TryParse(host, out var address)) { return address.ToString(); }
         if (Ascii.IsValid(host)) { return host; }
-        try { return new IdnMapping().GetAscii(host); }
+        try
+        {
+            var dnsName = new IdnMapping().GetAscii(host);
+            // IDN mapping can turn full-width separators into an embedded port.
+            return dnsName.Contains(':') ? null : dnsName;
+        }
         catch (ArgumentException) { return null; }
     }
 
