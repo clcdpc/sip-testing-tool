@@ -18,7 +18,8 @@ public sealed class UpdateServiceTests
     {
         Assert.AreEqual(UpdateService.DefaultRepositoryUrl, UpdateService.GetRepositoryUrl(" https://github.com/clcdpc/sip-testing-tool/ "));
         Assert.AreEqual(UpdateService.DefaultRepositoryUrl, UpdateService.GetRepositoryUrl(UpdateService.LegacyFeedUrl + "/"));
-        foreach (var invalid in new[] { "http://github.com/a/b", "https://example.test/a/b", "https://github.com/a", "https://github.com/a/b/releases", "https://user@github.com/a/b", "https://github.com/a/b?x=1", "file:///tmp/updates" })
+        Assert.AreEqual(UpdateService.DefaultRepositoryUrl, UpdateService.GetRepositoryUrl(UpdateService.DefaultRepositoryUrl + ".git/"));
+        foreach (var invalid in new[] { "https://github.com/a/...git", "http://github.com/a/b", "https://example.test/a/b", "https://github.com/a", "https://github.com/a/b/releases", "https://user@github.com/a/b", "https://github.com/a/b?x=1", "file:///tmp/updates" })
         {
             Assert.Throws<ArgumentException>(() => UpdateService.GetRepositoryUrl(invalid));
         }
@@ -67,7 +68,6 @@ public sealed class UpdateServiceTests
         var extension = OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
         Assert.AreEqual(extension, fixture.Manager.AssetExtensionFilter);
         Assert.AreEqual($"/SIP-Testing-Tool_{UpdateService.RuntimeFolder}_v99.0.0{extension}", fixture.DownloadUri!.AbsolutePath);
-        Assert.IsFalse(fixture.Manager.AllowPreReleases);
         Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
         Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
     }
@@ -165,8 +165,6 @@ public sealed class UpdateServiceTests
         await updates.CheckAndDownloadAsync();
         Assert.IsTrue(updates.IsReady);
         Assert.AreEqual("v" + next, fixture.Download!.Release.TagName);
-        Assert.AreEqual(current.Contains('-'), fixture.Manager!.AllowPreReleases);
-        Assert.IsFalse(fixture.Manager.FetchOnlyLatestRelease);
     }
 
     [TestMethod]
@@ -259,7 +257,7 @@ public sealed class UpdateServiceTests
         using var first = new UpdateFixture();
         using var next = new UpdateFixture();
         using var updates = new UpdateService(url =>
-            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateManager(url), true, "2.1.1");
+            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateUpdater(url), true, "2.1.1");
         await updates.CheckAndDownloadAsync();
         var staleState = updates.State;
         var original = first.Download!;
@@ -303,10 +301,10 @@ public sealed class UpdateServiceTests
     public async Task ObsoleteDiscoveryCannotDownloadOrPublish(string nextRepository)
     {
         var gate = new PhaseGate();
-        using var first = new UpdateFixture(beforeCheck: gate.PauseAsync);
+        using var first = new UpdateFixture(beforePage: (_, _) => gate.PauseAsync());
         using var next = new UpdateFixture();
         using var updates = new UpdateService(url =>
-            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateManager(url), true, "2.1.1");
+            (url == UpdateService.DefaultRepositoryUrl ? first : next).CreateUpdater(url), true, "2.1.1");
         var old = updates.CheckAndDownloadAsync();
         try
         {
@@ -338,7 +336,7 @@ public sealed class UpdateServiceTests
             } : null);
         using var next = new UpdateFixture();
         var checks = 0;
-        using var updates = new UpdateService(url => (++checks == 1 ? first : next).CreateManager(url), true, "2.1.1");
+        using var updates = new UpdateService(url => (++checks == 1 ? first : next).CreateUpdater(url), true, "2.1.1");
         var old = Task.Run(() => updates.CheckAndDownloadAsync());
         try
         {
@@ -483,7 +481,7 @@ public sealed class UpdateServiceTests
 
     // Exercise the released Updatum client, with GitHub and download transport replaced locally.
     internal sealed record ReleaseSpec(string Version, bool Draft = false, bool Prerelease = false,
-        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null);
+        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null, int PublishedDay = 1);
 
     internal sealed class PhaseGate
     {
@@ -502,11 +500,14 @@ public sealed class UpdateServiceTests
         private readonly byte[] payload = "local verified update fixture"u8.ToArray();
         private readonly string? digest;
         private readonly string? sidecar;
-        private readonly ReleaseSpec[] releases;
         private readonly string currentVersion;
         private readonly bool blockDownload;
         private readonly HttpClient http;
-        private readonly Func<Task>? beforeCheck;
+        private readonly Func<int, CancellationToken, Task>? beforePage;
+        private readonly ReleaseSpec[][] pages;
+        private readonly Dictionary<ReleaseSpec, int> releaseIds;
+        private readonly Action<int, HttpResponseMessage>? changePage;
+        public List<Uri> PageRequests { get; } = [];
         private readonly Func<Task>? beforeDownload;
         private readonly Action<UpdatumDownloadedAsset>? onDownloaded;
         private readonly PhaseGate? partialDownload;
@@ -520,35 +521,37 @@ public sealed class UpdateServiceTests
 
         public UpdateFixture(string? digest = "valid", bool onlyIneligible = false, bool blockDownload = false,
             string currentVersion = "2.1.1", ReleaseSpec[]? releases = null, string? sidecar = null,
-            Func<Task>? beforeCheck = null, Func<Task>? beforeDownload = null,
-            Action<UpdatumDownloadedAsset>? onDownloaded = null, PhaseGate? partialDownload = null)
+            Func<int, CancellationToken, Task>? beforePage = null, Func<Task>? beforeDownload = null,
+            Action<UpdatumDownloadedAsset>? onDownloaded = null, PhaseGate? partialDownload = null,
+            ReleaseSpec[][]? pages = null, Action<int, HttpResponseMessage>? changePage = null)
         {
             this.digest = digest == "valid" ? Convert.ToHexString(SHA256.HashData(payload)) : digest;
             this.sidecar = sidecar;
-            this.releases = releases ?? (onlyIneligible
+            this.pages = pages ?? [releases ?? (onlyIneligible
                 ? [new("99.0.0", Draft: true), new("99.0.0", Prerelease: true), new("99.0.0", Rid: "unsupported-rid")]
-                : [new("99.0.0")]);
+                : [new("99.0.0")])];
+            releaseIds = this.pages.SelectMany(page => page).Distinct().Select((release, index) => (release, id: index + 1))
+                .ToDictionary(pair => pair.release, pair => pair.id);
             this.currentVersion = currentVersion;
             this.blockDownload = blockDownload;
-            this.beforeCheck = beforeCheck;
+            this.beforePage = beforePage;
+            this.changePage = changePage;
             this.beforeDownload = beforeDownload;
             this.onDownloaded = onDownloaded;
             this.partialDownload = partialDownload;
             http = new HttpClient(new AssetHandler(this));
         }
 
-        public UpdateService CreateService(Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? install = null)
-            => new(CreateManager, true, currentVersion, install);
+        public UpdateService CreateService(Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? install = null, TimeProvider? timeProvider = null)
+            => new(CreateUpdater, true, currentVersion, install, timeProvider);
 
-        public UpdatumManager CreateManager(string repository)
+        public (UpdatumManager, HttpClient) CreateUpdater(string repository)
         {
             RequestedRepository = repository;
-            var github = new GitHubClient(new Connection(new ProductHeaderValue("SipUpdateTests"), new MockGitHub(async request =>
+            var github = new GitHubClient(new Connection(new ProductHeaderValue("SipUpdateTests"), new MockGitHub(request =>
             {
-                if (request.Endpoint.ToString().Contains("/assets/"))
-                    return new Response(JsonSerializer.Serialize(new { digest = digest == null ? null : "sha256:" + digest }));
-                if (beforeCheck != null) { await beforeCheck(); }
-                return new Response(JsonSerializer.Serialize(releases.Select((release, index) => Release(release, index + 1))));
+                StringAssert.Contains(request.Endpoint.ToString(), "/assets/");
+                return new Response(JsonSerializer.Serialize(new { digest = digest == null ? null : "sha256:" + digest }));
             })));
             var constructor = typeof(UpdatumManager).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(string), typeof(string), typeof(GitHubClient)], null)!;
             Manager = (UpdatumManager)constructor.Invoke(["local", "fixture", github]);
@@ -558,7 +561,7 @@ public sealed class UpdateServiceTests
                 Download = download;
                 onDownloaded?.Invoke(download);
             };
-            return Manager;
+            return (Manager, http);
         }
 
         private object Release(ReleaseSpec release, int id)
@@ -576,14 +579,14 @@ public sealed class UpdateServiceTests
                 upload_url = $"https://uploads.github.com/repos/local/fixture/releases/{id}/assets",
                 id, node_id = "fixture", tag_name = tag, target_commitish = "master", name = "Fixture", body = "",
                 draft = release.Draft, prerelease = release.Prerelease, created_at = DateTimeOffset.UtcNow,
-                published_at = release.Published ? (DateTimeOffset?)DateTimeOffset.UtcNow : null,
+                published_at = release.Published ? (DateTimeOffset?)DateTimeOffset.UnixEpoch.AddDays(release.PublishedDay) : null,
                 assets
             };
         }
 
-        private static object Asset(string name, int id, int size) => new
+        private object Asset(string name, int id, int size) => new
         {
-            url = $"https://api.github.com/repos/local/fixture/releases/assets/{id}", id, node_id = "asset",
+            url = $"https://api.github.com/repos{new Uri(RequestedRepository!).AbsolutePath}/releases/assets/{id}", id, node_id = "asset",
             name, label = "", state = "uploaded", content_type = "application/octet-stream", size,
             download_count = 0, created_at = DateTimeOffset.UtcNow, updated_at = DateTimeOffset.UtcNow,
             browser_download_url = "https://update-fixture.invalid/" + name
@@ -595,8 +598,26 @@ public sealed class UpdateServiceTests
         {
             protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                Assert.AreEqual("update-fixture.invalid", request.RequestUri!.Host);
-                if (request.RequestUri.AbsolutePath.EndsWith(".sha256", StringComparison.Ordinal))
+                var uri = request.RequestUri!;
+                if (uri.Host == "api.github.com")
+                {
+                    var repoPath = "/repos" + new Uri(fixture.RequestedRepository!).AbsolutePath;
+                    if (uri.AbsolutePath == repoPath) { return new(HttpStatusCode.OK) { Content = new StringContent("""{"id":42}""") }; }
+                    Assert.IsTrue(uri.AbsolutePath == repoPath + "/releases" || uri.AbsolutePath == "/repositories/42/releases");
+                    var page = int.Parse(System.Web.HttpUtility.ParseQueryString(uri.Query)["page"] ?? "1");
+                    fixture.PageRequests.Add(uri);
+                    if (fixture.beforePage != null) { await fixture.beforePage(page, cancellationToken); }
+                    var releases = fixture.pages[page - 1].Select(release => fixture.Release(release, fixture.releaseIds[release]));
+                    var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(releases)) };
+                    if (page < fixture.pages.Length)
+                    {
+                        response.Headers.Add("Link", $"<https://api.github.com/repositories/42/releases?page={page + 1}>; rel=\"next\"");
+                    }
+                    fixture.changePage?.Invoke(page, response);
+                    return response;
+                }
+                Assert.AreEqual("update-fixture.invalid", uri.Host);
+                if (uri.AbsolutePath.EndsWith(".sha256", StringComparison.Ordinal))
                 {
                     fixture.SidecarDownloadCount++;
                     var checksum = fixture.sidecar switch
@@ -607,11 +628,11 @@ public sealed class UpdateServiceTests
                     };
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                        Content = new StringContent(checksum + "  " + Path.GetFileName(request.RequestUri.AbsolutePath)[..^7] + "\n")
+                        Content = new StringContent(checksum + "  " + Path.GetFileName(uri.AbsolutePath)[..^7] + "\n")
                     };
                 }
                 fixture.DownloadCount++;
-                fixture.DownloadUri = request.RequestUri;
+                fixture.DownloadUri = uri;
                 fixture.DownloadStarted.TrySetResult();
                 if (fixture.blockDownload) { await Task.Delay(Timeout.Infinite, cancellationToken); }
                 if (fixture.beforeDownload != null) { await fixture.beforeDownload(); }
@@ -633,9 +654,9 @@ public sealed class UpdateServiceTests
             }
         }
 
-        private sealed class MockGitHub(Func<Octokit.Internal.IRequest, Task<IResponse>> response) : Octokit.Internal.IHttpClient
+        private sealed class MockGitHub(Func<Octokit.Internal.IRequest, IResponse> response) : Octokit.Internal.IHttpClient
         {
-            public Task<IResponse> Send(Octokit.Internal.IRequest request, CancellationToken cancellationToken, Func<object, object> postProcessing) => response(request);
+            public Task<IResponse> Send(Octokit.Internal.IRequest request, CancellationToken cancellationToken, Func<object, object> postProcessing) => Task.FromResult(response(request));
             public void SetRequestTimeout(TimeSpan timeout) { }
             public void Dispose() { }
         }

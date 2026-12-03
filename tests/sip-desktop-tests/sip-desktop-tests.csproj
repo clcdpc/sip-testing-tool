@@ -8,6 +8,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../release-version-cases.json" LogicalName="ReleaseVersionCases.json" />
     <PackageReference Include="Avalonia.Headless" Version="12.1.4" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
     <ProjectReference Include="../../src/sip-testing-tool/sip-testing-tool.csproj" />
   </ItemGroup>
 </Project>
