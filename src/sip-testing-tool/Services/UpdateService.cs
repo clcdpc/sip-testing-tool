@@ -16,7 +16,7 @@ public sealed class UpdateService : IDisposable
     private const string BusyMessage = "An update operation is already running.";
     private readonly Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater;
     private readonly Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>> installUpdate;
-    private readonly TimeSpan checkTimeout;
+    private readonly TimeProvider timeProvider;
     private readonly bool supportsUpdates;
     private readonly ReleaseVersion currentVersion;
     private readonly object sync = new();
@@ -45,10 +45,10 @@ public sealed class UpdateService : IDisposable
          || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage))) { }
 
     internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater, bool supportsUpdates, string? currentVersion = null,
-        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeSpan? checkTimeout = null)
+        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeProvider? timeProvider = null)
     {
         this.createUpdater = createUpdater;
-        this.checkTimeout = checkTimeout ?? TimeSpan.FromMinutes(5);
+        this.timeProvider = timeProvider ?? TimeProvider.System;
         this.supportsUpdates = supportsUpdates;
         this.installUpdate = installUpdate ?? ((manager, asset, token) =>
             manager.InstallUpdateAsync(asset, forceTerminate: false, runArguments: null, token));
@@ -134,8 +134,7 @@ public sealed class UpdateService : IDisposable
             }
             else
             {
-                check = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                check.CancelAfter(checkTimeout);
+                check = new CancellationTokenSource(TimeSpan.FromMinutes(5), timeProvider);
                 activeCheck = check;
                 state = new("Checking for updates…", IsBusy: true);
             }
@@ -149,6 +148,7 @@ public sealed class UpdateService : IDisposable
         UpdatumDownloadedAsset? downloaded = null;
         try
         {
+            using var callerCancellation = cancellationToken.Register(check.Cancel);
             check.Token.ThrowIfCancellationRequested();
             HttpClient discovery;
             (manager, discovery) = createUpdater(sourceRepository);

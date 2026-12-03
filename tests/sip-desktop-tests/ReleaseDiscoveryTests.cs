@@ -1,5 +1,7 @@
 using System.Net;
+using System.Text.Json.Nodes;
 using Clc.Sip.Desktop.Services;
+using Microsoft.Extensions.Time.Testing;
 using static Clc.Sip.Desktop.Tests.UpdateServiceTests;
 
 namespace Clc.Sip.Desktop.Tests;
@@ -80,6 +82,7 @@ public class ReleaseDiscoveryTests
     [DataRow("broken; rel=\"next\"")]
     [DataRow("<?page=2>; rel=\"next")]
     [DataRow("<?page=2>; rel=\"next\", <?page=3>; rel=\"next\"")]
+    [DataRow("<?page=1>; rel=\"last\", <?page=2>; rel=\"next\"")]
     [DataRow("<?page=2>; rel=\"last\"")]
     [DataRow("<?page=1>; rel=\"next\"")]
     [DataRow("<?page=3>; rel=\"next\"")]
@@ -90,6 +93,28 @@ public class ReleaseDiscoveryTests
         using var updates = fixture.CreateService();
         await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
         Assert.HasCount(1, fixture.PageRequests);
+        Assert.AreEqual(Unavailable, updates.State.Status);
+        Assert.AreEqual(0, fixture.DownloadCount);
+        Assert.IsFalse(updates.IsReady);
+    }
+
+    [TestMethod]
+    [DataRow(1, 2)]
+    [DataRow(2, 2)]
+    [DataRow(2, 3)]
+    [DataRow(3, 1)]
+    public async Task ContradictoryPreviousLinkCannotCompleteDiscovery(int badPage, int previous)
+    {
+        using var fixture = new UpdateFixture(pages: [[new("2.1.1")], [new("3.0.0")], [new("4.0.0")]],
+            changePage: (page, response) =>
+            {
+                if (page != badPage) { return; }
+                response.Headers.Remove("Link");
+                response.Headers.Add("Link", $"<?page={previous}>; rel=\"prev\"");
+            });
+        using var updates = fixture.CreateService();
+        await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
+        Assert.HasCount(badPage, fixture.PageRequests);
         Assert.AreEqual(Unavailable, updates.State.Status);
         Assert.AreEqual(0, fixture.DownloadCount);
         Assert.IsFalse(updates.IsReady);
@@ -158,8 +183,69 @@ public class ReleaseDiscoveryTests
     }
 
     [TestMethod]
+    [DataRow("url", null)]
+    [DataRow("url", "\"https://example.test/releases/assets/2\"")]
+    [DataRow("url", "\"https://api.github.com/repos/local/another/releases/assets/2\"")]
+    [DataRow("url", "\"https://api.github.com/repos/clcdpc/sip-testing-tool/releases/assets/123\"")]
+    [DataRow("size", null)]
+    [DataRow("size", "-1")]
+    [DataRow("size", "\"123\"")]
+    public async Task InvalidAssetMetadataOnPageTwoPreventsAnyDownload(string field, string? replacementJson)
+    {
+        using var fixture = new UpdateFixture(pages: [[new("3.0.0")], [new("4.0.0")]], changePage: (page, response) =>
+        {
+            if (page != 2) { return; }
+            using var stream = response.Content.ReadAsStream();
+            var records = JsonNode.Parse(stream)!;
+            var asset = records[0]!["assets"]![0]!.AsObject();
+            if (replacementJson == null) { Assert.IsTrue(asset.Remove(field)); }
+            else { asset[field] = JsonNode.Parse(replacementJson); }
+            response.Content = new StringContent(records.ToJsonString());
+        });
+        using var updates = fixture.CreateService();
+        await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
+        Assert.HasCount(2, fixture.PageRequests);
+        Assert.AreEqual(Unavailable, updates.State.Status);
+        Assert.AreEqual(0, fixture.DownloadCount);
+        Assert.IsFalse(updates.IsReady);
+    }
+
+    [TestMethod]
+    public async Task SecondPageGetsOnlyTheTimeLeftFromTheOriginalDeadline()
+    {
+        var clock = new FakeTimeProvider();
+        var secondPage = new PhaseGate();
+        CancellationToken secondRequest = default;
+        using var fixture = new UpdateFixture(pages: [[new("3.0.0")], []], beforePage: (page, token) =>
+        {
+            if (page == 2)
+            {
+                secondRequest = token;
+                return secondPage.PauseAsync().WaitAsync(token);
+            }
+            clock.Advance(TimeSpan.FromMinutes(4));
+            return Task.CompletedTask;
+        });
+        using var updates = fixture.CreateService(timeProvider: clock);
+        var check = updates.CheckAndDownloadAsync();
+        try
+        {
+            await secondPage.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(TimeSpan.FromSeconds(59));
+            Assert.IsFalse(secondRequest.IsCancellationRequested);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.IsTrue(secondRequest.IsCancellationRequested);
+            await Assert.ThrowsAsync<OperationCanceledException>(() => check.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.HasCount(2, fixture.PageRequests);
+            Assert.AreEqual(Unavailable, updates.State.Status);
+            Assert.AreEqual(0, fixture.DownloadCount);
+            Assert.IsFalse(updates.IsReady);
+        }
+        finally { secondPage.Release.TrySetResult(); }
+    }
+
+    [TestMethod]
     [DataRow("caller")]
-    [DataRow("deadline")]
     [DataRow("shutdown")]
     public async Task CancellationReachesThePendingSecondRequest(string cause)
     {
@@ -167,7 +253,7 @@ public class ReleaseDiscoveryTests
         using var caller = new CancellationTokenSource();
         using var fixture = new UpdateFixture(pages: [[new("3.0.0")], []],
             beforePage: (page, token) => page == 2 ? gate.PauseAsync().WaitAsync(token) : Task.CompletedTask);
-        using var updates = fixture.CreateService(checkTimeout: cause == "deadline" ? TimeSpan.FromSeconds(2) : null);
+        using var updates = fixture.CreateService();
         var check = updates.CheckAndDownloadAsync(caller.Token);
         try
         {

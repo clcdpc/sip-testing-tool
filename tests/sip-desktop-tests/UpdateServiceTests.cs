@@ -545,8 +545,8 @@ public sealed class UpdateServiceTests
             http = new HttpClient(new AssetHandler(this));
         }
 
-        public UpdateService CreateService(Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? install = null, TimeSpan? checkTimeout = null)
-            => new(CreateUpdater, true, currentVersion, install, checkTimeout);
+        public UpdateService CreateService(Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? install = null, TimeProvider? timeProvider = null)
+            => new(CreateUpdater, true, currentVersion, install, timeProvider);
 
         public (UpdatumManager, HttpClient) CreateUpdater(string repository)
         {
@@ -587,9 +587,9 @@ public sealed class UpdateServiceTests
             };
         }
 
-        private static object Asset(string name, int id, int size) => new
+        private object Asset(string name, int id, int size) => new
         {
-            url = $"https://api.github.com/repos/local/fixture/releases/assets/{id}", id, node_id = "asset",
+            url = $"https://api.github.com/repos{new Uri(RequestedRepository!).AbsolutePath}/releases/assets/{id}", id, node_id = "asset",
             name, label = "", state = "uploaded", content_type = "application/octet-stream", size,
             download_count = 0, created_at = DateTimeOffset.UtcNow, updated_at = DateTimeOffset.UtcNow,
             browser_download_url = "https://update-fixture.invalid/" + name
