@@ -78,6 +78,7 @@ public partial class MainWindow : Window
             }
             InspectorDivider.IsVisible = MessageFields.IsVisible = expanded;
         };
+        MessageLog.Options.EnableEmailHyperlinks = false;
         MessageLog.TextArea.TextView.LineTransformers.Add(colorizer);
         DataContextChanged += (_, _) =>
         {
