@@ -153,8 +153,6 @@ public sealed class UpdateService : IDisposable
             HttpClient discovery;
             (manager, discovery) = createUpdater(sourceRepository);
             manager.EventSynchronizationContext = null;
-            manager.AllowPreReleases = currentVersion.IsPrerelease;
-            manager.FetchOnlyLatestRelease = false;
             manager.RequireAssetChecksum = true;
             manager.AssetExtensionFilter = OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
             manager.InstallUpdateWindowsExeType = UpdatumWindowsExeType.SingleFileApp;

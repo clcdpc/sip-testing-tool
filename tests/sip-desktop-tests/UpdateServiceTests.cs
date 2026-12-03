@@ -68,7 +68,6 @@ public sealed class UpdateServiceTests
         var extension = OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
         Assert.AreEqual(extension, fixture.Manager.AssetExtensionFilter);
         Assert.AreEqual($"/SIP-Testing-Tool_{UpdateService.RuntimeFolder}_v99.0.0{extension}", fixture.DownloadUri!.AbsolutePath);
-        Assert.IsFalse(fixture.Manager.AllowPreReleases);
         Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
         Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
     }
@@ -166,8 +165,6 @@ public sealed class UpdateServiceTests
         await updates.CheckAndDownloadAsync();
         Assert.IsTrue(updates.IsReady);
         Assert.AreEqual("v" + next, fixture.Download!.Release.TagName);
-        Assert.AreEqual(current.Contains('-'), fixture.Manager!.AllowPreReleases);
-        Assert.IsFalse(fixture.Manager.FetchOnlyLatestRelease);
     }
 
     [TestMethod]
