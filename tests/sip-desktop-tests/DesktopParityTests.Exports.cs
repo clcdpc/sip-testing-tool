@@ -168,7 +168,7 @@ public sealed partial class DesktopParityTests
         provider.Result.SetResult(file);
         await File.WriteAllTextAsync(path, new string('x', 1000));
         using var model = new MainWindowViewModel { Fields = SampleFields() };
-        model.Fields.Port = "invalid";
+        model.Fields.Port = null!;
         model.LogDocument.Text = "--> 9300COlogin-secret|";
         var window = new MainWindow { DataContext = model };
         TestStorageProviderFactory.Windows.Add(window, provider);

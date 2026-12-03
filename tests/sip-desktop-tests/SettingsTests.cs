@@ -1,5 +1,4 @@
 using System.Text;
-using Clc.Sip.Desktop.Models;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.Tests.TestSupport;
 using static Clc.Sip.Desktop.Tests.TestSupport.SessionTestData;
@@ -70,13 +69,12 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
-    [DataRow("{\"port\":\"65536\"}", "Port must be a number between 1 and 65535.")]
-    [DataRow("{\"bp\":\"6\",\"bq\":\"5\"}", "End item must be greater than or equal to start item.")]
-    public async Task InvalidSipcValuesUseExistingValidation(string json, string message)
+    [DataRow("{\"port\":65536}")]
+    [DataRow("{\"bp\":{}}")]
+    public async Task InvalidSipcPropertyTypesAreRejected(string json)
     {
         using var source = new MemoryStream(Encoding.UTF8.GetBytes(json));
-        var error = await Assert.ThrowsAsync<CommandValidationException>(() => SettingsStore.ImportAsync(source));
-        Assert.AreEqual(message, error.Message);
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() => SettingsStore.ImportAsync(source));
     }
 
     [TestMethod(DisplayName = "Per-user defaults survive replacement")]

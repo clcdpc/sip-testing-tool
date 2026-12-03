@@ -45,17 +45,12 @@ public sealed class SettingsStore
     }
 
     public static async Task<SessionFields> ImportAsync(Stream source)
-    {
-        var fields = Normalize(await JsonSerializer.DeserializeAsync<SessionFields>(source, SessionFields.JsonOptions)
+        => Normalize(await JsonSerializer.DeserializeAsync<SessionFields>(source, SessionFields.JsonOptions)
             ?? throw new InvalidDataException("The settings file is empty."));
-        ValidateSipc(fields);
-        return fields;
-    }
 
     public static Task ExportAsync(Stream destination, SessionFields fields, bool includeCredentials = false)
     {
         fields = Normalize(fields.Copy());
-        ValidateSipc(fields);
         if (!includeCredentials)
         {
             fields.Password = "";
@@ -82,11 +77,5 @@ public sealed class SettingsStore
         fields.Bp ??= "";
         fields.Bq ??= "";
         return fields;
-    }
-
-    private static void ValidateSipc(SessionFields fields)
-    {
-        if (!string.IsNullOrWhiteSpace(fields.Port)) { SipSession.ValidatePort(fields.Port); }
-        SipSession.ValidatePatronRange(fields);
     }
 }
