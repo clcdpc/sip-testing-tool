@@ -1,7 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Media;
-using Avalonia.VisualTree;
 using Clc.Sip.Desktop.Models;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.Tests.TestSupport;
@@ -197,6 +197,7 @@ public sealed partial class DesktopParityTests
             var serverField = window.FindControl<TextBox>("ServerField")!;
             var portField = window.FindControl<TextBox>("PortField")!;
             var area = window.FindControl<Border>("OperationMessageArea")!;
+            var icon = window.FindControl<PathIcon>("EndpointNoticeIcon")!;
             var message = window.FindControl<TextBlock>("OperationMessageText")!;
             var dismiss = window.FindControl<Button>("DismissOperationMessageButton")!;
             serverField.Text = "127.0.0.1";
@@ -208,15 +209,28 @@ public sealed partial class DesktopParityTests
             await model.ConnectCommand.ExecuteAsync(null);
             serverField.Text = "another.example.test";
             Layout(window);
-            var status = window.GetVisualDescendants().OfType<TextBlock>().Single(block => block.Text == "Not connected");
             Assert.AreEqual(EndpointChangeMessage, message.Text);
             Assert.IsTrue(area.IsVisible);
             Assert.AreEqual(AutomationLiveSetting.Polite, Peer(message).GetLiveSetting());
             AssertNamed(dismiss, "Dismiss message");
-            Assert.AreEqual(status.Foreground, message.Foreground);
-            Assert.AreEqual(Color.Parse(dark ? "#2F333A" : "#FFFFFF"), ((ISolidColorBrush)area.Background!).Color);
-            var noticeBounds = area.Bounds;
+            Assert.IsTrue(icon.IsEffectivelyVisible);
+            Assert.IsFalse(Peer(icon).IsControlElement());
+            Assert.AreEqual(Color.Parse(dark ? "#3A3020" : "#FFF8E6"), ((ISolidColorBrush)area.Background!).Color);
+            Assert.AreEqual(Color.Parse(dark ? "#E9BD68" : "#795400"), ((ISolidColorBrush)message.Foreground!).Color);
+            Assert.AreEqual(Color.Parse(dark ? "#E9BD68" : "#946200"), ((ISolidColorBrush)icon.Foreground!).Color);
+            var noticeBounds = area.Bounds.Inflate(area.Margin);
             SaveFrame(window, dark ? "endpoint-change-dark" : "endpoint-change-light");
+
+            window.SetRenderScaling(1.5);
+            area.MaxWidth = 360;
+            Layout(window);
+            Assert.IsTrue(message.TextLayout.TextLines.Count > 1);
+            Assert.IsFalse(message.TextLayout.TextLines.Any(line => line.HasOverflowed || line.HasCollapsed));
+            Assert.IsTrue(icon.Bounds.Right < message.Bounds.Left);
+            Assert.AreEqual(message.Bounds.Center.Y, icon.Bounds.Center.Y, 1);
+            SaveFrame(window, dark ? "endpoint-change-narrow-dark" : "endpoint-change-narrow-light");
+            area.ClearValue(Border.MaxWidthProperty);
+            window.SetRenderScaling(1);
 
             var attempt = model.ConnectCommand.ExecuteAsync(null);
             try
@@ -232,6 +246,7 @@ public sealed partial class DesktopParityTests
             Assert.IsTrue(area.IsVisible);
             Assert.AreEqual(failure, model.ErrorMessage);
             Assert.AreEqual(failure, message.Text);
+            Assert.IsFalse(icon.IsEffectivelyVisible);
             Assert.AreEqual(AutomationLiveSetting.Assertive, Peer(message).GetLiveSetting());
             AssertNamed(dismiss, "Dismiss error");
             Assert.AreEqual(Color.Parse(dark ? "#452C2C" : "#FFF0F0"), ((ISolidColorBrush)area.Background!).Color);
