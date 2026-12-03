@@ -122,7 +122,9 @@ internal static class AtomicFile
             if (!SameDacl(stagedFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
             {
                 // ReplaceFile can leave the source DACL on the staged file; restore it before publication.
-                stagedFile.SetAccessControl(destinationAcl);
+                var restoredAcl = new FileSecurity();
+                restoredAcl.SetSecurityDescriptorBinaryForm(destinationAcl.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+                stagedFile.SetAccessControl(restoredAcl);
             }
             if (!SameDacl(stagedFile.GetAccessControl(AccessControlSections.Access), destinationAcl))
             {
