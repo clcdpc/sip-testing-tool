@@ -1,7 +1,6 @@
 <Project TreatAsLocalProperty="_ClickOnceVersion;NoBuild;Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion;IncludeSourceRevisionInInformationalVersion">
   <PropertyGroup>
-    <!-- Visual Studio can store the revision separately and leave a wildcard in ApplicationVersion. -->
-    <_ClickOnceVersion>$([System.Text.RegularExpressions.Regex]::Match('$(ApplicationVersion)', '\A((?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2})\.(?:0|\*)\z').Groups[1].Value)</_ClickOnceVersion>
+    <_ClickOnceVersion>$([System.Text.RegularExpressions.Regex]::Match('$(ApplicationVersion)', '\A((?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2})\.0\z').Groups[1].Value)</_ClickOnceVersion>
     <!-- ClickOnce consumes manifest items produced by Build in the current invocation. -->
     <NoBuild Condition="'$(NoBuild)' == 'true'">false</NoBuild>
   </PropertyGroup>
@@ -9,8 +8,8 @@
   <PropertyGroup Condition="'$(_ClickOnceVersion)' != ''">
     <Version>$(_ClickOnceVersion)</Version>
     <PackageVersion>$(_ClickOnceVersion)</PackageVersion>
-    <AssemblyVersion>$(_ClickOnceVersion).0</AssemblyVersion>
-    <FileVersion>$(_ClickOnceVersion).0</FileVersion>
+    <AssemblyVersion>$(ApplicationVersion)</AssemblyVersion>
+    <FileVersion>$(ApplicationVersion)</FileVersion>
     <InformationalVersion>$(_ClickOnceVersion)</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>

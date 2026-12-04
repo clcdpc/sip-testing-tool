@@ -20,8 +20,8 @@
   </ItemGroup>
 
   <Target Name="ValidateClickOnceVersion" BeforeTargets="PrepareForBuild;GetAssemblyVersion;_DeploymentSetClickOnceVersions;PrepareForPublish" Condition="'$(PublishProtocol)' == 'ClickOnce' and '$(DesignTimeBuild)' != 'true'">
-    <Error Condition="'$(_ClickOnceVersion)' == '' or ('$(ApplicationRevision)' != '' and '$(ApplicationRevision)' != '0') or '$(IsRevisionIncremented)' != 'false'"
-           Text="In Visual Studio Publish settings, set the ClickOnce version to MAJOR.MINOR.PATCH.0 and turn off automatic revision increment. Received ApplicationVersion='$(ApplicationVersion)', ApplicationRevision='$(ApplicationRevision)', IsRevisionIncremented='$(IsRevisionIncremented)'." />
+    <Error Condition="'$(_ClickOnceVersion)' == '' or '$(IsRevisionIncremented)' != 'false'"
+           Text="In Visual Studio Publish settings, set the ClickOnce version to MAJOR.MINOR.PATCH.0 and turn off automatic revision increment. Received ApplicationVersion='$(ApplicationVersion)', IsRevisionIncremented='$(IsRevisionIncremented)'." />
     <Error Condition="$([System.Version]::Parse('$(_ClickOnceVersion)').Major) &gt; 65534 or $([System.Version]::Parse('$(_ClickOnceVersion)').Minor) &gt; 65534 or $([System.Version]::Parse('$(_ClickOnceVersion)').Build) &gt; 65534"
            Text="In Visual Studio Publish settings, set each ClickOnce version component to a value between 0 and 65534. Received ApplicationVersion='$(ApplicationVersion)'." />
   </Target>
@@ -57,13 +57,13 @@
     <XmlPeek XmlInputPath="$(TargetDir)$(TargetDeployManifestFileName)" Query="/*[local-name()='assembly']/*[local-name()='assemblyIdentity']/@version">
       <Output TaskParameter="Result" PropertyName="_BuiltClickOnceManifestVersion" />
     </XmlPeek>
-    <Error Condition="'$(_BuiltClickOnceManifestVersion)' != '$(_ClickOnceVersion).0'"
-           Text="The built deployment manifest does not match ClickOnce publish version $(_ClickOnceVersion).0. Found assemblyIdentity version='$(_BuiltClickOnceManifestVersion)' in '$(TargetDir)$(TargetDeployManifestFileName)'." />
+    <Error Condition="'$(_BuiltClickOnceManifestVersion)' != '$(ApplicationVersion)'"
+           Text="The built deployment manifest does not match ClickOnce publish version $(ApplicationVersion). Found assemblyIdentity version='$(_BuiltClickOnceManifestVersion)' in '$(TargetDir)$(TargetDeployManifestFileName)'." />
     <XmlPeek XmlInputPath="$(TargetPath).manifest" Query="/*[local-name()='assembly']/*[local-name()='assemblyIdentity']/@version">
       <Output TaskParameter="Result" PropertyName="_BuiltClickOnceApplicationManifestVersion" />
     </XmlPeek>
-    <Error Condition="'$(_BuiltClickOnceApplicationManifestVersion)' != '$(_ClickOnceVersion).0'"
-           Text="The built application manifest does not match ClickOnce publish version $(_ClickOnceVersion).0. Found assemblyIdentity version='$(_BuiltClickOnceApplicationManifestVersion)' in '$(TargetPath).manifest'." />
+    <Error Condition="'$(_BuiltClickOnceApplicationManifestVersion)' != '$(ApplicationVersion)'"
+           Text="The built application manifest does not match ClickOnce publish version $(ApplicationVersion). Found assemblyIdentity version='$(_BuiltClickOnceApplicationManifestVersion)' in '$(TargetPath).manifest'." />
     <VerifyClickOnceAssemblyVersion AssemblyPath="$(TargetPath)" Version="$(_ClickOnceVersion)" />
   </Target>
   <Target Name="ExcludeSingleFileDebugSymbols" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">
