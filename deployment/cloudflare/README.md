@@ -60,6 +60,10 @@ Publish a stable GitHub release with the existing versioned names. The Worker di
 
 If GitHub metadata is unavailable, the landing page omits the version and continues to show its links. An unavailable package returns 503 with a GitHub Releases fallback and a retry interval.
 
+GitHub rate-limit responses create a separate cooldown entry. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+
+Both cache entries are best effort and local to individual Cloudflare data centers. Requests already in flight or handled by another data center can still reach GitHub.
+
 The same Worker serves future releases automatically. Update it if the GitHub repository, naming convention, supported platforms, page design or relevant Cloudflare or GitHub APIs change.
 
 ## Local validation

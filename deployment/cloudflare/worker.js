@@ -5,7 +5,9 @@ const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`;
 const RELEASE_API_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
 const SITE_URL = "https://siptool.clcohio.org";
 const CACHE_KEY = `${SITE_URL}/download/.release-metadata`;
+const COOLDOWN_KEY = `${SITE_URL}/download/.release-cooldown`;
 const CACHE_TTL = 600;
+const DEFAULT_RETRY_AFTER = 60;
 const UPSTREAM_TIMEOUT = 3000;
 
 // The stable subset of build/ReleaseVersion.ps1, including optional SemVer build metadata.
@@ -48,19 +50,66 @@ function hasAllDownloads(release) {
     return release && DOWNLOADS.every(download => assetLocation(release, download));
 }
 
+function futureDeadline(deadline, now) {
+    return Number.isSafeInteger(deadline) && deadline > now ? deadline : 0;
+}
+
+function secondsRemaining(deadline) {
+    return Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+}
+
+function retryAfterDeadline(value, now) {
+    if (/^\d+$/.test(value)) return now + Number(value) * 1000;
+    const date = new Date(value);
+    // Round-trip the HTTP date because Date accepts other date formats and rolls over invalid days.
+    return date.toUTCString() === value ? date.getTime() : 0;
+}
+
+async function rateLimitDeadline(response) {
+    const { status, headers } = response;
+    if (status !== 429 && status !== 403) return 0;
+
+    const retryAfter = headers.get("Retry-After");
+    const exhausted = /^0+$/.test(headers.get("X-RateLimit-Remaining"));
+    if (status === 403 && retryAfter === null && !exhausted) {
+        const error = await response.json().catch(() => null);
+        if (typeof error?.message !== "string" ||
+            !/\b(?:secondary rate limit|api rate limit exceeded)\b/i.test(error.message)) return 0;
+    }
+
+    const now = Date.now();
+    const reset = headers.get("X-RateLimit-Reset");
+    const resetAt = exhausted && /^\d+$/.test(reset) ? Number(reset) * 1000 : 0;
+    return Math.max(futureDeadline(retryAfterDeadline(retryAfter, now), now), futureDeadline(resetAt, now)) ||
+        now + DEFAULT_RETRY_AFTER * 1000;
+}
+
+async function readCooldown(cache) {
+    if (!cache) return 0;
+    try {
+        const cached = await cache.match(COOLDOWN_KEY);
+        return cached?.ok ? futureDeadline(await cached.json(), Date.now()) : 0;
+    } catch {
+        return 0;
+    }
+}
+
 async function latestRelease(context) {
     let cache;
     try {
         cache = await caches.open("sip-tool-downloads");
         const cached = await readRelease(await cache.match(CACHE_KEY));
-        if (hasAllDownloads(cached)) return cached;
+        if (hasAllDownloads(cached)) return { release: cached };
     } catch {
         // A cache failure is a miss.
     }
 
+    let cooldownUntil = await readCooldown(cache);
+    if (cooldownUntil) return { cooldownUntil };
+
     let release;
     try {
-        release = await readRelease(await fetch(RELEASE_API_URL, {
+        const upstream = await fetch(RELEASE_API_URL, {
             headers: {
                 Accept: "application/vnd.github+json",
                 "User-Agent": "sip-tool-downloads",
@@ -69,9 +118,26 @@ async function latestRelease(context) {
             cache: "no-store",
             redirect: "manual",
             signal: AbortSignal.timeout(UPSTREAM_TIMEOUT),
-        }));
+        });
+        cooldownUntil = await rateLimitDeadline(upstream);
+        if (cooldownUntil) {
+            if (cache) {
+                cooldownUntil = Math.max(cooldownUntil, await readCooldown(cache));
+                try {
+                    const response = Response.json(cooldownUntil, {
+                        headers: { "Cache-Control": `max-age=${secondsRemaining(cooldownUntil)}` },
+                    });
+                    // Await the write so sequential requests can see this cooldown.
+                    await cache.put(COOLDOWN_KEY, response);
+                } catch {
+                    // Cache writes are best effort.
+                }
+            }
+            return { cooldownUntil };
+        }
+        release = await readRelease(upstream);
     } catch {
-        return null;
+        return {};
     }
 
     if (cache && hasAllDownloads(release)) {
@@ -82,7 +148,7 @@ async function latestRelease(context) {
             // Cache writes are best effort.
         }
     }
-    return release;
+    return { release };
 }
 
 function landingPage(release) {
@@ -182,7 +248,8 @@ export default {
             return respond(null, 302, { Location: `${SITE_URL}/` });
         }
         if (pathname === "/") {
-            return respond(landingPage(await latestRelease(context)), 200, {
+            const { release } = await latestRelease(context);
+            return respond(landingPage(release), 200, {
                 "Content-Type": "text/html; charset=utf-8",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
@@ -193,10 +260,13 @@ export default {
         const download = DOWNLOADS.find(option => option.path === pathname);
         if (!download) return respond("Not found.\n", 404);
 
-        const release = await latestRelease(context);
+        const { release, cooldownUntil } = await latestRelease(context);
         const location = release && assetLocation(release, download);
         if (!location) {
-            return respond(`Download temporarily unavailable. Try GitHub Releases.\n${RELEASES_URL}\n`, 503, { "Retry-After": "60" });
+            const retryAfter = cooldownUntil ? secondsRemaining(cooldownUntil) : DEFAULT_RETRY_AFTER;
+            return respond(`Download temporarily unavailable. Try GitHub Releases.\n${RELEASES_URL}\n`, 503, {
+                "Retry-After": String(retryAfter),
+            });
         }
         return respond(null, 302, { Location: location });
     },
