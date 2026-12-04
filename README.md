@@ -13,8 +13,10 @@ Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first pro
 | `src/sip-testing-tool` | Avalonia desktop app for Windows, Linux and macOS; Updatum updates on Windows/Linux. |
 | `src/sip-core` | Shared SIP client used by the desktop app and console. |
 | `src/sip-console` | JSON command runner that emits PRTG XML. |
+| `src/sip-mock-server` | [Standalone SIP2 mock server](src/sip-mock-server/README.md) with Standard and Polaris profiles, fictional records generated on demand, and optional strict authentication. |
 | `tests/sip-tests` | Cross-platform protocol, field inspection and console regression checks (`net10.0`). |
 | `tests/sip-desktop-tests` | Portable Avalonia, SIP session, settings and updater regression checks. |
+| `tests/sip-mock-server-tests` | Loopback SIP2, circulation, Polaris inspection and console integration checks. |
 
 The app keeps connection, login, patron and item values in the top ribbon. Select a command in the left workbench and use **Execute**; the colored, selectable raw sent/received log remains on the right. The split between workbench and log is resizable. Notice update fields are inline in the workbench.
 
@@ -269,9 +271,9 @@ Use `macOS-x64` and `osx-x64` for Intel. Pass the same version to publishing, pa
 
 ## Verification
 
-Both test projects use MSTest.Sdk 4.5.1. Open `src/sip-testing-tool.sln`, build the solution, then use **Test > Test Explorer > Run All**. Avalonia UI tests use its headless dispatcher; shared protocol and console tests target `net10.0` and run on Windows, Linux and macOS. Each assembly runs sequentially because its checks share dispatcher, Console or culture state.
+The test projects use MSTest.Sdk 4.5.1. Open `src/sip-testing-tool.sln`, build the solution, then use **Test > Test Explorer > Run All**. Avalonia UI tests use its headless dispatcher. The shared protocol, console and mock-server tests target `net10.0` and run on Windows, Linux and macOS. Tests that share dispatcher, Console or culture state run sequentially.
 
-From the repository root, restore, build and test all five projects without Windows Desktop targeting:
+From the repository root, restore, build and test the solution with the .NET 10 SDK.
 
 ```text
 dotnet restore src/sip-testing-tool.sln
@@ -291,7 +293,7 @@ Tests cover checksums, encoding, TCP connections, command serialization/options,
 
 The tests use loopback SIP servers and Avalonia's headless platform; they never contact a production SIP endpoint.
 
-The **Desktop tests** pull-request workflow runs the complete Avalonia and shared protocol/console suites on Windows, Linux and macOS. Shortcut tests send headless keystrokes, capture SIP requests, check focus and selection, exercise export through its storage provider, and verify theme persistence and modal safety. The gesture factory also tests Control and Command deterministically on every platform. Run `dotnet test tests/sip-desktop-tests/sip-desktop-tests.csproj --configuration Release` locally; run `dotnet test tests/sip-tests/sip-tests.csproj --configuration Release` for the shared protocol/console checks on any supported platform.
+The **Desktop tests** pull-request workflow runs the Avalonia, shared protocol/console and SIP2 mock-server suites on Windows, Linux and macOS. Shortcut tests send headless keystrokes, capture SIP requests, check focus and selection, exercise export through its storage provider, and verify theme persistence and modal safety. The gesture factory also tests Control and Command deterministically on every platform. Run `dotnet test tests/sip-desktop-tests/sip-desktop-tests.csproj --configuration Release` locally for the desktop suite or `dotnet test tests/sip-tests/sip-tests.csproj --configuration Release` for shared protocol and console checks.
 
 Avalonia layout checks in `DesktopParityTests.Layout.cs` render every command in both themes at default and minimum window sizes, check for unnecessary scrolling and clipped choices, and verify ribbon, date-editor, settings and field-table alignment. Their PNG previews are saved under `artifacts/layout-comparison/avalonia`. They share the existing parity test class's UI session because AvaloniaEdit key bindings retain dispatcher ownership.
 

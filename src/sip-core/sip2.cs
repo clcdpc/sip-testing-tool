@@ -24,6 +24,7 @@ namespace Clc.Sip
 
         public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
         public TimeSpan TransactionTimeout { get; init; } = TimeSpan.FromSeconds(15);
+        internal TimeProvider CheckInClock { get; init; } = TimeProvider.System;
 
         private readonly object connectionLock = new();
         private volatile Connection connection;
@@ -289,8 +290,9 @@ namespace Clc.Sip
         {
             NewMessage("09");
             AddFixedField(noBlock, 1, "no-block flag");
-            AddFixedField(DateTime.Now.ToSipString(), 18);
-            AddFixedField(returnDate.HasValue ? returnDate.Value.ToSipString() : DateTime.Now.ToSipString(), 18);
+            var transactionDate = CheckInClock.GetUtcNow().ToSipString(CheckInClock.LocalTimeZone);
+            AddFixedField(transactionDate, 18);
+            AddFixedField(returnDate?.ToSipString() ?? transactionDate, 18);
             AddVariableField("AP", returnLocation == "" ? AP : returnLocation);
             AddVariableField("AO", AO);
             AddVariableField("AB", itemBarcode);
@@ -523,14 +525,17 @@ namespace Clc.Sip
                 return SipChecksumStatus.Invalid;
             }
 
-            var expected = checksumPrefixSum is int sum ? FormatChecksum(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
+            var expected = checksumPrefixSum is int sum ? SipChecksum.Format(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
             return body[^4..].Equals(expected, StringComparison.OrdinalIgnoreCase)
                 ? SipChecksumStatus.Valid : SipChecksumStatus.Invalid;
         }
 
         public string BuildMessage()
         {
-            messageBuilder.Append("AY" + GetSeqNumber());
+            if (!messageBuilder.Equals("97".AsSpan()))
+            {
+                messageBuilder.Append("AY" + GetSeqNumber());
+            }
             messageBuilder.Append("AZ");
             messageBuilder.Append(CalculateChecksum(messageBuilder.ToString(), TextEncoding));
             messageBuilder.Append(MessageTerminator);
@@ -543,17 +548,7 @@ namespace Clc.Sip
             return CalculateChecksum(msg, Encoding.UTF8);
         }
 
-        public static string CalculateChecksum(string msg, Encoding encoding)
-        {
-            int checksum = 0;
-            foreach (byte value in encoding.GetBytes(msg))
-            {
-                checksum = (checksum + value) & 0xFFFF;
-            }
-            return FormatChecksum(checksum);
-        }
-
-        private static string FormatChecksum(int byteSum) => ((-byteSum) & 0xFFFF).ToString("X4");
+        public static string CalculateChecksum(string msg, Encoding encoding) => SipChecksum.Calculate(encoding.GetBytes(msg));
 
         public int GetSeqNumber()
         {

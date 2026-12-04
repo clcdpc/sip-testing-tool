@@ -37,6 +37,25 @@ public sealed class CoreCommandOptionsTests
     }
 
     [TestMethod]
+    [DataRow(5, "20261101   Z051000")]
+    [DataRow(6, "20261101   Z061000")]
+    [DataRow(7, "20261101    021000")]
+    public void CheckinUsesOneInstantForBothDefaultDates(int utcHour, string expected)
+    {
+        using var server = new CommandProbe();
+        var clock = new CheckinClock(new(2026, 11, 1, utcHour, 10, 0, TimeSpan.Zero));
+        using var client = new sip2("127.0.0.1", server.Port) { CheckInClock = clock };
+        client.Connect();
+
+        client.ItemCheckIn("item", noBlock: "Y");
+        var message = server.CaptureSingleRequest(client);
+
+        Assert.AreEqual(expected, message.Substring(3, 18));
+        Assert.AreEqual(expected, message.Substring(21, 18));
+        Assert.AreEqual(1, clock.Reads);
+    }
+
+    [TestMethod]
     public void RenewByTitleIncludesAllOptionalFields()
     {
         using var server = new CommandProbe();
@@ -202,6 +221,23 @@ public sealed class CoreCommandOptionsTests
         })
         {
             Assert.Throws<ArgumentException>(action, "An invalid fixed field was accepted.");
+        }
+    }
+
+    private sealed class CheckinClock(DateTimeOffset instant) : TimeProvider
+    {
+        public override TimeZoneInfo LocalTimeZone { get; } = TimeZoneInfo.CreateCustomTimeZone("Test Eastern", TimeSpan.FromHours(-5),
+            "Test Eastern", "Test Standard", "Test Daylight",
+            [TimeZoneInfo.AdjustmentRule.CreateAdjustmentRule(new(2026, 1, 1), new(2026, 12, 31), TimeSpan.FromHours(1),
+                TimeZoneInfo.TransitionTime.CreateFixedDateRule(new(1, 1, 1, 2, 0, 0), 3, 8),
+                TimeZoneInfo.TransitionTime.CreateFixedDateRule(new(1, 1, 1, 2, 0, 0), 11, 1))]);
+
+        internal int Reads { get; private set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Reads++;
+            return instant;
         }
     }
 }

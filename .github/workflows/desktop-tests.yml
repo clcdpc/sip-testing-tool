@@ -183,6 +183,13 @@ jobs:
           --logger "trx;LogFileName=protocol-tests.trx"
           --results-directory artifacts/test-results
 
+      - name: Run SIP2 mock server suite
+        run: >-
+          dotnet test tests/sip-mock-server-tests/sip-mock-server-tests.csproj
+          --configuration Release
+          --logger "trx;LogFileName=mock-server-tests.trx"
+          --results-directory artifacts/test-results
+
       - name: Save test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

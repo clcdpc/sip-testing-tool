@@ -47,4 +47,34 @@ public sealed class ChecksumTests
             Assert.AreEqual(i % 10, sip.GetSeqNumber());
         }
     }
+
+    [TestMethod]
+    [DataRow("utf-8")]
+    [DataRow("iso-8859-1")]
+    [DataRow("us-ascii")]
+    [DataRow("windows-1252")]
+    [DataRow("utf-16")]
+    [DataRow("utf-16BE")]
+    public void ExplicitResendHasAnExactChecksumAndLeavesTheSequenceAtItsCurrentDigit(string encodingName)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        using var sip = new sip2 { TextEncoding = Encoding.GetEncoding(encodingName) };
+        sip.NewMessage("97");
+        Assert.AreEqual("97AZFEF5\r", sip.BuildMessage());
+
+        for (var digit = 0; digit < 10; digit++)
+        {
+            sip.NewMessage("9901002.00");
+            var ordinary = sip.BuildMessage();
+            StringAssert.Contains(ordinary, $"AY{digit}AZ");
+            Assert.IsTrue(sip.CheckChecksum(ordinary));
+        }
+
+        sip.NewMessage("97");
+        var resend = sip.BuildMessage();
+        Assert.AreEqual("97AZFEF5\r", resend);
+        Assert.IsTrue(sip.CheckChecksum(resend));
+        sip.NewMessage("9901002.00");
+        Assert.AreEqual("9901002.00AY0AZFCA8\r", sip.BuildMessage());
+    }
 }

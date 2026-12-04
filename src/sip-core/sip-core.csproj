@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="sip-tests" />
+    <InternalsVisibleTo Include="sip-mock-server" />
   </ItemGroup>
 </Project>
