@@ -14,9 +14,21 @@ internal sealed class DemoData
     internal const string PrimaryPatron = "10000000000001";
     internal const string PrimaryPin = "1234";
     internal const string FirstItem = "20000000000001";
+    internal const int GeneratedRecordLimit = 1024;
 
-    internal Patron[] Patrons { get; }
-    internal Item[] Items { get; }
+    private static readonly string[] FirstNames = ["Robin", "Tessa", "Sam", "Morgan"];
+    private static readonly string[] LastNames = ["Wrenmere", "Alderbrook", "Finchwell", "Brookfern"];
+    private static readonly (string Title, string Author, string Cutter)[] BookSeries =
+    [
+        ("The Fernwater Atlas", "Lena Alderfen", "ALD"),
+        ("Letters from Alder Quay", "Ivo Sedgewell", "SED"),
+        ("The Willow Field Guide", "Mara Reedgrove", "REE")
+    ];
+
+    internal List<Patron> Patrons { get; }
+    internal List<Item> Items { get; }
+    private readonly int seededPatronCount;
+    private readonly int seededItemCount;
 
     internal DemoData(DateTimeOffset now, TimeZoneInfo zone)
     {
@@ -49,6 +61,8 @@ internal sealed class DemoData
                 { Loan = new(devon, CalendarDate(-22), CalendarDate(-1), RecalledOn: CalendarDate(-6)), Renewable = false },
             new(11, "Atlas of Unbuilt Bridges", "Lena Beamford", "ENG", "624 BEA", Annex) { Media = "009" }
         ];
+        seededPatronCount = Patrons.Count;
+        seededItemCount = Items.Count;
 
         foreach (var item in Items)
         {
@@ -66,24 +80,51 @@ internal sealed class DemoData
         nora.Fees.Add(new("2516042", FeeType.Replacement, "Replacement charge", Items[4], 15.89m));
     }
 
+    internal Patron? CreatePatron(string barcode, DateTime registered)
+    {
+        var index = Patrons.Count - seededPatronCount;
+        if (index >= GeneratedRecordLimit)
+        {
+            return null;
+        }
+
+        var name = FirstNames[index % FirstNames.Length] + " " + LastNames[index / FirstNames.Length % LastNames.Length];
+        return new(Patrons.Count + 1, name, null, null, new(1992, 3, 12),
+            FormattableString.Invariant($"{20 + index} Ferncap Lane"), registered) { Barcode = barcode };
+    }
+
+    internal Item? CreateItem(string barcode)
+    {
+        var index = Items.Count - seededItemCount;
+        if (index >= GeneratedRecordLimit)
+        {
+            return null;
+        }
+
+        var (title, author, cutter) = BookSeries[index % BookSeries.Length];
+        var volume = index / BookSeries.Length + 1;
+        return new(Items.Count + 1, FormattableString.Invariant($"{title}, Vol. {volume}"), author, "FIC",
+            FormattableString.Invariant($"F {cutter} {volume}")) { Barcode = barcode };
+    }
+
     internal static bool IsBranch(string code) => code is MainBranch or Annex;
 
     internal static CirculationAction CheckInAction(string branch) => branch == MainBranch
         ? CirculationAction.CheckInMain : CirculationAction.CheckInWillow;
 }
 
-internal sealed class Patron(int number, string name, string username, string pin, DateTime birthDate, string street, DateTime registered)
+internal sealed class Patron(int number, string name, string? username, string? pin, DateTime birthDate, string street, DateTime registered)
 {
-    internal string Barcode { get; } = (10000000000000L + number).ToString(CultureInfo.InvariantCulture);
+    internal string Barcode { get; init; } = (10000000000000L + number).ToString(CultureInfo.InvariantCulture);
     internal string Id { get; } = (42000 + number).ToString(CultureInfo.InvariantCulture);
     internal string Name { get; } = name;
-    internal string Username { get; } = username;
-    internal string Pin { get; } = pin;
+    internal string? Username { get; } = username;
+    internal string? Pin { get; } = pin;
     internal DateTime BirthDate { get; } = birthDate;
     internal DateTime Expires { get; } = registered.AddYears(3).AddDays(1).AddSeconds(-1);
     internal string Address { get; } = street + ", Fernwater ZZ 00000";
-    internal string Email { get; } = username + "@fernwater.example";
-    internal string Phone { get; } = FormattableString.Invariant($"202-555-{100 + number:0000}");
+    internal string Email { get; } = (username ?? FormattableString.Invariant($"reader{number}")) + "@fernwater.example";
+    internal string Phone { get; } = username is null ? "202-555-0199" : FormattableString.Invariant($"202-555-{100 + number:0000}");
     internal string Branch { get; init; } = DemoData.MainBranch;
     internal bool Blocked { get; init; }
     internal bool CardReportedLost { get; init; }
@@ -95,7 +136,7 @@ internal sealed class Patron(int number, string name, string username, string pi
 
 internal sealed class Item(int number, string title, string author, string collection, string callNumber, string branch = DemoData.MainBranch)
 {
-    internal string Barcode { get; } = (20000000000000L + number).ToString(CultureInfo.InvariantCulture);
+    internal string Barcode { get; init; } = (20000000000000L + number).ToString(CultureInfo.InvariantCulture);
     internal string Title { get; } = title;
     internal string Collection { get; } = collection;
     internal string CallNumber { get; } = callNumber;

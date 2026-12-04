@@ -15,10 +15,11 @@ internal static class Fixture
     internal const string PatronBarcode = "10000000000001";
     internal const string ItemBarcode = "20000000000001";
     internal static readonly DateTime Now = new(2026, 10, 20, 12, 15, 0);
+    internal static readonly ServerOptions EphemeralPorts = new() { StandardPort = 0, PolarisPort = 0 };
 
     internal static SipMockServer Start(ServerOptions? options = null, TextWriter? log = null, CancellationToken token = default,
         TimeProvider? clock = null) =>
-        new(options ?? new ServerOptions { StandardPort = 0, PolarisPort = 0 }, clock ?? new TestClock(), log, token);
+        new(options ?? EphemeralPorts, clock ?? new TestClock(), log, token);
 
     internal static sip2 Connect(SipMockServer server, SipProfile profile = SipProfile.Standard)
     {

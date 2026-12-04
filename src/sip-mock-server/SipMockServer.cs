@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace Clc.Sip.MockServer;
 
@@ -66,7 +68,7 @@ internal sealed class SipMockServer : IAsyncDisposable
         var token = shutdown.Token;
         try
         {
-            var library = new MockLibrary(profile, options.Delimiter, clock);
+            var library = new MockLibrary(profile, options.Delimiter, clock, options.StrictAuth);
             while (!token.IsCancellationRequested)
             {
                 var client = await listener.AcceptTcpClientAsync(token);
@@ -105,7 +107,8 @@ internal sealed class SipMockServer : IAsyncDisposable
             var terminal = new TerminalSession();
             byte[]? lastResponse = null;
             byte[]? lastTransactionResponse = null;
-            string? lastPayload = null;
+            var replayKey = RandomNumberGenerator.GetBytes(32);
+            byte[]? lastFingerprint = null;
             char? lastSequence = null;
             bool? errorDetection = null;
             var faultApplied = false;
@@ -142,9 +145,12 @@ internal sealed class SipMockServer : IAsyncDisposable
                     }
                     errorDetection ??= checksummed;
 
+                    // Compare exact retries without retaining credentials in the replay cache.
+                    var fingerprint = request.Sequence.HasValue
+                        ? HMACSHA256.HashData(replayKey, MemoryMarshal.AsBytes(request.Payload.AsSpan())) : null;
                     if (request.Sequence is char current && lastSequence is char previous)
                     {
-                        if (current == previous && request.Payload == lastPayload)
+                        if (current == previous && fingerprint.AsSpan().SequenceEqual(lastFingerprint))
                         {
                             Log(profile, LogLevel.Normal, $"SIP {request.Code}. Repeated request.");
                             if (lastTransactionResponse is not null)
@@ -164,7 +170,7 @@ internal sealed class SipMockServer : IAsyncDisposable
                     }
 
                     lastSequence = request.Sequence;
-                    lastPayload = request.Payload;
+                    lastFingerprint = fingerprint;
                     lastTransactionResponse = null;
                     if (library.Execute(request, terminal) is not CommandReply reply)
                     {

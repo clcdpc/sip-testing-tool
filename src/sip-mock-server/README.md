@@ -11,15 +11,26 @@ From the repository root, run `dotnet run --project src/sip-mock-server`. To bui
 | Standard SIP2 | `127.0.0.1` | `6001` | [standard.sipc](examples/standard.sipc) |
 | Polaris | `127.0.0.1` | `6002` | [polaris.sipc](examples/polaris.sipc) |
 
-Both ports use SIP username `demo`, SIP password `demo`, institution `DEMO`, and terminal and login location `MAIN`. The optional terminal password is `desk`. The primary patron is `10000000000001` with PIN `1234`. Start circulation demos with available item `20000000000001`.
+Connect to either endpoint with institution `DEMO` and terminal and login location `MAIN`. Enter any nonempty fictional SIP username and password and select **Login**. Then enter any nonempty fictional patron barcode, any PIN (or leave it blank where supported), and any nonempty fictional item barcode. Try **Patron Information**, **Item Information**, or **Checkout**. Checkout can create both records on its first request.
 
-Each port starts with the same seed data and keeps its own circulation, payment, and notice state. Connections to the same port share that state. Press Ctrl+C to stop. Restarting restores the original records, with dates relative to startup. The desktop and console distributions are built from their own projects.
+The default mode accepts arbitrary terminal passwords too. The importable settings and [seed data](#seed-data) are handy for richer examples. The demo SIP login is `demo` / `demo`, the optional terminal password is `desk`, and the primary patron is `10000000000001` with PIN `1234`. Item `20000000000001` starts available.
+
+## Authentication and generated records
+
+A valid lookup or a successful transaction can create a record for a new barcode in permissive mode. Patrons get sequential internal IDs, fictional contact details, and active registration through the local expiration day three years from creation. They start with empty accounts. Items get a fictional title, author, collection, and call number and start as available, renewable books. Both use `MAIN` as their home branch. The supplied barcode stays with the record for the run.
+
+Each profile starts with the same seed data and shares its own loans, payments, notices, and generated records across connections. Each can retain up to 1,024 new patrons and 1,024 new items. When a limit is reached, the server refuses requests that need another record of that type and continues to serve existing records. Press Ctrl+C to stop. Restarting restores the seed data with dates relative to startup and clears generated records.
+
+Run `dotnet run --project src/sip-mock-server -- --strict-auth` to require the demo SIP login and known barcodes on all enabled profiles. In strict mode, `AC` may be omitted or blank, or set to `desk`. Patron commands check the seeded PIN or password. Notice Update uses terminal authentication. In both modes, a successful Login is required for circulation and account requests. Seeded blocks, expired registrations, lost cards, and unavailable items still affect circulation after authentication succeeds.
+
+## Command-line options
 
 | Option | Values and defaults |
 | --- | --- |
 | `--profile` | `both` (default), `standard`, `polaris` |
 | `--standard-port` | `6001` by default |
 | `--polaris-port` | `6002` by default |
+| `--strict-auth` | Require seeded credentials and records. The default is permissive. |
 | `--encoding` | `UTF-8` (default), `ISO-8859-1`, `US-ASCII`, `Windows-1252`, `UTF-16`, `UTF-16BE` |
 | `--delimiter` | `|` by default. Also accepts `^`, `~`, and `;`. Quote the delimiter in the shell. |
 | `--log` | `quiet`, `normal` (default), `verbose`. Verbose adds connection events. |
@@ -34,7 +45,7 @@ dotnet run --project src/sip-mock-server -- --profile polaris --polaris-port 630
 
 The desktop uses `|` for requests and inspection. Use the default delimiter in the desktop walkthrough. The console runner can use a different separator via `FieldTerminator` on each command with tagged fields. Set the client and server to the same encoding. US-ASCII replaces unrepresentable characters with `?` in outgoing text.
 
-Both listeners bind to IPv4 loopback. SIP messages are plaintext. Use the fictional data and credentials below. Transaction logs report the profile, command, and outcome without raw messages, login passwords, or patron PINs.
+Both listeners bind to IPv4 loopback. SIP messages are plaintext. Use fictional identifiers and credentials for local simulations and screenshots. Transaction logs report the profile, command, and outcome.
 
 ## Seed data
 
@@ -73,7 +84,7 @@ Both listeners bind to IPv4 loopback. SIP messages are plaintext. Use the fictio
 
 Both ports implement Login (`93/94`), SC/ACS Status (`99/98`), Patron Status (`23/24`), Patron Information (`63/64`), Item Information (`17/18`), Checkout (`11/12`), Checkin (`09/10`), Renew (`29/30`), Renew All (`65/66`), Fee Paid (`37/38`), End Session (`35/36`), and Resend (`97/96`). The Polaris port also implements Notice Update (`43/44`). ACS Status advertises the 16 standard `BX` positions, which have no position for Notice Update. The server ignores unsupported commands and leaves the connection open. A desktop request for an unsupported command therefore waits for its transaction timeout.
 
-- **Login and identification.** ACS Status and Resend are available before login. Other commands require a successful `93` using algorithm `0` for both credentials and institution `DEMO` on the request. Omitted or blank `AC` is accepted. If supplied, `AC` must be `desk`. Patron commands require the patron PIN or password, except Notice Update, which uses terminal authentication. End Session leaves the terminal logged in. ACS Status accepts versions 2.00 and newer and replies with 2.00. Status and language inputs are accepted, with English screen messages and a simulated receipt line for overdue returns.
+- **Login and identification.** ACS Status and Resend are available before login. Other commands require a successful `93` using algorithm `0` for both credentials and institution `DEMO` on the request. Login accepts a blank location or a demo branch, and Polaris accepts the `CP` overrides below. End Session leaves the terminal logged in. ACS Status accepts versions 2.00 and newer and replies with 2.00. Status and language inputs are accepted, with English screen messages and a simulated receipt line for overdue returns.
 - **Patron Information.** The six counts report ready holds, overdue items, all loans, outstanding fine entries, recalls, and waiting holds. Choose a summary to get its details. `BP` and `BQ` are inclusive and one-based. Standard fills omitted endpoints with the start or end of the list. Polaris needs both to emit detail rows. Look at `BL`, `CQ`, and the status flags together. Only a reported lost card sets the fifth status flag. Account details and account-specific flags require terminal and patron authentication.
 - **Account eligibility.** Patron Status and Patron Information report the limits used for online Checkout, Renew, and Renew All. At six loans, the server denies new online checkouts. Three overdue items or $30 in outstanding fees deny online borrowing and renewal. Expired registration, a circulation block, and a reported lost card deny borrowing, renewal, recall, and hold privileges. The circulation limits leave recall and hold privileges available. Renewal denial describes the account. Each loan still has its own renewal rules.
 - **Loans and renewals.** Registration is current through the expiration day. A loan defaults to 21 calendar days and can be renewed once. A default renewal extends the later of the current due date and the effective transaction date by 21 calendar days. Checkout and Renew accept explicit due dates. A due date must follow the effective transaction date and fall within one year of the server date. A renewal must also extend the current due date. Renew All lists renewed items in `BM` and unrenewed items with their reasons in `BN`. A request-level refusal after authentication lists every outstanding loan as unrenewed. Loan details require successful terminal and patron authentication. Missing items, items in transit, and another patron’s held items are unavailable for checkout. A hold, recall, or prior renewal can prevent renewal. The mock library renews only for the borrower, including when third-party renewal is permitted by the terminal. Renew can look up by the exact title if `AB` is omitted. Checkout with renewal allowed can also renew a loan for its borrower.
@@ -91,12 +102,12 @@ The wire formats follow the repository’s [field dictionary](../../examples/fie
 
 | Message | Fields and behavior |
 | --- | --- |
-| Login `93` | `VP` selects the vendor for the connection. Omitted, explicit `SIP`, and unrecognized values use `SIP`. `CPAUTHENTICATE` requires a case-sensitive patron PIN/password. `CPAUTHENTICATE_INSENSITIVE` uses case-insensitive comparison. The default comparison is case-sensitive. The legacy `CV` login field is ignored. |
+| Login `93` | `VP` selects the vendor for the connection. Omitted, explicit `SIP`, and unrecognized values use `SIP`. In strict mode, `CPAUTHENTICATE` uses a case-sensitive patron PIN or password comparison, as does a branch login. `CPAUTHENTICATE_INSENSITIVE` uses case-insensitive comparison. Permissive mode accepts both overrides. The legacy `CV` login field is ignored. |
 | Patron Status `24` and Patron Information `64` | Authenticated username requests return the resolved barcode in `AA` and `PB`. `PC` is the internal patron ID. `FA` is the outstanding total in integer cents in the mock. |
-| Patron Information `64` | `BC` is a SIP birth date, `PX` is expiration at local end of day, and `PY` indicates expiry. `PA`, `PE`, `PS`, `PZ`, and `U1`–`U5` expose the mock patron code, home branch, statistical class, postal code, and library attributes. Registration starts two years before startup for active patrons and four years before startup for the expired patron. It expires after three years. |
+| Patron Information `64` | `BC` is a SIP birth date, `PX` is expiration at local end of day, and `PY` indicates expiry. `PA`, `PE`, `PS`, `PZ`, and `U1`–`U5` expose the mock patron code, home branch, statistical class, postal code, and library attributes. Registration starts at creation for generated patrons, two years before startup for active seeded patrons, and four years before startup for the expired patron. It expires after three years. |
 | EnvisionWare `64` | `DB` is the separate credit balance in integer cents. `SI` repeats `PC`. The mock evaluates `PY` for all vendors. Exact Polaris monetary units and expiration evaluation gates are unconfirmed. |
 | Checkin `10` | `CV` is two spaces for a normal return, `01` for a hold at another branch, `02` for a local hold, or `04` for a transfer to the home branch. `CR` and `CS` carry collection and call number. `CT`, `CY`, and `DA` describe the next hold when present. |
-| Notice Update `43/44` | Records delivery status, date, medium, type, and optional `DE` comment for a known patron and item. The most recent delivery date wins for each patron, item, medium, and type. The mock uses `44Y` for an accepted update and `44N` for a refusal. `BK`, when present, is echoed unchanged as opaque data. Polaris’s actual result codes and the business meaning of `BK` are unconfirmed. |
+| Notice Update `43/44` | Records delivery status, date, medium, type, and optional `DE` comment for the referenced patron and item. The most recent delivery date wins for each patron, item, medium, and type. The mock uses `44Y` for an accepted update and `44N` for a refusal, with an `AF` message when a generation limit is reached. `BK`, when present, is echoed unchanged as opaque data. Polaris’s actual result codes and the business meaning of `BK` are unconfirmed. |
 | Deposit activity `41/42` | Interactive support is deferred because request `41` has an unconfirmed layout. The existing inspector understands the known response fields `AA`, `DB`, and `TX`. The analyzed build emitted literal `TX0`, whose broader meaning is unconfirmed. |
 
 ### Fine-entry formats

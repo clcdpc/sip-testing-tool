@@ -13,7 +13,7 @@ Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first pro
 | `src/sip-testing-tool` | Avalonia desktop app for Windows, Linux and macOS; Updatum updates on Windows/Linux. |
 | `src/sip-core` | Shared SIP client used by the desktop app and console. |
 | `src/sip-console` | JSON command runner that emits PRTG XML. |
-| `src/sip-mock-server` | [Standalone SIP2 mock server](src/sip-mock-server/README.md) with standard and Polaris profiles for local demos and testing. |
+| `src/sip-mock-server` | [Standalone SIP2 mock server](src/sip-mock-server/README.md) with Standard and Polaris profiles, fictional records generated on demand, and optional strict authentication. |
 | `tests/sip-tests` | Cross-platform protocol, field inspection and console regression checks (`net10.0`). |
 | `tests/sip-desktop-tests` | Portable Avalonia, SIP session, settings and updater regression checks. |
 | `tests/sip-mock-server-tests` | Loopback SIP2, circulation, Polaris inspection and console integration checks. |

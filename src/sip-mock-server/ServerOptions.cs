@@ -15,15 +15,25 @@ internal sealed record ServerOptions
     internal Encoding TextEncoding { get; init; } = GetEncoding("utf-8");
     internal LogLevel LogLevel { get; init; } = LogLevel.Normal;
     internal Fault Fault { get; init; }
+    internal bool StrictAuth { get; init; }
 
     internal static ServerOptions Parse(string[] args)
     {
         var options = new ServerOptions();
         var profile = "both";
         var seen = new HashSet<string>();
-        for (var i = 0; i < args.Length; i += 2)
+        for (var i = 0; i < args.Length; i++)
         {
             var option = args[i];
+            if (option == "--strict-auth")
+            {
+                if (!seen.Add(option))
+                {
+                    throw new ArgumentException("Specify --strict-auth once.");
+                }
+                options = options with { StrictAuth = true };
+                continue;
+            }
             if (option is not ("--profile" or "--standard-port" or "--polaris-port" or "--delimiter" or "--encoding" or "--log" or "--fault"))
             {
                 throw new ArgumentException($"Unknown option {option}.");
@@ -33,7 +43,7 @@ internal sealed record ServerOptions
                 throw new ArgumentException($"Specify {option} once with a value.");
             }
 
-            var value = args[i + 1];
+            var value = args[++i];
             switch (option)
             {
                 case "--profile":

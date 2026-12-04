@@ -8,6 +8,7 @@ internal static class Program
         --profile both|standard|polaris   Profiles to serve (default both)
         --standard-port PORT             Standard SIP2 port (default 6001)
         --polaris-port PORT              Polaris port (default 6002)
+        --strict-auth                    Require seeded credentials and records
         --delimiter CHAR                 Field separator (one of | ^ ~ ;, default |)
         --encoding NAME                  UTF-8 (default), ISO-8859-1, US-ASCII,
                                          Windows-1252, UTF-16 or UTF-16BE
@@ -16,6 +17,7 @@ internal static class Program
                                          Fault on the first successful checkout per connection
         --help                           Show this help
 
+        Permissive authentication accepts arbitrary credentials by default for local simulation.
         All listeners bind to IPv4 loopback. Press Ctrl+C to stop.
         """;
 
@@ -38,6 +40,9 @@ internal static class Program
                 Console.WriteLine($"{(profile == SipProfile.Standard ? "Standard SIP2" : "Polaris")} listening on 127.0.0.1:{port}");
             }
             Console.WriteLine($"Wire settings {options.TextEncoding.WebName}, delimiter '{options.Delimiter}'");
+            Console.WriteLine(options.StrictAuth
+                ? "Strict authentication requires seeded credentials and records."
+                : "Permissive authentication accepts arbitrary credentials for local simulation.");
             if (options.Fault != Fault.None)
             {
                 Console.WriteLine($"Checkout fault enabled ({options.Fault}).");

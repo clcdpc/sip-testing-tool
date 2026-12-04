@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -36,6 +37,10 @@ public sealed class ProtocolTests
     {
         await using var server = Start();
         using var wire = new WireClient(server.Ports[SipProfile.Standard]);
+        await wire.WriteAsync(wire.Frame(Login, 9));
+        StringAssert.StartsWith(await wire.ReadAsync(), "941AY9AZ");
+        await wire.WriteAsync(wire.Frame("9300CNother-user|COother-password|", 9));
+        Assert.AreEqual("96AZFEF6", await wire.ReadAsync());
         await wire.WriteAsync(wire.Frame(Login, 9));
         StringAssert.StartsWith(await wire.ReadAsync(), "941AY9AZ");
 
@@ -180,11 +185,81 @@ public sealed class ProtocolTests
         Assert.AreEqual(6002, defaults.PolarisPort);
         Assert.AreEqual('|', defaults.Delimiter);
         Assert.AreEqual("utf-8", defaults.TextEncoding.WebName);
+        Assert.IsFalse(defaults.StrictAuth);
         var single = ServerOptions.Parse(["--profile", "polaris", "--polaris-port", "6302"]);
         Assert.IsNull(single.StandardPort);
         Assert.AreEqual(6302, single.PolarisPort);
         Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--profile"]));
         Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--unknown", "value"]));
+    }
+
+    [TestMethod]
+    public void StrictAuthWorksBeforeBetweenAndAfterValueOptions()
+    {
+        var first = ServerOptions.Parse(["--strict-auth", "--profile", "polaris"]);
+        Assert.IsTrue(first.StrictAuth);
+        Assert.IsNull(first.StandardPort);
+        Assert.AreEqual(6002, first.PolarisPort);
+
+        var middle = ServerOptions.Parse(["--profile", "standard", "--strict-auth", "--standard-port", "6301"]);
+        Assert.IsTrue(middle.StrictAuth);
+        Assert.AreEqual(6301, middle.StandardPort);
+        Assert.IsNull(middle.PolarisPort);
+        Assert.IsTrue(ServerOptions.Parse(["--log", "quiet", "--strict-auth"]).StrictAuth);
+        Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--strict-auth", "--strict-auth"]));
+        Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--strict-auth", "true"]));
+        Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--profile", "--strict-auth"]));
+        Assert.ThrowsExactly<ArgumentException>(() => ServerOptions.Parse(["--log", "quiet", "--strict-auth", "--log", "normal"]));
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow(false, "Permissive authentication accepts arbitrary credentials for local simulation.")]
+    [DataRow(true, "Strict authentication requires seeded credentials and records.")]
+    public async Task StartupReportsTheSelectedAuthenticationMode(bool strict, string expected)
+    {
+        var reservation = new TcpListener(IPAddress.Loopback, 0);
+        reservation.Start();
+        var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+
+        var command = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[] { typeof(SipMockServer).Assembly.Location, "--profile", "standard", "--standard-port", port.ToString() })
+        {
+            command.ArgumentList.Add(arg);
+        }
+        if (strict)
+        {
+            command.ArgumentList.Add("--strict-auth");
+        }
+
+        using var process = Process.Start(command)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var listener = await process.StandardOutput.ReadLineAsync(timeout.Token);
+            if (listener is null)
+            {
+                Assert.Fail(await process.StandardError.ReadToEndAsync(timeout.Token));
+            }
+            Assert.AreEqual($"Standard SIP2 listening on 127.0.0.1:{port}", listener);
+            StringAssert.StartsWith(await process.StandardOutput.ReadLineAsync(timeout.Token), "Wire settings");
+            Assert.AreEqual(expected, await process.StandardOutput.ReadLineAsync(timeout.Token));
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+            }
+            await process.WaitForExitAsync(timeout.Token);
+        }
     }
 
     [TestMethod]

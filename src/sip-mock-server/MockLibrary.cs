@@ -13,7 +13,7 @@ internal sealed class TerminalSession
 
 internal readonly record struct CommandReply(string Body, bool Accepted, string Outcome);
 
-internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvider clock)
+internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvider clock, bool strictAuth)
 {
     private const int LoanDays = 21;
     private const int LoanLimit = 6;
@@ -49,25 +49,69 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             var date = now.DateTime.ToSipString();
             var terminalError = !terminal.LoggedIn ? "Log in to the mock server first."
                 : request["AO"] != DemoData.Institution ? "Unknown institution."
-                : request["AC"] is not ("" or DemoData.TerminalPassword) ? "Incorrect terminal password." : null;
-            var patron = terminalError is null ? FindPatron(request["AA"]) : null;
-            var patronError = terminalError ?? (patron is null ? "Unknown patron."
-                : !string.Equals(patron.Pin, request["AD"], terminal.PinComparison) ? "Incorrect patron PIN or password." : null);
-            var item = terminalError is null ? FindItem(request) : null;
+                : strictAuth && request["AC"] is not ("" or DemoData.TerminalPassword) ? "Incorrect terminal password." : null;
+            var notice = Polaris && request.Code == "43";
+            var usesPatron = notice || request.Code is "23" or "63" or "11" or "29" or "65" or "35" or "37";
+            var usesItem = notice || request.Code is "17" or "11" or "29" or "09";
+            var patronId = request["AA"];
+            var barcode = request["AB"];
+            var patron = terminalError is null && usesPatron ? FindPatron(patronId) : null;
+            var item = terminalError is null && usesItem ? FindItem(request) : null;
 
-            return request.Code switch
+            Patron? newPatron = null;
+            Item? newItem = null;
+            string? generationError = null;
+            if (!strictAuth && terminalError is null && (!usesPatron || patronId != "")
+                && (!usesItem || barcode != "" || request.Code == "29" && request["AJ"] != ""))
+            {
+                if (usesPatron && patron is null)
+                {
+                    patron = newPatron = data.CreatePatron(patronId, now.Date);
+                    if (newPatron is null)
+                    {
+                        generationError = "Mock patron generation limit reached.";
+                    }
+                }
+                if (usesItem && item is null && barcode != "" && generationError is null)
+                {
+                    item = newItem = data.CreateItem(barcode);
+                    if (newItem is null)
+                    {
+                        generationError = "Mock item generation limit reached.";
+                    }
+                }
+            }
+
+            var error = terminalError ?? generationError;
+            var patronError = error ?? (patron is null ? "Unknown patron."
+                : strictAuth && !string.Equals(patron.Pin, request["AD"], terminal.PinComparison) ? "Incorrect patron PIN or password." : null);
+            var reply = request.Code switch
             {
                 "23" or "63" => PatronDetails(request, terminal, patron, patronError, now),
-                "17" => ItemDetails(request, item, terminalError, date),
+                "17" => ItemDetails(request, item, error, date),
                 "11" or "29" => Lend(request, terminal, patron, item, patronError, now),
-                "09" => CheckIn(request, terminal, item, terminalError, now),
+                "09" => CheckIn(request, terminal, item, error, now),
                 "65" => RenewAll(request, patron, patronError, now),
                 "35" => Response("36" + (patronError is null).ToY_N() + date).Add("AA", PatronId(request, patron, patronError))
                     .Finish(patronError, "Patron session ended."),
                 "37" => Pay(request, patron, patronError, date),
-                "43" when Polaris => UpdateNotice(request, patron, item, terminalError),
-                _ => null
+                "43" when notice => UpdateNotice(request, patron, item, error, screenMessage: generationError is not null),
+                _ => (CommandReply?)null
             };
+
+            // Refused requests leave generation capacity and identifier allocation untouched.
+            if (reply is { Accepted: true })
+            {
+                if (newPatron is not null)
+                {
+                    data.Patrons.Add(newPatron);
+                }
+                if (newItem is not null)
+                {
+                    data.Items.Add(newItem);
+                }
+            }
+            return reply;
         }
     }
 
@@ -75,7 +119,9 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     {
         var location = request["CP"];
         var overridePin = Polaris && location is "AUTHENTICATE" or "AUTHENTICATE_INSENSITIVE";
-        var loggedIn = request.Header == "00" && request["CN"] == DemoData.User && request["CO"] == DemoData.Password
+        var validCredentials = strictAuth ? request["CN"] == DemoData.User && request["CO"] == DemoData.Password
+            : request["CN"] != "" && request["CO"] != "";
+        var loggedIn = request.Header == "00" && validCredentials
             && (location == "" || DemoData.IsBranch(location) || overridePin);
         terminal.LoggedIn = loggedIn;
         terminal.Location = loggedIn && DemoData.IsBranch(location) ? location : DemoData.MainBranch;
@@ -460,7 +506,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         return null;
     }
 
-    private CommandReply UpdateNotice(SipRequest request, Patron? patron, Item? item, string? error)
+    private CommandReply UpdateNotice(SipRequest request, Patron? patron, Item? item, string? error, bool screenMessage)
     {
         var status = (NoticeStatus)int.Parse(request.Header.AsSpan(0, 2), CultureInfo.InvariantCulture);
         var medium = (NoticeMedium)int.Parse(request.Header.AsSpan(38, 3), CultureInfo.InvariantCulture);
@@ -482,7 +528,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
         return Response("44" + (error is null).ToY_N()).Add("AA", request["AA"])
             .Add("BK", request.Has("BK") ? request["BK"] : null).Add("AB", request["AB"])
-            .Finish(error, "Notice delivery updated.", screenMessage: false);
+            .Finish(error, "Notice delivery updated.", screenMessage);
     }
 
     private Patron? FindPatron(string id) => data.Patrons.FirstOrDefault(patron => patron.Barcode == id ||

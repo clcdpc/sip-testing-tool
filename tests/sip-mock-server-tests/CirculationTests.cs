@@ -58,7 +58,7 @@ public sealed class CirculationTests
     public async Task LoginPatronAndItemRejectionsLeaveTheLibraryUnchangedAndKeepCredentialsOutOfLogs()
     {
         using var log = new StringWriter();
-        await using var server = Start(log: log);
+        await using var server = Start(EphemeralPorts with { StrictAuth = true }, log: log);
         using var client = Connect(server);
         Reply(client.Login("demo", "wrong-login-secret"), "940");
         StringAssert.Contains(Field(Reply(client.ItemInformation(ItemBarcode), "1801"), "AF"), "Log in");
@@ -256,7 +256,7 @@ public sealed class CirculationTests
     [TestMethod]
     public async Task RenewAllReportsEveryOutstandingLoanWhenFeeLimitIsReached()
     {
-        await using var server = Start();
+        await using var server = Start(EphemeralPorts with { StrictAuth = true });
         using var client = Connect(server);
         Reply(client.Login("demo", "demo", "WILLOW"), "941");
         for (var attempt = 0; attempt < 4; attempt++)
@@ -333,7 +333,7 @@ public sealed class CirculationTests
     [DataRow(true, PatronBarcode, "1234", "wrong", "Incorrect terminal password.")]
     public async Task RenewAllWithholdsLoanDetailsWhenAuthenticationFails(bool login, string patron, string pin, string terminalPassword, string reason)
     {
-        await using var server = Start();
+        await using var server = Start(EphemeralPorts with { StrictAuth = true });
         using var client = Connect(server);
         if (login)
         {

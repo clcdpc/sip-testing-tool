@@ -62,7 +62,7 @@ public sealed class PolarisTests
     [TestMethod]
     public async Task LoginOverridesAreConnectionScopedAndRequirePatronAuthentication()
     {
-        await using var server = Start();
+        await using var server = Start(EphemeralPorts with { StrictAuth = true });
         using var sensitive = Connect(server, SipProfile.Polaris);
         using var insensitive = Connect(server, SipProfile.Polaris);
         Reply(sensitive.Login("demo", "demo", "AUTHENTICATE", "3M"), "941");
@@ -146,7 +146,7 @@ public sealed class PolarisTests
     [TestMethod]
     public async Task NoticeDeliveryAndFeeChangesUsePolarisWireConventions()
     {
-        await using var server = Start();
+        await using var server = Start(EphemeralPorts with { StrictAuth = true });
         using var client = Connect(server, SipProfile.Polaris);
         Reply(client.Login("demo", "demo", "MAIN", "ENVISIONWARE"), "941");
         var notice = Reply(client.NotificationUpdate(NoticeStatus.SuccessfulDelivery, Now, NoticeMedium.Email, NotificationType.Hold,
