@@ -8,7 +8,8 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 $project = Join-Path $PSScriptRoot '../src/sip-testing-tool/sip-testing-tool.csproj'
-$properties = 'Version,InformationalVersion,ApplicationVersion,ApplicationRevision,IsRevisionIncremented,SignManifests'
+$versionProperties = 'Version,AssemblyVersion,FileVersion,InformationalVersion,IncludeSourceRevisionInInformationalVersion'
+$properties = "$versionProperties,ApplicationVersion,ApplicationRevision,IsRevisionIncremented,SignManifests"
 
 function Get-ClickOnceProperties {
     $result = & dotnet msbuild $project -nologo -p:PublishProfile=ClickOnceProfile -t:GetAssemblyVersion "-getProperty:$properties" @args 2>&1
@@ -18,43 +19,52 @@ function Get-ClickOnceProperties {
 
 function Assert-ClickOnceProperties($result, [string]$expected, [string]$revision = '0') {
     if ($result.Version -cne $expected -or $result.InformationalVersion -cne $expected -or
+        $result.AssemblyVersion -cne "$expected.0" -or $result.FileVersion -cne "$expected.0" -or
+        $result.IncludeSourceRevisionInInformationalVersion -ine 'false' -or
         $result.ApplicationVersion -cne "$expected.$revision" -or $result.ApplicationRevision -cne '0' -or
         $result.IsRevisionIncremented -ine 'False' -or $result.SignManifests -ine 'True') {
         throw "Unexpected ClickOnce properties for ${expected}: $($result | ConvertTo-Json -Compress)"
     }
 }
 
-$originalVersion = $env:Version
-try {
-    $env:Version = $null
-    $profile = Join-Path (Split-Path $project) 'Properties/PublishProfiles/ClickOnceProfile.pubxml'
-    $profileVersion = ([xml](Get-Content -LiteralPath $profile -Raw)).Project.PropertyGroup.ApplicationVersion
-    Assert-ClickOnceProperties (Get-ClickOnceProperties) $profileVersion.Substring(0, $profileVersion.Length - 2)
-    foreach ($stable in @('3.0.0', '3.0.1', '3.0.2', '3.1.0', '4.0.0', '65534.65534.65534')) {
-        Assert-ClickOnceProperties (Get-ClickOnceProperties "-p:ApplicationVersion=$stable.0") $stable
-        Assert-ClickOnceProperties (Get-ClickOnceProperties "-p:ApplicationVersion=$stable.*" '-p:ApplicationRevision=0') $stable '*'
-    }
-    Assert-ClickOnceProperties (Get-ClickOnceProperties '-p:ApplicationVersion=3.0.2.0' '-p:Version=3.0.2') '3.0.2'
+$profile = Join-Path (Split-Path $project) 'Properties/PublishProfiles/ClickOnceProfile.pubxml'
+$profileVersion = ([xml](Get-Content -LiteralPath $profile -Raw)).Project.PropertyGroup.ApplicationVersion
+Assert-ClickOnceProperties (Get-ClickOnceProperties) $profileVersion.Substring(0, $profileVersion.Length - 2)
+foreach ($stable in @('3.0.0', '3.0.1', '3.0.2', '3.1.0', '4.0.0', '65534.65534.65534')) {
+    Assert-ClickOnceProperties (Get-ClickOnceProperties "-p:ApplicationVersion=$stable.0") $stable
+    Assert-ClickOnceProperties (Get-ClickOnceProperties "-p:ApplicationVersion=$stable.*" '-p:ApplicationRevision=0') $stable '*'
+}
 
-    $invalid = @(
-        foreach ($bad in @('', '3.0.0-beta.1', '3.0.0+build', '03.0.0.0', '3.0.1', '3.0.1.1', '100000.0.0.0')) {
-            @{ Properties = @("-p:ApplicationVersion=$bad"); Error = 'MAJOR.MINOR.PATCH.0' }
-        }
-        @{ Properties = @('-p:ApplicationVersion=3.65535.0.0'); Error = 'between 0 and 65534' }
-        @{ Properties = @('-p:ApplicationVersion=3.0.2.*', '-p:ApplicationRevision=1'); Error = 'MAJOR.MINOR.PATCH.0' }
-        @{ Properties = @('-p:IsRevisionIncremented=true'); Error = 'turn off automatic revision increment' }
-        foreach ($override in @('Version=3.0.2', 'Version=0.0.0-dev', 'Version=3.0.1-rc.1', 'InformationalVersion=3.0.2', 'IncludeSourceRevisionInInformationalVersion=true')) {
-            @{ Properties = @('-p:ApplicationVersion=3.0.1.0', "-p:$override"); Error = 'application version conflicts' }
-        }
-    )
-    foreach ($case in $invalid) {
-        $failure = ''
-        $inputs = $case.Properties
-        try { $null = Get-ClickOnceProperties @inputs } catch { $failure = $_.Exception.Message }
-        if (!$failure.Contains($case.Error)) { throw "Expected ClickOnce to reject $($case.Properties): $failure" }
+$inheritedCases = @(
+    '-p:Version=0.0.0-dev'
+    '-p:InformationalVersion=0.0.0-dev'
+    '-p:InformationalVersion=0.0.0-dev+0123456789abcdef'
+    '-p:IncludeSourceRevisionInInformationalVersion=true'
+    '-p:AssemblyVersion=0.0.0.0'
+    '-p:FileVersion=0.0.0.0'
+)
+foreach ($inherited in $inheritedCases) {
+    Assert-ClickOnceProperties (Get-ClickOnceProperties '-p:ApplicationVersion=3.0.2.0' $inherited) '3.0.2'
+}
+$previousRelease = @('-p:Version=3.0.1-rc.1', '-p:AssemblyVersion=3.0.1.0', '-p:FileVersion=3.0.1.0',
+                     '-p:InformationalVersion=3.0.1-rc.1+0123456789abcdef', '-p:IncludeSourceRevisionInInformationalVersion=true')
+Assert-ClickOnceProperties (Get-ClickOnceProperties '-p:ApplicationVersion=3.0.2.0' @previousRelease) '3.0.2'
+
+$invalid = @(
+    foreach ($bad in @('', '3.0.0-beta.1', '3.0.0+build', '03.0.0.0', '3.0.1', '3.0.1.1', '100000.0.0.0')) {
+        @{ Properties = @("-p:ApplicationVersion=$bad"); Error = @('MAJOR.MINOR.PATCH.0', "ApplicationVersion='$bad'") }
     }
-} finally {
-    $env:Version = $originalVersion
+    @{ Properties = @('-p:ApplicationVersion=3.65535.0.0'); Error = @('between 0 and 65534', "ApplicationVersion='3.65535.0.0'") }
+    @{ Properties = @('-p:ApplicationVersion=3.0.2.*', '-p:ApplicationRevision=1'); Error = @('MAJOR.MINOR.PATCH.0', "ApplicationRevision='1'") }
+    @{ Properties = @('-p:IsRevisionIncremented=true'); Error = @('turn off automatic revision increment', "IsRevisionIncremented='true'") }
+)
+foreach ($case in $invalid) {
+    $failure = ''
+    $inputs = $case.Properties
+    try { $null = Get-ClickOnceProperties @inputs } catch { $failure = $_.Exception.Message }
+    foreach ($expected in $case.Error) {
+        if (!$failure.Contains($expected)) { throw "Expected ClickOnce to reject $($case.Properties): $failure" }
+    }
 }
 $buildAttributes = & dotnet msbuild $project -nologo -p:PublishProfile=ClickOnceProfile -t:GetAssemblyAttributes -getItem:AssemblyAttribute
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the ClickOnce assembly attributes.' }
@@ -62,7 +72,7 @@ $marker = ($buildAttributes | Out-String | ConvertFrom-Json).Items.AssemblyAttri
     $_.Identity -eq 'System.Reflection.AssemblyMetadata' -and $_._Parameter1 -ceq 'Distribution' -and $_._Parameter2 -ceq 'ClickOnce'
 }
 if (!$marker) { throw 'The ClickOnce profile must embed the ClickOnce distribution marker.' }
-Write-Host 'Verified stable ClickOnce version mapping, signing defaults and invalid or conflicting inputs.'
+Write-Host 'Verified ClickOnce version mapping, inherited globals, signing defaults and invalid publish versions.'
 
 function Assert-ClickOnceArtifacts([string]$PublishDirectory, [string]$Version) {
     $deploymentPath = Join-Path $PublishDirectory 'sip-testing-tool.application'
@@ -109,9 +119,10 @@ function Assert-ClickOnceArtifacts([string]$PublishDirectory, [string]$Version) 
     }
     $assembly = Join-Path $applicationDirectory 'sip-testing-tool.dll.deploy'
     Assert-DesktopApplicationVersion -ApplicationPath $assembly -Version $Version
+    $fileInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly)
     if ([System.Reflection.AssemblyName]::GetAssemblyName($assembly).Version.ToString() -cne "$Version.0" -or
-        [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly).ProductVersion -cne $Version) {
-        throw 'ClickOnce assembly informational version must be the exact three-component release version.'
+        $fileInfo.FileVersion -cne "$Version.0" -or $fileInfo.ProductVersion -cne $Version) {
+        throw "The published assembly must have AssemblyVersion and FileVersion $Version.0 and InformationalVersion $Version."
     }
     $deps = Get-Content -LiteralPath (Join-Path $applicationDirectory 'sip-testing-tool.deps.json.deploy') -Raw
     if ($deps -match '"(?:StageKit\.|Octokit/)' -or $files -match '^(StageKit\.|Octokit\.)' -or
@@ -166,40 +177,49 @@ function Assert-PortableBuild([string]$Expected) {
     Assert-AssemblyMetadata $target $null
 }
 
-$env:Version = $null
-try {
-    Invoke-PublishBuild '-restore' '-t:Build'
-    Assert-PortableBuild '0.0.0-dev'
-
-    $profileXml = [xml](Get-Content -LiteralPath $profile -Raw)
-    $profileXml.Project.PropertyGroup.ApplicationVersion = '3.0.1.0'
-    $profileXml.Save($profileCopy)
-    Invoke-PublishBuild '-restore' '-t:Publish' @ide
-    Assert-ClickOnceArtifacts $publish '3.0.1'
-    Copy-Item -LiteralPath $publish -Destination "$scratch/first" -Recurse
-
-    $profileXml.Project.PropertyGroup.ApplicationVersion = '3.0.2.*'
-    $profileXml.Save($profileCopy)
-    Invoke-PublishBuild '-t:Build' @ide
-    Invoke-PublishBuild '-t:Publish' @ide '-p:NoBuild=true'
-    Assert-ClickOnceArtifacts $publish '3.0.2'
-    Assert-ClickOnceArtifacts "$scratch/first" '3.0.1'
-
-    $conflict = & $MSBuildPath $project @common @ide '-t:Publish' '-p:AssemblyVersion=3.0.1.0' 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0 -or $conflict -notmatch 'compiled application version does not match') {
-        throw "Expected publish to reject a mismatch between the assembly and deployment version. $conflict"
-    }
-
-    Invoke-PublishBuild '-restore' '-t:Publish' '-p:PublishProfile=ClickOnceProfile' '-p:NoBuild=true' `
-        '-p:SignManifests=false' '-p:BootstrapperEnabled=false' "-p:PublishDir=$scratch/cli/"
-    Assert-ClickOnceArtifacts "$scratch/cli" $profileVersion.Substring(0, $profileVersion.Length - 2)
-
-    $portable = @('-p:PublishProfile=Windows-SingleFile', '-p:Version=3.0.3-rc.1')
-    Invoke-PublishBuild '-restore' '-t:Publish' @portable "-p:PublishDir=$scratch/portable/"
-    Assert-PortableBuild '3.0.3-rc.1' @portable
-    Invoke-PublishBuild '-restore' '-t:Build'
-    Assert-PortableBuild '0.0.0-dev'
-    Write-Host "Verified consecutive ClickOnce releases and switching distributions without cleaning. Artifacts are under $scratch."
-} finally {
-    $env:Version = $originalVersion
+Invoke-PublishBuild '-restore' '-t:Build'
+Assert-PortableBuild '0.0.0-dev'
+$ordinaryBuild = (Invoke-PublishBuild '-t:GetAssemblyAttributes' "-getProperty:$versionProperties" | Out-String | ConvertFrom-Json).Properties
+$inheritedBuild = foreach ($property in $versionProperties.Split(',')) {
+    "-p:$property=$($ordinaryBuild.$property)"
 }
+
+$profileXml = [xml](Get-Content -LiteralPath $profile -Raw)
+$profileXml.Project.PropertyGroup.ApplicationVersion = '3.0.1.0'
+$profileXml.Save($profileCopy)
+Invoke-PublishBuild '-restore' '-t:Publish' @ide @inheritedBuild
+Assert-ClickOnceArtifacts $publish '3.0.1'
+Copy-Item -LiteralPath $publish -Destination "$scratch/first" -Recurse
+
+$profileXml.Project.PropertyGroup.ApplicationVersion = '3.0.2.*'
+$profileXml.Save($profileCopy)
+Invoke-PublishBuild '-t:Build' @ide @inheritedBuild
+Invoke-PublishBuild '-t:Publish' @ide @inheritedBuild '-p:NoBuild=true'
+Assert-ClickOnceArtifacts $publish '3.0.2'
+Assert-ClickOnceArtifacts "$scratch/first" '3.0.1'
+
+$patch = 3
+foreach ($inherited in $inheritedCases) {
+    $stable = "3.0.$patch"
+    $profileXml.Project.PropertyGroup.ApplicationVersion = "$stable.0"
+    $profileXml.Save($profileCopy)
+    Invoke-PublishBuild '-t:Publish' @ide '-p:NoBuild=true' $inherited
+    Assert-ClickOnceArtifacts $publish $stable
+    $patch++
+}
+
+$conflict = & $MSBuildPath $project @common @ide '-t:Publish' '-p:GenerateAssemblyInformationalVersionAttribute=false' 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -or $conflict -notmatch 'compiled application version does not match.*InformationalVersion \(product version\)=') {
+    throw "Expected publish to report the mismatched compiled informational version. $conflict"
+}
+
+Invoke-PublishBuild '-restore' '-t:Publish' '-p:PublishProfile=ClickOnceProfile' '-p:NoBuild=true' `
+    '-p:SignManifests=false' '-p:BootstrapperEnabled=false' "-p:PublishDir=$scratch/cli/"
+Assert-ClickOnceArtifacts "$scratch/cli" $profileVersion.Substring(0, $profileVersion.Length - 2)
+
+$portable = @('-p:PublishProfile=Windows-SingleFile', '-p:Version=3.0.3-rc.1')
+Invoke-PublishBuild '-restore' '-t:Publish' @portable "-p:PublishDir=$scratch/portable/"
+Assert-PortableBuild '3.0.3-rc.1' @portable
+Invoke-PublishBuild '-restore' '-t:Build'
+Assert-PortableBuild '0.0.0-dev'
+Write-Host "Verified consecutive ClickOnce releases with simulated IDE MSBuild invocations and switching distributions without cleaning. Artifacts are under $scratch."
