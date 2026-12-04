@@ -74,7 +74,7 @@
         <MenuItem Header="Always on top" ToggleType="CheckBox" IsChecked="{Binding AlwaysOnTop, Mode=TwoWay}" />
         <MenuItem x:Name="DarkModeMenuItem" Header="_Dark mode" ToggleType="CheckBox" IsChecked="{Binding Preferences.DarkTheme, Mode=OneWay}" />
       </MenuItem>
-      <MenuItem Header="_Updates">
+      <MenuItem x:Name="UpdatesMenu" Header="_Updates" IsVisible="{Binding ShowUpdateControls}">
         <MenuItem Header="_Check for updates" Command="{Binding CheckUpdatesCommand}" />
         <MenuItem Header="_Restart to update" Command="{Binding RestartUpdateCommand}" />
       </MenuItem>
@@ -219,8 +219,8 @@
     <Border Grid.Row="4" Background="{DynamicResource RibbonBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="12,5">
       <Grid ColumnDefinitions="*,Auto,Auto">
         <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="1" Text="{Binding UpdateStatus}" MaxWidth="420" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" Opacity="0.7" Margin="12,0" />
-        <Button Grid.Column="2" IsVisible="{Binding UpdateReady}" Content="Restart to update" Command="{Binding RestartUpdateCommand}" />
+        <TextBlock x:Name="UpdateStatusText" Grid.Column="1" IsVisible="{Binding ShowUpdateControls}" Text="{Binding UpdateStatus}" MaxWidth="420" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center" Opacity="0.7" Margin="12,0" />
+        <Button x:Name="RestartUpdateButton" Grid.Column="2" IsVisible="{Binding UpdateReady}" Content="Restart to update" Command="{Binding RestartUpdateCommand}" />
       </Grid>
     </Border>
   </Grid>

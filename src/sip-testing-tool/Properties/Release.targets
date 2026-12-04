@@ -3,6 +3,18 @@
   <PropertyGroup>
     <_ReleaseProjectDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</_ReleaseProjectDirectory>
   </PropertyGroup>
+  <!-- Validate after the SDK imports the profile and before either version is consumed. -->
+  <Target Name="ValidateClickOnceVersion" BeforeTargets="GetAssemblyVersion;_DeploymentSetClickOnceVersions" Condition="'$(PublishProtocol)' == 'ClickOnce' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(Version)', '\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z'))"
+           Text="ClickOnce requires an explicit stable -p:Version=MAJOR.MINOR.PATCH with each component between 0 and 65534." />
+    <!-- The managed assembly uses the same components and the compiler reserves 65535. -->
+    <Error Condition="$([System.Version]::Parse('$(Version)').Major) &gt; 65534 or $([System.Version]::Parse('$(Version)').Minor) &gt; 65534 or $([System.Version]::Parse('$(Version)').Build) &gt; 65534"
+           Text="Each ClickOnce version component must be between 0 and 65534." />
+    <Error Condition="'$(ApplicationVersion)' != '$(Version).0' or '$(ApplicationRevision)' != '0' or '$(IsRevisionIncremented)' != 'false'"
+           Text="ClickOnce ApplicationVersion must be Version followed by .0, with automatic revision increment disabled. Supply Version only." />
+    <Error Condition="('$(InformationalVersion)' != '' and '$(InformationalVersion)' != '$(Version)') or '$(IncludeSourceRevisionInInformationalVersion)' != 'false'"
+           Text="ClickOnce InformationalVersion must match Version. Supply Version only." />
+  </Target>
   <Target Name="ExcludeSingleFileDebugSymbols" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">
     <ItemGroup>
       <FilesToBundle Remove="@(FilesToBundle)" Condition="'%(FilesToBundle.Extension)' == '.pdb'" />

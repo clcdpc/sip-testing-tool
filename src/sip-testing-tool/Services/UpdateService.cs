@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Octokit;
@@ -35,6 +36,9 @@ public sealed class UpdateService : IDisposable
 
     internal UpdateState State => state;
     internal event Action? StateChanged;
+    internal bool IsClickOnce { get; }
+    internal bool CanCheckOnStartup => !IsClickOnce && supportsUpdates && !IsDevelopment;
+    private bool IsDevelopment => currentVersion.DisplayValue == "0.0.0-dev";
     public bool IsReady => State.IsReady;
     public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
         + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
@@ -42,14 +46,24 @@ public sealed class UpdateService : IDisposable
     public UpdateService() : this(url => (new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version), GitHubReleaseDiscovery.Client),
         RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
         ((OperatingSystem.IsWindows() && EntryApplication.PackagingType == ApplicationPackagingType.DotNetSingleFile)
-         || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage))) { }
+         || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage)), isClickOnce: IsClickOnceDeployment) { }
+
+    internal static bool IsClickOnceDeployment => DetectClickOnce(
+        Environment.GetEnvironmentVariable("ClickOnce_IsNetworkDeployed"),
+        typeof(UpdateService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Any(attribute => attribute.Key == "Distribution" && attribute.Value == "ClickOnce"));
+
+    internal static bool DetectClickOnce(string? networkDeployed, bool builtForClickOnce)
+        => builtForClickOnce || string.Equals(networkDeployed, "true", StringComparison.OrdinalIgnoreCase);
 
     internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater, bool supportsUpdates, string? currentVersion = null,
-        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeProvider? timeProvider = null)
+        Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeProvider? timeProvider = null,
+        bool isClickOnce = false)
     {
         this.createUpdater = createUpdater;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.supportsUpdates = supportsUpdates;
+        IsClickOnce = isClickOnce;
         this.installUpdate = installUpdate ?? ((manager, asset, token) =>
             manager.InstallUpdateAsync(asset, forceTerminate: false, runArguments: null, token));
         // InformationalVersion retains beta identifiers and may include SDK-added commit metadata.
@@ -78,6 +92,7 @@ public sealed class UpdateService : IDisposable
 
     internal async Task SetRepositoryAsync(string? repositoryUrl)
     {
+        if (IsClickOnce) { return; }
         string? next = null;
         var status = DisabledMessage;
         if (!string.IsNullOrWhiteSpace(repositoryUrl))
@@ -118,6 +133,7 @@ public sealed class UpdateService : IDisposable
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
+            if (IsClickOnce) { return ""; }
             if (repository is null) { return State.Status; }
             if (State.IsBusy) { return BusyMessage; }
             if (staged?.Asset.FileExists == true) { return ReadyMessage; }
@@ -125,7 +141,7 @@ public sealed class UpdateService : IDisposable
             missing = staged;
             staged = null;
             sourceRepository = repository;
-            unavailable = currentVersion.DisplayValue == "0.0.0-dev" ? "Updates are disabled for development builds."
+            unavailable = IsDevelopment ? "Updates are disabled for development builds."
                 : !supportsUpdates ? "Updates are available in the portable Windows EXE and Linux AppImage."
                 : null;
             if (unavailable != null)
@@ -276,6 +292,7 @@ public sealed class UpdateService : IDisposable
             lock (sync)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
+                if (IsClickOnce) { throw new InvalidOperationException("ClickOnce manages updates for this installation."); }
                 if (State.IsBusy) { throw new InvalidOperationException(BusyMessage); }
                 ready = staged ?? throw new InvalidOperationException("No update is ready to install.");
                 if (expectedState != null && !ReferenceEquals(expectedState, State))

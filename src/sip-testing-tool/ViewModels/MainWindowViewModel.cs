@@ -76,6 +76,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public bool CanConnect => !IsBusy;
     public bool CanResetOptions => !IsBusy;
     public string UpdateStatus => updates.State.Status;
+    public bool ShowUpdateControls => !updates.IsClickOnce;
     public bool UpdateReady => updates.IsReady;
     public bool CanRestartUpdate => UpdateReady && !IsBusy;
     public bool HasError => !string.IsNullOrEmpty(ErrorMessage);
@@ -192,7 +193,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             await ConnectAsync();
         }
 
-        if (Preferences.CheckUpdatesOnStartup)
+        if (updates.CanCheckOnStartup && Preferences.CheckUpdatesOnStartup)
         {
             await CheckUpdatesAsync();
         }
@@ -209,7 +210,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         try
         {
-            var defaults = await settingsStore.LoadIfPresentAsync();
+            var defaults = await settingsStore.LoadIfPresentAsync(ShowUpdateControls);
             if (defaults == null && defaultsState == DefaultsState.Failed)
             {
                 throw new FileNotFoundException("Restore the defaults file or choose Save defaults to replace it.");
@@ -270,7 +271,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public Task SavePreferencesAsync(AppPreferences value) => WithPreferencesAsync(async () =>
     {
-        SettingsStore.NormalizePreferences(value);
+        SettingsStore.NormalizePreferences(value, ShowUpdateControls);
         await savePreferences(value);
         await ApplyPreferencesAsync(value, false);
         AcceptDefaults(DefaultsState.Loaded);
@@ -434,7 +435,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         CheckUpdatesCommand.NotifyCanExecuteChanged();
     }
 
-    private bool CanCheckUpdates() => !updates.State.IsBusy && !IsBusy;
+    private bool CanCheckUpdates() => ShowUpdateControls && !updates.State.IsBusy && !IsBusy;
 
     [RelayCommand(CanExecute = nameof(CanCheckUpdates), AllowConcurrentExecutions = true)]
     private async Task CheckUpdatesAsync()

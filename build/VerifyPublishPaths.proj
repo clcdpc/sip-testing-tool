@@ -61,6 +61,7 @@
 
   <Target Name="VerifyPublishPaths">
     <ItemGroup>
+      <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/ClickOnceProfile.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="clickonce" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-Zip.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/win-x64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Linux-AppImage.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/linux-x64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-SingleFile.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/win-x64-single-file" />
