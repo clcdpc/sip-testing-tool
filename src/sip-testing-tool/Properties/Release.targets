@@ -16,7 +16,8 @@
       <GlobalPropertiesToRemove>%(GlobalPropertiesToRemove);_ClickOnceVersion;NoBuild;Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion;IncludeSourceRevisionInInformationalVersion</GlobalPropertiesToRemove>
     </ProjectReference>
     <PackageReference Remove="StageKit.Updatum" />
-    <Compile Remove="Services/GitHubReleaseDiscovery.cs" />
+    <Compile Remove="Services/GitHubReleaseDiscovery.cs;Services/MacOSUpdate*.cs" />
+    <EmbeddedResource Remove="Services/InstallMacUpdate.sh" />
   </ItemGroup>
 
   <Target Name="ValidateClickOnceVersion" BeforeTargets="PrepareForBuild;GetAssemblyVersion;_DeploymentSetClickOnceVersions;PrepareForPublish" Condition="'$(PublishProtocol)' == 'ClickOnce' and '$(DesignTimeBuild)' != 'true'">

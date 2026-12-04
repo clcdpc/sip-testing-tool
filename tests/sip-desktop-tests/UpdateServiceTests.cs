@@ -1,10 +1,12 @@
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.Tests.TestSupport;
 using Octokit;
+using StageKit.Runtime;
 using StageKit.Updatum;
 
 namespace Clc.Sip.Desktop.Tests;
@@ -81,6 +83,22 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow("windows", Architecture.X64, "win-x64", ApplicationPackagingType.DotNetSingleFile, false, true)]
+    [DataRow("linux", Architecture.X64, "linux-x64", ApplicationPackagingType.LinuxAppImage, false, true)]
+    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.LinuxAppImage, false, false)]
+    [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, true, true)]
+    [DataRow("osx", Architecture.X64, "osx-x64", ApplicationPackagingType.None, true, true)]
+    [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, false, false)]
+    [DataRow("osx", Architecture.X86, "osx-x86", ApplicationPackagingType.None, true, false)]
+    public void UpdateEligibilityFollowsTheRunningArchitectureAndPackage(string os, Architecture architecture, string expected,
+        ApplicationPackagingType packaging, bool hasMacBundle, bool supported)
+    {
+        var rid = UpdateService.GetRuntimeFolder(OSPlatform.Create(os.ToUpperInvariant()), architecture);
+        Assert.AreEqual(expected, rid);
+        Assert.AreEqual(supported, UpdateService.SupportsDistribution(rid, packaging, hasMacBundle));
+    }
+
+    [TestMethod]
     [DataRow("0.0.0-dev")]
     [DataRow("0.0.0-dev+0123456789abcdef0123456789abcdef01234567")]
     public async Task DevelopmentBuildsDoNotRequestUpdatesOrRestart(string version)
@@ -106,11 +124,46 @@ public sealed class UpdateServiceTests
         Assert.AreEqual("Update downloaded. Restart when you are ready.", await updates.CheckAndDownloadAsync());
         Assert.AreEqual(1, fixture.DownloadCount);
         Assert.IsTrue(fixture.Manager!.RequireAssetChecksum);
-        var extension = OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
+        var extension = OperatingSystem.IsLinux() ? ".AppImage" : ".zip";
         Assert.AreEqual(extension, fixture.Manager.AssetExtensionFilter);
         Assert.AreEqual($"/SIP-Testing-Tool_{UpdateService.RuntimeFolder}_v99.0.0{extension}", fixture.DownloadUri!.AbsolutePath);
-        Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
-        Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
+        if (!OperatingSystem.IsMacOS())
+        {
+            Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
+            Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("osx-arm64", "osx-x64", "2.1.2", "2.1.3")]
+    [DataRow("osx-x64", "osx-arm64", "2.1.2", "2.1.3")]
+    [DataRow("osx-arm64", "osx-x64", "2.1.2-beta.3", "2.1.4-beta.10")]
+    [DataRow("osx-x64", "osx-arm64", "2.1.2-beta.3", "2.1.4-beta.10")]
+    public async Task MacSelectsOnlyTheExactAssetForItsArchitectureAndChannel(string rid, string otherRid, string current, string expected)
+    {
+        using var fixture = new UpdateFixture(currentVersion: current, runtimeFolder: rid, releases:
+        [
+            new("3.0.0", Rid: otherRid),
+            new("2.9.0", Rid: rid.ToUpperInvariant()),
+            new("2.8.0", AssetVersion: "2.8.1"),
+            new("2.1.4-beta.2", Prerelease: true),
+            new("2.1.4-beta.10", Prerelease: true),
+            new("2.1.3")
+        ]);
+        using var updates = fixture.CreateService();
+        Assert.IsTrue(updates.CanCheckOnStartup);
+        await updates.CheckAndDownloadAsync();
+        Assert.AreEqual($"/SIP-Testing-Tool_{rid}_v{expected}.zip", fixture.DownloadUri!.AbsolutePath);
+        Assert.IsTrue(updates.IsReady && fixture.Download!.IsChecksumVerified);
+    }
+
+    [TestMethod]
+    public async Task MacDoesNotFallBackToTheOtherArchitecture()
+    {
+        using var fixture = new UpdateFixture(runtimeFolder: "osx-arm64", releases: [new("99.0.0", Rid: "osx-x64")]);
+        using var updates = fixture.CreateService();
+        Assert.AreEqual("You have the latest version.", await updates.CheckAndDownloadAsync());
+        Assert.AreEqual(0, fixture.DownloadCount);
     }
 
     [TestMethod]
@@ -546,6 +599,7 @@ public sealed class UpdateServiceTests
         private readonly HttpClient http;
         private readonly Func<int, CancellationToken, Task>? beforePage;
         private readonly ReleaseSpec[][] pages;
+        private readonly string runtimeFolder;
         private readonly Dictionary<ReleaseSpec, int> releaseIds;
         private readonly Action<int, HttpResponseMessage>? changePage;
         public List<Uri> PageRequests { get; } = [];
@@ -564,8 +618,9 @@ public sealed class UpdateServiceTests
             string currentVersion = "2.1.1", ReleaseSpec[]? releases = null, string? sidecar = null,
             Func<int, CancellationToken, Task>? beforePage = null, Func<Task>? beforeDownload = null,
             Action<UpdatumDownloadedAsset>? onDownloaded = null, PhaseGate? partialDownload = null,
-            ReleaseSpec[][]? pages = null, Action<int, HttpResponseMessage>? changePage = null)
+            ReleaseSpec[][]? pages = null, Action<int, HttpResponseMessage>? changePage = null, string? runtimeFolder = null)
         {
+            this.runtimeFolder = runtimeFolder ?? UpdateService.RuntimeFolder;
             this.digest = digest == "valid" ? Convert.ToHexString(SHA256.HashData(payload)) : digest;
             this.sidecar = sidecar;
             this.pages = pages ?? [releases ?? (onlyIneligible
@@ -584,7 +639,7 @@ public sealed class UpdateServiceTests
         }
 
         public UpdateService CreateService(Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? install = null, TimeProvider? timeProvider = null)
-            => new(CreateUpdater, true, currentVersion, install, timeProvider);
+            => new(CreateUpdater, true, currentVersion, install, timeProvider, runtimeFolder: runtimeFolder);
 
         public (UpdatumManager, HttpClient) CreateUpdater(string repository)
         {
@@ -607,8 +662,8 @@ public sealed class UpdateServiceTests
 
         private object Release(ReleaseSpec release, int id)
         {
-            var name = "SIP-Testing-Tool_" + (release.Rid ?? UpdateService.RuntimeFolder) + "_v" + (release.AssetVersion ?? release.Version)
-                + (OperatingSystem.IsWindows() ? ".zip" : ".AppImage");
+            var name = "SIP-Testing-Tool_" + (release.Rid ?? runtimeFolder) + "_v" + (release.AssetVersion ?? release.Version)
+                + (runtimeFolder.StartsWith("linux-", StringComparison.Ordinal) ? ".AppImage" : ".zip");
             var tag = release.Tag ?? "v" + release.Version;
             var assets = new List<object> { Asset(name, id, payload.Length) };
             if (sidecar != null) { assets.Add(Asset(name + ".sha256", id + 1000, 80)); }

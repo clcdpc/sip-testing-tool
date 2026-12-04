@@ -15,6 +15,7 @@ internal sealed class ReleaseVersion : IComparable<ReleaseVersion>
 
     public string Value { get; }
     public string DisplayValue => Value.Split('+')[0];
+    public string NumericValue => string.Join('.', core);
     public bool IsPrerelease => prerelease.Length > 0;
     public static ReleaseVersion Current => Parse(typeof(ReleaseVersion).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion);
