@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
@@ -84,20 +83,21 @@ public sealed class MacOSUpdateIntegrationTests
         if (failure == "corrupt") { File.WriteAllText(archive = badZip, "invalid ZIP"); }
         if (failure is "identifier" or "signature")
         {
-            File.Copy(archive, badZip);
-            archive = badZip;
-            using var zip = ZipFile.Open(archive, ZipArchiveMode.Update);
-            var entry = zip.GetEntry(MacOSUpdateBundle.ArchiveBundleName + "/Contents/" + (failure == "identifier" ? "Info.plist" : "Resources/app.icns"))!;
-            using var content = entry.Open();
+            var modified = Path.Combine(fixture.Folder, "modified archive contents");
+            await RunAsync("/usr/bin/ditto", "-x", "-k", archive, modified);
+            var app = Path.Combine(modified, MacOSUpdateBundle.ArchiveBundleName);
             if (failure == "identifier")
             {
-                using var reader = new StreamReader(content, leaveOpen: true);
-                var plist = reader.ReadToEnd().Replace("org.clcohio.siptestingtool", "org.example.incompatibleapp", StringComparison.Ordinal);
-                content.SetLength(0);
-                using var writer = new StreamWriter(content, leaveOpen: true);
-                writer.Write(plist);
+                var plist = Path.Combine(app, "Contents/Info.plist");
+                File.WriteAllText(plist, File.ReadAllText(plist).Replace("org.clcohio.siptestingtool", "org.example.incompatibleapp", StringComparison.Ordinal));
             }
-            else { content.WriteByte(0xff); }
+            else
+            {
+                using var icon = File.OpenWrite(Path.Combine(app, "Contents/Resources/app.icns"));
+                icon.WriteByte(0xff);
+            }
+            await RunAsync("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, badZip);
+            archive = badZip;
         }
         var hash = failure == "checksum" ? new string('0', 64) : await HashAsync(archive);
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => MacOSUpdateInstaller.PrepareAsync(fixture.App, archive, hash,
