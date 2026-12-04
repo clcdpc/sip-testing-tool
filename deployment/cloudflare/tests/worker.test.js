@@ -1,0 +1,569 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { setImmediate, setTimeout } from "node:timers/promises";
+import { beforeEach, test } from "node:test";
+import worker, { ReleaseCooldown } from "../worker.js";
+
+const SITE = "https://siptool.clcohio.org";
+const METADATA_KEY = `${SITE}/download/.release-metadata`;
+const REPOSITORY = "https://github.com/clcdpc/sip-testing-tool";
+const RELEASES = `${REPOSITORY}/releases`;
+const LATEST_API = "https://api.github.com/repos/clcdpc/sip-testing-tool/releases/latest";
+const PACKAGES = [
+    ["/download/windows", "win-x64", "zip", "Windows", "x64 · ZIP"],
+    ["/download/linux", "linux-x64", "AppImage", "Linux", "x64 · AppImage"],
+    ["/download/mac-arm64", "osx-arm64", "zip", "macOS", "Apple Silicon · ZIP"],
+    ["/download/mac-x64", "osx-x64", "zip", "macOS", "Intel · ZIP"],
+];
+
+function release(tag = "v3.0.2") {
+    return {
+        tag_name: tag,
+        draft: false,
+        prerelease: false,
+        assets: PACKAGES.map(([, rid, extension]) => {
+            const name = `SIP-Testing-Tool_${rid}_${tag}.${extension}`;
+            return {
+                name,
+                state: "uploaded",
+                browser_download_url: `${RELEASES}/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`,
+            };
+        }),
+    };
+}
+
+let now, entries, writes, requests, github, cache, cooldown, env;
+
+beforeEach(context => {
+    now = Date.UTC(2026, 11, 4, 12);
+    context.mock.method(Date, "now", () => now);
+    entries = new Map();
+    writes = [];
+    requests = [];
+    github = async () => Response.json(release());
+    cache = {
+        async match(key) {
+            const entry = entries.get(key);
+            return entry && entry.expires > now ? entry.response.clone() : undefined;
+        },
+        async put(key, response) {
+            const cacheControl = response.headers.get("Cache-Control");
+            const seconds = Number(cacheControl?.split("=")[1]);
+            writes.push({ key, cacheControl });
+            entries.set(key, { response: response.clone(), expires: now + seconds * 1000 });
+        },
+    };
+    globalThis.caches = { open: async () => cache };
+    const objects = new Map();
+    env = {
+        RELEASE_COOLDOWN: {
+            getByName(colo) {
+                if (!objects.has(colo)) {
+                    const storage = new Map();
+                    const kv = {
+                        get: key => storage.get(key),
+                        put: (key, value) => storage.set(key, value),
+                    };
+                    const object = new ReleaseCooldown({ storage: { kv } });
+                    objects.set(colo, { storage, fetch: (url, options) => object.fetch(new Request(url, options)) });
+                }
+                return objects.get(colo);
+            },
+        },
+    };
+    cooldown = env.RELEASE_COOLDOWN.getByName("ORD");
+    globalThis.fetch = async (url, options) => {
+        requests.push({ url, options });
+        return github(url, options);
+    };
+});
+
+function incomingRequest(path, method = "GET", colo = "ORD") {
+    const incoming = new Request(new URL(path, SITE), { method });
+    incoming.cf = { colo };
+    return incoming;
+}
+
+async function request(path, method, colo) {
+    const pending = [];
+    const response = await worker.fetch(incomingRequest(path, method, colo), env, {
+        waitUntil: promise => pending.push(promise),
+    });
+    await Promise.all(pending);
+    return response;
+}
+
+function assertRedirect(response, location) {
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("Location"), location);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(response.body, null);
+}
+
+function assertUnavailable(response, retryAfter, message) {
+    assert.equal(response.status, 503, message);
+    assert.equal(response.headers.get("Retry-After"), String(retryAfter), message);
+    assert.equal(response.headers.get("Cache-Control"), "no-store", message);
+    assert.equal(response.headers.get("Location"), null, message);
+}
+
+test("renders the latest stable version and four permanent links on the landing page", async () => {
+    const response = await request("/");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type"), "text/html; charset=utf-8");
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.match(response.headers.get("Content-Security-Policy"), /default-src 'none'; style-src 'unsafe-inline'/);
+    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
+    const page = await response.text();
+    assert.match(page, /<h1>SIP Testing Tool<\/h1>/);
+    assert.match(page, /Central Library Consortium/);
+    assert.match(page, /Latest stable release <strong>v3\.0\.2<\/strong>/);
+    for (const [path, , , platform, detail] of PACKAGES) {
+        assert.ok(page.includes(`href="${path}">\n                        <span><strong>${platform}</strong><span class="detail">${detail}</span>`));
+    }
+    assert.ok(page.includes(`href="${RELEASES}">GitHub release notes`));
+    assert.ok(page.includes(`href="${REPOSITORY}">Source repository`));
+    assert.doesNotMatch(page, /ClickOnce|setup\.exe|\.application\b|application files|<script|releases\/download\//i);
+});
+
+test("redirects landing page aliases to the canonical URL without fetching GitHub", async () => {
+    for (const path of ["/download", "/download/", "/download/index.html?source=bookmark"]) {
+        assertRedirect(await request(path), `${SITE}/`);
+    }
+    assert.equal(requests.length, 0);
+});
+
+test("keeps all links available when GitHub is unreachable", async () => {
+    github = async () => { throw new TypeError("upstream connection failed"); };
+    const response = await request("/");
+    assert.equal(response.status, 200);
+    const page = await response.text();
+    for (const [path] of PACKAGES) assert.ok(page.includes(`href="${path}"`));
+    assert.ok(page.includes(`href="${RELEASES}"`));
+    assert.doesNotMatch(page, /Latest stable release|upstream connection failed/);
+    assert.equal(writes.length, 0);
+});
+
+test("rejects unsafe release tags and never uses the upstream release page URL", async () => {
+    github = async () => Response.json({ ...release(), html_url: "https://example.invalid/" });
+    const page = await (await request("/")).text();
+    assert.doesNotMatch(page, /example\.invalid/);
+    assert.match(page, /Latest stable release/);
+
+    entries.clear();
+    writes.length = 0;
+    const injection = '"><script>alert(1)</script>';
+    github = async () => Response.json(release(injection));
+    const fallback = await (await request("/")).text();
+    assert.ok(!fallback.includes(injection));
+    assert.doesNotMatch(fallback, /Latest stable release|<script>/);
+    assert.equal(writes.length, 0);
+});
+
+test("redirects each platform to its exact asset and ignores incoming query strings", async () => {
+    const metadata = release();
+    for (const [index, [path]] of PACKAGES.entries()) {
+        const response = await request(`${path}?redirect=https://example.invalid/&version=v9.0.0`);
+        assertRedirect(response, metadata.assets[index].browser_download_url);
+    }
+    assert.equal(requests.length, 1);
+});
+
+test("discovers future stable tags, including build metadata, with versioned asset names", async () => {
+    const metadata = release("v12.4.30+build.001");
+    metadata.assets[1].browser_download_url = metadata.assets[1].browser_download_url.replace("v12.4.30%2B", "v12.4.30+");
+    github = async () => Response.json(metadata);
+    assert.match(await (await request("/")).text(), /v12\.4\.30\+build\.001/);
+    for (const [index, [path]] of PACKAGES.entries()) {
+        assertRedirect(await request(path), metadata.assets[index].browser_download_url);
+    }
+});
+
+test("matches the repository's stable release version cases", async () => {
+    const cases = JSON.parse(readFileSync(new URL("../../../tests/release-version-cases.json", import.meta.url), "utf8"));
+    for (const { version, valid, prerelease } of cases) {
+        entries.clear();
+        const metadata = release(`v${version}`);
+        github = async () => Response.json(metadata);
+        const response = await request("/download/windows");
+        assert.equal(response.status, valid && !prerelease ? 302 : 503, JSON.stringify(version));
+    }
+});
+
+test("returns 503 for missing, duplicate, incompatible or incomplete assets while serving other platforms", async () => {
+    const changes = [
+        assets => assets.splice(1, 1),
+        assets => assets.push({ ...assets[1] }),
+        assets => { assets[1].name = assets[1].name.replace(".AppImage", ".appimage"); },
+        assets => { assets[1].name = assets[1].name.replace("linux-x64", "linux-arm64"); },
+        assets => { assets[1].name = assets[1].name.replace("v3.0.2", "v3.0.1"); },
+        assets => { assets[1].state = "starter"; },
+    ];
+    for (const change of changes) {
+        const metadata = release();
+        change(metadata.assets);
+        github = async () => Response.json(metadata);
+        const response = await request("/download/linux");
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get("Location"), null);
+        assert.equal(response.headers.get("Retry-After"), "60");
+        assert.ok((await response.text()).includes(RELEASES));
+        assertRedirect(await request("/download/windows"), metadata.assets[0].browser_download_url);
+    }
+    assert.equal(writes.length, 0);
+});
+
+test("rejects unexpected asset URLs, including other repositories, tags and filenames", async () => {
+    const url = release().assets[0].browser_download_url;
+    const invalid = [
+        "not a URL",
+        url.replace("https:", "http:"),
+        url.replace("github.com", "github.com.example.invalid"),
+        url.replace("github.com", "user@github.com"),
+        url.replace("clcdpc", "another-owner"),
+        url.replace("/v3.0.2/", "/v3.0.1/"),
+        url.replace("win-x64", "osx-x64"),
+        url.replace("/download/v", "/download%2Fv"),
+        url.replace("/download/v", "/download/skip/../v"),
+        `${url}?download=1`,
+        `${url}#download`,
+    ];
+    for (const location of invalid) {
+        const metadata = release();
+        metadata.assets[0].browser_download_url = location;
+        github = async () => Response.json(metadata);
+        const response = await request("/download/windows");
+        assert.equal(response.status, 503, location);
+        assert.equal(response.headers.get("Location"), null);
+    }
+    assert.equal(writes.length, 0);
+});
+
+test("serves the latest-release shortcut directly, handles unknown paths and rejects unsupported methods", async () => {
+    assertRedirect(await request("/download/latest?next=https://example.invalid"), `${RELEASES}/latest`);
+    for (const path of ["/download/unknown", "/download/windows/", "/download/.release-metadata", "/download/.release-cooldown"]) {
+        assert.equal((await request(path)).status, 404);
+    }
+    const response = await request("/download/windows", "POST");
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get("Allow"), "GET, HEAD");
+    assert.equal(requests.length, 0);
+});
+
+test("HEAD preserves GET status and headers without a response body", async () => {
+    for (const path of ["/", "/download/", "/download/latest", "/download/windows", "/download/unknown"]) {
+        const get = await request(path);
+        const head = await request(path, "HEAD");
+        assert.equal(head.status, get.status);
+        assert.deepEqual([...head.headers], [...get.headers]);
+        assert.equal(head.body, null);
+    }
+    entries.clear();
+    github = async () => new Response(null, { status: 503 });
+    const error = await request("/download/linux", "HEAD");
+    assert.equal(error.status, 503);
+    assert.equal(error.headers.get("Retry-After"), "60");
+    assert.equal(error.body, null);
+});
+
+test("fetches GitHub's latest endpoint and shares a ten-minute cache across the landing page and all downloads", async () => {
+    await request("/");
+    for (const [path] of PACKAGES) await request(path);
+    assert.equal(requests.length, 1);
+    const [{ url, options }] = requests;
+    assert.equal(url, LATEST_API);
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get("Accept"), "application/vnd.github+json");
+    assert.equal(headers.get("User-Agent"), "sip-tool-downloads");
+    assert.equal(headers.get("X-GitHub-Api-Version"), "2026-03-10");
+    assert.equal(headers.has("Authorization"), false);
+    assert.equal(options.redirect, "manual");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].cacheControl, "max-age=600");
+});
+
+test("refreshes an expired or corrupt cache entry", async () => {
+    await request("/download/windows");
+    const { key } = writes[0];
+    const next = release("v3.1.0");
+    github = async () => Response.json(next);
+    now += 599_000;
+    assertRedirect(await request("/download/mac-arm64"), release().assets[2].browser_download_url);
+    now += 1000;
+    assertRedirect(await request("/download/mac-arm64"), next.assets[2].browser_download_url);
+    assert.equal(requests.length, 2);
+
+    for (const response of [new Response("{"), Response.json({ tag_name: next.tag_name }), Response.json({ ...next, assets: [] })]) {
+        entries.set(key, { response, expires: now + 600_000 });
+        assertRedirect(await request("/download/linux"), next.assets[1].browser_download_url);
+    }
+    assert.equal(requests.length, 5);
+    assert.ok(writes.every(write => write.key === key));
+});
+
+test("handles ordinary GitHub errors, invalid JSON and invalid metadata without caching", async () => {
+    const reset = String(now / 1000 + 120);
+    const responses = [
+        () => new Response(null, { status: 302, headers: { Location: "https://example.invalid/" } }),
+        () => new Response("private upstream details", { status: 500, headers: { "Retry-After": "90" } }),
+        () => new Response(null, { status: 403 }),
+        () => new Response("{", { status: 403 }),
+        () => new Response(null, { status: 403, headers: { "X-RateLimit-Reset": reset } }),
+        () => Response.json({ message: "Resource not accessible" }, {
+            status: 403, headers: { "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": reset },
+        }),
+        () => new Response("{"),
+        () => Response.json(null),
+        () => Response.json({ ...release(), draft: true }),
+        () => Response.json({ ...release(), prerelease: true }),
+        () => Response.json({ ...release(), draft: undefined }),
+        () => Response.json({ ...release(), tag_name: "v3.0.2\n" }),
+        () => Response.json({ ...release(), assets: {} }),
+        () => Response.json({ ...release(), assets: [{ name: "incomplete" }] }),
+    ];
+    for (const response of responses) {
+        github = async () => response();
+        const error = await request("/download/windows");
+        assert.equal(error.status, 503);
+        assert.equal(error.headers.get("Retry-After"), "60");
+        assert.doesNotMatch(await error.text(), /private upstream details/);
+    }
+    assert.equal(writes.length, 0);
+    assert.equal(requests.length, responses.length);
+});
+
+test("waits for the 429 cooldown write and shares it across downloads and the landing page", async () => {
+    github = async () => new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = async (url, options) => {
+        await setImmediate();
+        return fetchCooldown(url, options);
+    };
+
+    const initial = await worker.fetch(incomingRequest("/download/windows"), env, { waitUntil() {} });
+    assertUnavailable(initial, 120);
+    assert.ok((await initial.text()).includes(RELEASES));
+    assert.equal(cooldown.storage.get("deadline"), now + 120_000);
+
+    now += 20_250;
+    for (const [path] of PACKAGES) assertUnavailable(await request(path), 100);
+    const head = await request("/download/linux?source=bookmark", "HEAD");
+    assertUnavailable(head, 100);
+    assert.deepEqual([...head.headers], [...(await request("/download/linux")).headers]);
+    assert.equal(head.body, null);
+
+    const landing = await request("/");
+    assert.equal(landing.status, 200);
+    assert.equal(landing.headers.get("Cache-Control"), "no-store");
+    const page = await landing.text();
+    assert.ok(page.includes(`href="${RELEASES}"`));
+    assert.doesNotMatch(page, /Latest stable release/);
+    assertRedirect(await request("/download/latest", "HEAD"), `${RELEASES}/latest`);
+    assert.equal(requests.length, 1);
+    assert.equal(writes.length, 0);
+
+    const next = release("v3.1.0");
+    github = async () => Response.json(next);
+    now += 99_749;
+    assertUnavailable(await request("/download/mac-arm64"), 1);
+    assert.equal(requests.length, 1);
+    now += 1;
+    assertRedirect(await request("/download/mac-arm64"), next.assets[2].browser_download_url);
+    assert.match(await (await request("/")).text(), /Latest stable release <strong>v3\.1\.0<\/strong>/);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
+});
+
+test("uses the longer of the applicable Retry-After and primary reset deadlines", async () => {
+    const reset = String(now / 1000 + 180);
+    const exhausted = { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset };
+    const cases = [
+        [403, { "Retry-After": "45", "X-RateLimit-Remaining": "1", "X-RateLimit-Reset": reset }, 45],
+        [403, exhausted, 180],
+        [403, { ...exhausted, "Retry-After": "120" }, 180],
+        [429, { ...exhausted, "Retry-After": "240" }, 240],
+        [429, { ...exhausted, "Retry-After": "invalid" }, 180],
+        [429, { "Retry-After": new Date(now + 90_000).toUTCString() }, 90],
+    ];
+    for (const [status, headers, seconds] of cases) {
+        cooldown.storage.clear();
+        github = async () => new Response(null, { status, headers });
+        assertUnavailable(await request("/download/windows"), seconds, JSON.stringify({ status, headers }));
+        assert.equal(cooldown.storage.get("deadline"), now + seconds * 1000);
+    }
+});
+
+test("uses a 60-second cooldown when throttling has no usable timing", async () => {
+    const retryAfterValues = ["", "0", "-9999", "1.5", "1e3", "120, 240", "9007199254740991",
+        new Date(now - 1000).toUTCString(), new Date(now + 120_000).toISOString()];
+    const headers = [
+        {},
+        ...retryAfterValues.map(value => ({ "Retry-After": value })),
+        { "X-RateLimit-Reset": String(now / 1000 + 120) },
+        { "X-RateLimit-Remaining": "0.0", "X-RateLimit-Reset": String(now / 1000 + 120) },
+        { "X-RateLimit-Remaining": "0" },
+        { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "invalid" },
+        { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(now / 1000) },
+    ];
+    for (const values of headers) {
+        cooldown.storage.clear();
+        github = async () => new Response(null, { status: 429, headers: values });
+        assertUnavailable(await request("/download/linux"), 60, JSON.stringify(values));
+        assert.equal(cooldown.storage.get("deadline"), now + 60_000);
+    }
+
+    cooldown.storage.clear();
+    github = async () => Response.json({ message: "You have exceeded a secondary rate limit." }, { status: 403 });
+    assertUnavailable(await request("/download/linux"), 60);
+    assert.equal(cooldown.storage.get("deadline"), now + 60_000);
+});
+
+test("uses valid cached metadata during a cooldown and checks the cooldown if metadata is corrupt", async () => {
+    await request("/download/windows");
+    cooldown.storage.set("deadline", now + 90_000);
+    assertRedirect(await request("/download/linux"), release().assets[1].browser_download_url);
+    assert.match(await (await request("/")).text(), /Latest stable release/);
+
+    entries.set(METADATA_KEY, { response: new Response("{"), expires: now + 600_000 });
+    assertUnavailable(await request("/download/linux"), 90);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
+});
+
+test("ignores invalid or expired cooldown deadlines in storage", async () => {
+    for (const deadline of ["{", String(now + 10_000), now]) {
+        entries.clear();
+        cooldown.storage.set("deadline", deadline);
+        assertRedirect(await request("/download/linux"), release().assets[1].browser_download_url);
+    }
+    assert.equal(requests.length, 3);
+});
+
+test("keeps a longer cooldown already recorded by another in-flight request", async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    github = async () => {
+        if (requests.length === 1) {
+            started.resolve();
+            await finish.promise;
+            return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+        }
+        return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+    };
+
+    const short = request("/download/windows");
+    await started.promise;
+    assertUnavailable(await request("/download/linux"), 120);
+    finish.resolve();
+    assertUnavailable(await short, 120);
+    assertUnavailable(await request("/download/mac-x64"), 120);
+    assert.equal(requests.length, 2);
+});
+
+test("keeps the longer cooldown when two cold requests overlap", { timeout: 3000 }, async () => {
+    const savingShort = Promise.withResolvers();
+    const savedLong = Promise.withResolvers();
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = async (url, options) => {
+        if (JSON.parse(options.body) === now + 30_000) {
+            savingShort.resolve();
+            await savedLong.promise;
+        }
+        return fetchCooldown(url, options);
+    };
+    github = async () => new Response(null, {
+        status: 429,
+        headers: { "Retry-After": requests.length === 1 ? "30" : "120" },
+    });
+
+    const short = request("/download/windows");
+    await savingShort.promise;
+    try {
+        assertUnavailable(await request("/download/linux"), 120);
+    } finally {
+        savedLong.resolve();
+    }
+    assertUnavailable(await short, 120);
+
+    now += 30_000;
+    assertUnavailable(await request("/download/mac-x64"), 90);
+    assert.equal(requests.length, 2);
+
+    github = async () => Response.json(release());
+    assertRedirect(await request("/download/mac-x64", "GET", "IAD"), release().assets[3].browser_download_url);
+    assert.equal(requests.length, 3);
+});
+
+test("preserves the GitHub retry interval when cache or cooldown storage fails", async () => {
+    github = async () => new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+    const unavailable = async () => { throw new Error("cache unavailable"); };
+    const match = cache.match;
+    cache.match = unavailable;
+    assertUnavailable(await request("/download/windows"), 120);
+    cache.match = match;
+    assertUnavailable(await request("/download/linux"), 120);
+    assert.equal(requests.length, 1);
+
+    cooldown.storage.clear();
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = (url, options) => JSON.parse(options.body) ? unavailable() : fetchCooldown(url, options);
+    assertUnavailable(await request("/download/linux"), 120);
+    cooldown.fetch = unavailable;
+    assertUnavailable(await request("/download/mac-x64"), 120);
+    assert.equal(requests.length, 3);
+});
+
+test("bounds upstream requests with an abort signal and returns a controlled timeout", async context => {
+    const timeout = AbortSignal.timeout;
+    let requestedDelay;
+    context.mock.method(AbortSignal, "timeout", milliseconds => {
+        requestedDelay = milliseconds;
+        return timeout(5);
+    });
+    github = async (_url, { signal }) => {
+        await setTimeout(1000, undefined, { signal });
+        return Response.json(release());
+    };
+    assert.equal((await request("/download/windows")).status, 503);
+    assert.equal(requestedDelay, 3000);
+    assert.equal(requests[0].options.signal.aborted, true);
+    assert.equal(writes.length, 0);
+});
+
+test("falls back to GitHub when the cache cannot open, read or write", async () => {
+    const unavailable = async () => { throw new Error("cache unavailable"); };
+    const location = release().assets[0].browser_download_url;
+    globalThis.caches.open = unavailable;
+    assertRedirect(await request("/download/windows"), location);
+
+    globalThis.caches.open = async () => cache;
+    cache.match = unavailable;
+    assertRedirect(await request("/download/windows"), location);
+    assert.equal(writes.length, 1);
+
+    cache.put = unavailable;
+    assertRedirect(await request("/download/windows"), location);
+    assert.equal(requests.length, 3);
+});
+
+test("configures only the intended routes and keeps ClickOnce requests on the origin", () => {
+    const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+    const routes = [...config.matchAll(/^pattern = "([^"]+)"$/gm)].map(([, pattern]) => pattern);
+    assert.deepEqual(routes, ["siptool.clcohio.org/", "siptool.clcohio.org/download", "siptool.clcohio.org/download/*"]);
+    assert.equal([...config.matchAll(/^zone_name = "clcohio\.org"$/gm)].length, routes.length);
+    assert.doesNotMatch(config, /^route\s*=|custom_domain\s*=\s*true/m);
+    assert.match(config, /^workers_dev = false$/m);
+    assert.match(config, /^preview_urls = false$/m);
+
+    const isRouted = path => routes.some(pattern => {
+        const target = `siptool.clcohio.org${path}`;
+        return pattern.endsWith("*") ? target.startsWith(pattern.slice(0, -1)) : target === pattern;
+    });
+    for (const path of ["/", "/download", "/download/", "/download/index.html", "/download/windows?x=1"]) {
+        assert.ok(isRouted(path), path);
+    }
+    for (const path of ["/?x=1", "/download?x=1", "/setup.exe", "/sip-testing-tool.application?x=1", "/Application%20Files/sip-testing-tool_3_0_2_0/sip-testing-tool.exe.deploy"]) {
+        assert.ok(!isRouted(path), path);
+    }
+});

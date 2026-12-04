@@ -1,5 +1,7 @@
 # SIP Testing Tool
 
+Get the Windows, Linux and macOS packages from [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases). Once the Cloudflare Worker is deployed, the [SIP Testing Tool download page](https://siptool.clcohio.org/) will provide permanent links to the latest stable packages. See the [manual deployment guide](deployment/cloudflare/README.md) for setup and verification.
+
 **Avalonia is the sole supported SIP Testing Tool desktop app**, targeting Windows, Linux and macOS. The canonical project is `src/sip-testing-tool`, with `sip-testing-tool.exe` on Windows, `sip-testing-tool.dll` on Linux, and `sip-testing-tool` inside the macOS app bundle.
 
 The main window's title shows the running release version, including prerelease identifiers, for example **SIP Testing Tool v3.0.0-beta.6**. The title and updater read the same application informational version; commit/build metadata is omitted from the title.

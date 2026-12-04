@@ -1,0 +1,33 @@
+name: Cloudflare Worker tests
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'deployment/cloudflare/**'
+      - 'tests/release-version-cases.json'
+      - '.github/workflows/cloudflare-worker-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Worker syntax and Wrangler configuration
+        working-directory: deployment/cloudflare
+        run: |
+          node --check worker.js
+          python3 -c 'import tomllib; tomllib.loads(open("wrangler.toml", encoding="utf-8").read())'
+
+      - name: Run Worker tests
+        working-directory: deployment/cloudflare
+        run: npm test
