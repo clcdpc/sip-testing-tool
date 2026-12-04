@@ -267,7 +267,7 @@ public sealed class CirculationTests
 
         Reply(client.FeePaid(1, 0, 0.89m, PatronBarcode, "1234"), "38Y");
         var atLimit = PatronReplies(client, PatronBarcode, "1234");
-        AssertPatronFlags(atLimit, BorrowingDenied, RenewalDenied, "Excessive outstanding fines");
+        AssertPatronFlags(atLimit, BorrowingDenied, RenewalDenied, "Excessive outstanding fees");
         Assert.IsTrue(atLimit.All(response => Field(response, "BV") == "30.00"));
         AssertPatronFlags(PatronReplies(client, PatronBarcode, "wrong"), BorrowingDenied, RenewalDenied, "Recall privileges denied", "Hold privileges denied");
         Assert.AreEqual(reason, Field(Reply(client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode), "120"), "AF"));
@@ -281,6 +281,23 @@ public sealed class CirculationTests
         Reply(client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode), "121");
         Reply(client.Renew(PatronBarcode, "1234", null, existing), "301Y");
         Reply(client.RenewAll(PatronBarcode, "1234"), "66100020003");
+    }
+
+    [TestMethod]
+    public async Task RentalOnlyBalanceSetsTheOutstandingFeesFlag()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem, feeAcknowledged: "Y"), "121");
+            Reply(client.ItemCheckIn(RentalItem, Now, returnLocation: "WILLOW"), "101");
+        }
+
+        var responses = PatronReplies(client, EmptyPatron, "2345");
+        AssertPatronFlags(responses, BorrowingDenied, RenewalDenied, "Excessive outstanding fees");
+        Assert.IsTrue(responses.All(response => Field(response, "BV") == "30.00"));
     }
 
     [TestMethod]

@@ -1,3 +1,4 @@
+using System.Globalization;
 using static Clc.Sip.MockServer.Tests.Fixture;
 
 namespace Clc.Sip.MockServer.Tests;
@@ -106,28 +107,35 @@ public sealed class TimestampTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task DueDatesAndOverdueStatusFollowAbsoluteOrderDuringFallBack(bool renewal)
+    [DataRow(false, 5, "20261101   Q011000")]
+    [DataRow(false, 6, "20261101   R011000")]
+    [DataRow(true, 5, "20261101   Q011000")]
+    [DataRow(true, 6, "20261101   R011000")]
+    public async Task DueDatesAndOverdueStatusFollowAbsoluteOrderDuringFallBack(bool renewal, int utcHour, string dueInRequest)
     {
-        var clock = new TestClock(Eastern) { Current = new(2026, 11, 1, 5, 55, 0) };
+        var due = new DateTime(2026, 11, 1, utcHour, 10, 0);
+        var clock = new TestClock(Eastern) { Current = due.AddMinutes(-15) };
         await using var server = Start(clock: clock);
         using var client = Connect(server);
         Reply(client.Custom(Login), "941");
         if (renewal)
         {
-            Reply(client.Custom(Lend("11", "20261101   Z054000", "20261101   Z054500")), "121");
+            Reply(client.Custom(Lend("11", Utc(due.AddMinutes(-30)), Utc(due.AddMinutes(-25)))), "121");
         }
-        var loan = Reply(client.Custom(Lend(renewal ? "29" : "11", FallEarly, FallLate)), renewal ? "301" : "121");
-        Assert.AreEqual("20261101    011000", Field(loan, "AH"));
+        var loan = Reply(client.Custom(Lend(renewal ? "29" : "11", Utc(due.AddMinutes(-20)), dueInRequest)), renewal ? "301" : "121");
+        Assert.AreEqual(Utc(due), Field(loan, "AH"));
+        var item = Reply(client.Custom(ItemInfo(ItemBarcode, Utc(clock.Current))), "1804");
+        Assert.AreEqual(Utc(due), Field(item, "AH"));
 
-        var before = Reply(client.Custom(PatronInfo("20261101   Z055500", " Y    ")), "64");
+        var before = Reply(client.Custom(PatronInfo(Utc(clock.Current), " Y    ")), "64");
         Assert.IsEmpty(Fields(before, "AT"));
-        clock.Current = new(2026, 11, 1, 6, 11, 0);
-        const string afterDue = "20261101   Z061100";
+        clock.Current = due.AddMinutes(1);
+        var afterDue = Utc(clock.Current);
         Assert.AreEqual(ItemBarcode, Field(Reply(client.Custom(PatronInfo(afterDue, " Y    ")), "64"), "AT"));
         var returned = Reply(client.Custom(CheckIn(ItemBarcode, afterDue, afterDue, "MAIN", "Overdue return")), "101");
         StringAssert.Contains(Field(returned, "AG"), "$0.50");
+
+        static string Utc(DateTime date) => date.ToString("yyyyMMdd   'Z'HHmmss", CultureInfo.InvariantCulture);
     }
 
     [TestMethod]

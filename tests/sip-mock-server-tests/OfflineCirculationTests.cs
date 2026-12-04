@@ -100,6 +100,29 @@ public sealed class OfflineCirculationTests
     }
 
     [TestMethod]
+    public async Task OfflineCheckinRejectsAReturnAfterTheScanWithoutChangingTheLoanOrFees()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        var scanned = Now.AddDays(-1);
+        var due = scanned.AddHours(1);
+        Reply(client.Custom(Lend("11", scanned.AddDays(-1), "Current loan", due)), "121");
+
+        var refused = Reply(client.Custom(CheckIn(Rental, scanned, Now, "MAIN", "Invalid return")), "100");
+        StringAssert.Contains(Field(refused, "AF"), "outside the loan period");
+        var loan = Reply(client.ItemInformation(Rental), "1804");
+        Assert.AreEqual(due.ToSipString(), Field(loan, "AH"));
+        Assert.AreEqual("Current loan", Field(loan, "CH"));
+        Assert.AreEqual("WILLOW", Field(loan, "AP"));
+        Assert.AreEqual("2.50", Field(Reply(client.PatronStatus(Borrower, "2345"), "24"), "BV"));
+
+        var corrected = Reply(client.Custom(CheckIn(Rental, scanned, scanned, "WILLOW", "Returned")), "101");
+        Assert.IsEmpty(Fields(corrected, "AG"));
+        Reply(client.ItemInformation(Rental), "1803");
+    }
+
+    [TestMethod]
     public async Task RenewAllUpdatesChronologyOnlyForRenewedLoansAndAllowsBackdatedReturns()
     {
         await using var server = Start();

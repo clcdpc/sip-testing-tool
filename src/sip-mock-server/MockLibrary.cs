@@ -107,7 +107,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         flags[4] = authenticated && patron!.CardReportedLost ? 'Y' : ' ';
         flags[5] = eligibility.TooManyLoans ? 'Y' : ' ';
         flags[6] = eligibility.TooManyOverdue ? 'Y' : ' ';
-        flags[10] = eligibility.ExcessiveFees ? 'Y' : ' ';
+        flags[11] = eligibility.ExcessiveFees ? 'Y' : ' ';
         flags[12] = recalls.Any(item => IsOverdue(item, now)) ? 'Y' : ' ';
 
         var header = (info ? "64" : "24") + new string(flags) + request.Header[..3] + now.DateTime.ToSipString();
@@ -209,7 +209,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             .Add("AB", request["AB"]).Add("AJ", item?.Title ?? "");
         if (item is not null)
         {
-            reply.Add("CF", item.Hold is null ? "0" : "1").Add("AH", item.Loan is Loan loan ? LocalDateTime(loan.Due).ToSipString() : null)
+            reply.Add("CF", item.Hold is null ? "0" : "1").Add("AH", item.Loan is Loan loan ? FormatDueDate(loan.Due) : null)
                 .Add("CJ", item.Loan?.RecalledOn?.ToSipString()).Add("CM", item.Hold?.PickupBy?.ToSipString())
                 .Add("BG", DemoData.LibraryName).Add("CK", item.Media).Add("AQ", item.Branch).Add("AP", item.Location).Add("CH", item.Properties);
             if (item.RentalFee > 0)
@@ -272,7 +272,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         var ok = error is null;
         var reply = Response($"{(checkout ? "12" : "30")}{(ok ? '1' : '0')}{sameBorrower.ToY_N()}{Magnetic(item)}{ok.ToY_N()}{now.DateTime.ToSipString()}")
             .Add("AA", PatronId(request, patron, ok || sameBorrower ? null : error)).Add("AB", item?.Barcode ?? request["AB"])
-            .Add("AJ", item?.Title ?? "").Add("AH", ok ? LocalDateTime(item!.Loan!.Due).ToSipString() : "")
+            .Add("AJ", item?.Title ?? "").Add("AH", ok ? FormatDueDate(item!.Loan!.Due) : "")
             .Add("CK", item?.Media).Add("CH", item?.Properties);
         if (item?.RentalFee > 0)
         {
@@ -296,7 +296,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             : effectiveDate > now.AddMinutes(5) ? "Transaction date is in the future."
             : noBlock ? OfflineCirculationError(item, effectiveDate,
                 item.InTransit && location == item.Destination ? action : CirculationAction.CheckIn) : null;
-        error ??= returned > now.AddMinutes(5) || loan is not null && returned < loan.Borrowed ? "Return date is outside the loan period."
+        error ??= returned > now.AddMinutes(5) || noBlock && returned > effectiveDate || loan is not null && returned < loan.Borrowed
+            ? "Return date is outside the loan period."
             : item is { Loan: null, InTransit: false } && !noBlock ? "Item is already in the library." : null;
 
         var alertCode = "  ";
@@ -571,6 +572,14 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     }
 
     private DateTime LocalDateTime(DateTimeOffset date) => TimeZoneInfo.ConvertTime(date, clock.LocalTimeZone).DateTime;
+
+    private string FormatDueDate(DateTimeOffset due)
+    {
+        var local = LocalDateTime(due);
+        return clock.LocalTimeZone.IsAmbiguousTime(local)
+            ? due.UtcDateTime.ToString("yyyyMMdd   'Z'HHmmss", CultureInfo.InvariantCulture)
+            : local.ToSipString();
+    }
 
     private DateTimeOffset DefaultDueDate(DateTimeOffset date) =>
         SipWire.CalendarInstant(LocalDateTime(date).AddDays(LoanDays), clock.LocalTimeZone);
