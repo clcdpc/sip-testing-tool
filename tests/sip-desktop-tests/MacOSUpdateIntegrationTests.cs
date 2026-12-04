@@ -211,6 +211,90 @@ public sealed class MacOSUpdateIntegrationTests
     }
 
     [TestMethod]
+    public async Task ChangedStagedBundleIsRetainedAndTheOriginalStaysInstalled()
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        fixture.CreateTestPreferences();
+        using var parent = StartWaitingParent();
+        try
+        {
+            using var helper = await fixture.PrepareAsync(parent.Id);
+            var workspace = Directory.GetDirectories(Path.GetDirectoryName(fixture.Installation.Path)!, ".sip-update-*").Single();
+            var staged = Path.Combine(workspace, "replacement", Path.GetFileName(fixture.App));
+            var verified = Path.Combine(fixture.Folder, "Moved verified update.app");
+            Directory.Move(staged, verified);
+            await fixture.UnpackAsync(fixture.Archive, staged);
+            var otherCopy = Fixture.Identify(staged);
+
+            await ExitWaitingParentAsync(parent);
+            var log = await fixture.ExpectHelperExitAsync(helper, 1);
+            StringAssert.Contains(log, "Changed staged application retained at: " + staged);
+            Assert.AreEqual(otherCopy, Fixture.Identify(staged));
+            Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
+            await fixture.VerifySignatureAsync();
+        }
+        finally
+        {
+            parent.StandardInput.Close();
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task HelperDefersUpdateWhileAnotherUserRunsSIPTestingTool()
+    {
+        using var fixture = new Fixture();
+        var (sudoExit, diagnostic) = await CommandAsync("/usr/bin/sudo", "-n", "-u", "nobody", "/usr/bin/true");
+        if (sudoExit != 0 && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
+        {
+            Assert.Inconclusive("The cross-account test needs noninteractive sudo access to run its fixture as nobody.");
+        }
+        Assert.AreEqual(0, sudoExit, diagnostic);
+
+        await fixture.UnpackOldAsync();
+        fixture.CreateTestPreferences();
+        var directory = Directory.CreateDirectory(Path.Combine("/private/tmp", "sip-update-process-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            File.SetUnixFileMode(directory.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite |
+                UnixFileMode.UserExecute | UnixFileMode.OtherExecute);
+            var executable = Path.Combine(directory.FullName, MacOSUpdateBundle.Executable);
+            File.Copy("/bin/cat", executable);
+            File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            var start = new ProcessStartInfo("/usr/bin/sudo")
+            {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            foreach (var argument in new[] { "-n", "-u", "nobody", "--", executable }) { start.ArgumentList.Add(argument); }
+            using var otherUser = Process.Start(start)!;
+            try
+            {
+                await otherUser.StandardInput.WriteLineAsync("ready");
+                Assert.AreEqual("ready", await otherUser.StandardOutput.ReadLineAsync().WaitAsync(Deadline));
+                using var parent = StartWaitingParent();
+                using var helper = await fixture.PrepareAsync(parent.Id);
+                await ExitWaitingParentAsync(parent);
+                var log = await fixture.ExpectHelperExitAsync(helper, 1);
+                StringAssert.Contains(log, "Another login is running SIP Testing Tool.");
+                Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
+                await fixture.VerifySignatureAsync();
+            }
+            finally
+            {
+                otherUser.StandardInput.Close();
+                await otherUser.WaitForExitAsync().WaitAsync(Deadline);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task HelperRefusesAnActiveInstanceOrRestoresTheOldBundleAfterAFailedMove(bool anotherInstance)
@@ -353,10 +437,10 @@ public sealed class MacOSUpdateIntegrationTests
             Installation = Identify(App);
         }
 
-        internal async Task UnpackAsync(string archive)
+        internal async Task UnpackAsync(string archive, string? app = null)
         {
             await RunAsync("/usr/bin/ditto", "-x", "-k", archive, Folder);
-            Directory.Move(Path.Combine(Folder, MacOSUpdateBundle.ArchiveBundleName), App);
+            Directory.Move(Path.Combine(Folder, MacOSUpdateBundle.ArchiveBundleName), app ?? App);
         }
 
         internal static MacOSUpdateInstaller.InstalledBundle Identify(string app) =>

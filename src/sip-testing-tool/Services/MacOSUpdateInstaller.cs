@@ -86,6 +86,7 @@ internal static class MacOSUpdateInstaller
         try
         {
             var extraction = Path.Combine(workspace, "extracted");
+            var replacement = Path.Combine(workspace, "replacement", Path.GetFileName(app));
             Directory.CreateDirectory(extraction);
             using (var stream = File.OpenRead(archive))
             {
@@ -106,10 +107,11 @@ internal static class MacOSUpdateInstaller
                 MacOSUpdateBundle.ValidateExtracted(appInZip, links, version, architecture, token);
                 await RunAsync("/usr/bin/codesign", workspace, "The extracted macOS bundle signature is invalid.", token,
                     "--verify", "--deep", "--strict", appInZip).ConfigureAwait(false);
-                var replacement = Directory.CreateDirectory(Path.Combine(workspace, "replacement"));
-                Directory.Move(appInZip, Path.Combine(replacement.FullName, Path.GetFileName(app)));
+                Directory.CreateDirectory(Path.GetDirectoryName(replacement)!);
+                Directory.Move(appInZip, replacement);
             }
 
+            var replacementIdentity = await ReadIdentityAsync(replacement, token).ConfigureAwait(false);
             Directory.CreateDirectory(Path.Combine(workspace, "previous"));
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
             using (new FileStream(log, new FileStreamOptions
@@ -123,7 +125,8 @@ internal static class MacOSUpdateInstaller
             {
                 await source.CopyToAsync(output, token).ConfigureAwait(false);
             }
-            var info = Command("/bin/bash", parent, script, workspace, app, bundle.Identity, processId.ToString(CultureInfo.InvariantCulture), log);
+            var info = Command("/bin/bash", parent, script, workspace, app, bundle.Identity, processId.ToString(CultureInfo.InvariantCulture),
+                log, replacementIdentity);
             info.Environment.Remove("BASH_ENV");
             await RequireOriginalBundleAsync(bundle, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
