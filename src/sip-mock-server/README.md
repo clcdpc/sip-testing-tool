@@ -1,0 +1,128 @@
+# SIP2 mock server
+
+The mock server runs a fictional library over SIP2 for demonstrations, training, and integration tests. It runs on .NET 10 on Windows, Linux, and macOS. Use it for local testing only. Production SIP service and full ILS emulation are outside its scope.
+
+## Run both profiles
+
+From the repository root, run `dotnet run --project src/sip-mock-server`. To build separately, run `dotnet build src/sip-mock-server`.
+
+| Profile | Address | Port | Desktop settings |
+| --- | --- | --- | --- |
+| Standard SIP2 | `127.0.0.1` | `6001` | [standard.sipc](examples/standard.sipc) |
+| Polaris | `127.0.0.1` | `6002` | [polaris.sipc](examples/polaris.sipc) |
+
+Both ports use SIP username `demo`, SIP password `demo`, institution `DEMO`, and terminal and login location `MAIN`. The optional terminal password is `desk`. The primary patron is `10000000000001` with PIN `1234`. Start circulation demos with available item `20000000000001`.
+
+Each port starts with the same seed data and keeps its own circulation, payment, and notice state. Connections to the same port share that state. Press Ctrl+C to stop. Restarting restores the original records, with dates relative to startup. The desktop and console distributions are built from their own projects.
+
+| Option | Values and defaults |
+| --- | --- |
+| `--profile` | `both` (default), `standard`, `polaris` |
+| `--standard-port` | `6001` by default |
+| `--polaris-port` | `6002` by default |
+| `--encoding` | `UTF-8` (default), `ISO-8859-1`, `US-ASCII`, `Windows-1252`, `UTF-16`, `UTF-16BE` |
+| `--delimiter` | `|` by default. Also accepts `^`, `~`, and `;`. Quote the delimiter in the shell. |
+| `--log` | `quiet`, `normal` (default), `verbose`. Verbose adds connection events. |
+| `--fault` | `none` (default), `bad-checksum`, `disconnect`. See [Fault simulation](#fault-simulation). |
+| `--help` | Show command-line usage. |
+
+For example, start only Polaris on port 6302.
+
+```sh
+dotnet run --project src/sip-mock-server -- --profile polaris --polaris-port 6302
+```
+
+The desktop uses `|` for requests and inspection. Use the default delimiter in the desktop walkthrough. The console runner can use a different separator via `FieldTerminator` on each command with tagged fields. Set the client and server to the same encoding. US-ASCII replaces unrepresentable characters with `?` in outgoing text.
+
+Both listeners bind to IPv4 loopback. SIP messages are plaintext. Use the fictional data and credentials below. Transaction logs report the profile, command, and outcome without raw messages, login passwords, or patron PINs.
+
+## Seed data
+
+**Fernwater Library** has a Main branch (`MAIN`) and Willow Annex (`WILLOW`). Patron addresses are in fictional Fernwater, `ZZ 00000`. Email addresses use `fernwater.example`, and telephone numbers use the reserved `202-555-01xx` range.
+
+| Patron | Barcode | Polaris username | PIN or password | Starting account |
+| --- | --- | --- | --- | --- |
+| Nora Vélin | `10000000000001` | `nvelin` | `1234` | Three loans, one overdue, one ready hold, one waiting hold, $20.89 due |
+| Eli Ternwell | `10000000000002` | `eternwell` | `2345` | Active account with no loans, holds, or fees |
+| Inés Alderwick | `10000000000003` | `ialderwick` | `3456` | Expired registration |
+| Rowan Fenlow | `10000000000004` | `rfenlow` | `4567` | Blocked card with borrowing and renewal restrictions |
+| Mira Thistledown | `10000000000005` | `mthistledown` | `5678` | $7.25 credit visible as `DB725` with EnvisionWare, waiting hold |
+| Devon Brambletide | `10000000000006` | `dbrambletide` | `Juniper6` | Mixed renewal eligibility and an overdue recall |
+
+| Item | Barcode | Home / collection | Starting status |
+| --- | --- | --- | --- |
+| The Glass Orchard | `20000000000001` | `MAIN` / FIC | Available |
+| A Cartographer of Rain | `20000000000002` | `MAIN` / FIC | Checked out to Nora, renewable |
+| Letters from the Reed House | `20000000000003` | `WILLOW` / MEM | Checked out to Nora, overdue |
+| The Lantern Index | `20000000000004` | `MAIN` / REF | On the hold shelf for Nora |
+| Far Shore Almanac | `20000000000005` | `WILLOW` / LOC | Missing |
+| The Quiet Signal | `20000000000006` | `WILLOW` / AUD | Available audio tape, $2.50 rental fee |
+| Small Museums of Snow | `20000000000007` | `WILLOW` / ART | Checked out to Devon, waiting hold for Nora at `MAIN` |
+| Notes from a Moth Garden | `20000000000008` | `MAIN` / NAT | Checked out to Nora. On return, it goes on the `MAIN` hold shelf for Mira. |
+| Moss at the Edge of Town | `20000000000009` | `WILLOW` / NAT | Checked out to Devon, renewable |
+| Field Guide to Paper Kites | `20000000000010` | `WILLOW` / CRA | Checked out to Devon, recalled and ineligible for renewal |
+| Atlas of Unbuilt Bridges | `20000000000011` | `WILLOW` / ENG | Available book with CD |
+
+| Nora’s fee ID | Fee type | Amount | Related item |
+| --- | --- | --- | --- |
+| `2516041` | `03` Overdue | $5.00 | Letters from the Reed House |
+| `2516042` | `06` Replacement | $15.89 | Far Shore Almanac |
+
+## Commands and simulation rules
+
+Both ports implement Login (`93/94`), SC/ACS Status (`99/98`), Patron Status (`23/24`), Patron Information (`63/64`), Item Information (`17/18`), Checkout (`11/12`), Checkin (`09/10`), Renew (`29/30`), Renew All (`65/66`), Fee Paid (`37/38`), End Session (`35/36`), and Resend (`97/96`). The Polaris port also implements Notice Update (`43/44`). ACS Status advertises the 16 standard `BX` positions, which have no position for Notice Update. The server ignores unsupported commands and leaves the connection open. A desktop request for an unsupported command therefore waits for its transaction timeout.
+
+- **Login and identification.** ACS Status and Resend are available before login. Other commands require a successful `93` using algorithm `0` for both credentials and institution `DEMO` on the request. Omitted or blank `AC` is accepted. If supplied, `AC` must be `desk`. Patron commands require the patron PIN or password, except Notice Update, which uses terminal authentication. End Session leaves the terminal logged in. ACS Status accepts versions 2.00 and newer and replies with 2.00. Status and language inputs are accepted, with English screen messages and a simulated receipt line for overdue returns.
+- **Patron Information.** The six counts report ready holds, overdue items, all loans, outstanding fine entries, recalls, and waiting holds. Choose a summary to get its details. `BP` and `BQ` are inclusive and one-based. Standard fills omitted endpoints with the start or end of the list. Polaris needs both to emit detail rows. A valid barcode can coexist with an expired registration, blocked card, or incorrect PIN. Look at `BL`, `CQ`, and the status flags together.
+- **Loans and renewals.** Registration is current through the expiration day. A loan defaults to 21 days and can be renewed once. A default renewal extends the later of the current due date and the effective transaction date by 21 days. Explicit due dates are honored in both modes if they advance the loan and are within one year of the server date. Limits are six loans, three overdue items, and $30 in fees. Missing items, items in transit, and another patron’s held items are unavailable for checkout. A hold, recall, or prior renewal can prevent renewal. The mock library renews only for the borrower, including when third-party renewal is permitted by the terminal. Renew can look up by the exact title if `AB` is omitted. Checkout with renewal allowed can also renew a loan for its borrower.
+- **Returns and offline reports.** `AP` chooses the return branch. Blank `AP` falls back to the login branch, with `MAIN` as the default. `CH` is stored on successful checkout, renewal, or return. An overdue return adds a flat $0.50 based on the supplied return date. Items can be placed on a five-day hold shelf or routed to another branch. The pickup date is informational and the hold stays reserved until checkout or reset. No-block mode uses the request’s transaction date for lending, accepts already-received returns, and records an offline rental charge without requiring `BOY`. Identity and availability checks remain active. `BIY` receives a refusal without undoing a previous operation.
+- **Fees.** Rentals require `BOY` during online checkout and renewal. Payments use USD and methods `00` (cash), `01` (Visa), or `02` (credit card). `CG` selects one fee. Without it, the specified fee type is paid oldest first. Fee type `01` can pay across types. Invalid or excessive payments leave balances intact. For a supplied `BK`, the mock echoes it and recognizes identical payment retries per patron. A reused reference with different payment data is refused. Each patron can retain up to 1,024 references per run. The separate credit balance is informational.
+- **Wire behavior.** Connections accept CR and an optional following LF, and support successive commands. Error detection follows the first valid transaction. With checksums enabled, a validated `AY` is echoed, sequence digits wrap, and an exact replay returns the cached reply. The `96/97` resend messages omit `AY`. Malformed frames receive `96`. Oversized frames close the connection. Limits are 16 KiB per request including CR, 255 characters per tagged field, and 32 concurrent connections per profile. Idle or stalled connections close after a five-minute transaction deadline.
+
+The standard layouts follow the [3M SIP2 specification](https://developers.exlibrisgroup.com/wp-content/uploads/2020/01/3M-Standard-Interchange-Protocol-Version-2.00.pdf).
+
+## Polaris extensions
+
+The wire formats follow the repository’s [field dictionary](../../examples/field-definitions.example.json) and [Polaris inspector](../sip-core/Inspection/SipLogFields.Polaris.cs). The rules below describe the mock implementation of that subset.
+
+| Message | Fields and behavior |
+| --- | --- |
+| Login `93` | `VP` selects the vendor for the connection. Omitted, explicit `SIP`, and unrecognized values use `SIP`. `CPAUTHENTICATE` requires a case-sensitive patron PIN/password. `CPAUTHENTICATE_INSENSITIVE` uses case-insensitive comparison. The default comparison is case-sensitive. The legacy `CV` login field is ignored. |
+| Patron Status `24` and Patron Information `64` | Authenticated username requests return the resolved barcode in `AA` and `PB`. `PC` is the internal patron ID. `FA` is the outstanding total in integer cents in the mock. |
+| Patron Information `64` | `BC` is a SIP birth date, `PX` is expiration at local end of day, and `PY` indicates expiry. `PA`, `PE`, `PS`, `PZ`, and `U1`–`U5` expose the mock patron code, home branch, statistical class, postal code, and library attributes. Registration starts two years before startup for active patrons and four years before startup for the expired patron. It expires after three years. |
+| EnvisionWare `64` | `DB` is the separate credit balance in integer cents. `SI` repeats `PC`. The mock evaluates `PY` for all vendors. Exact Polaris monetary units and expiration evaluation gates are unconfirmed. |
+| Checkin `10` | `CV` is two spaces for a normal return, `01` for a hold at another branch, `02` for a local hold, or `04` for a transfer to the home branch. `CR` and `CS` carry collection and call number. `CT`, `CY`, and `DA` describe the next hold when present. |
+| Notice Update `43/44` | Records delivery status, date, medium, type, and optional `DE` comment for a known patron and item. The most recent delivery date wins for each patron, item, medium, and type. The mock uses `44Y` for an accepted update and `44N` for a refusal. `BK`, when present, is echoed unchanged as opaque data. Polaris’s actual result codes and the business meaning of `BK` are unconfirmed. |
+| Deposit activity `41/42` | Interactive support is deferred because request `41` has an unconfirmed layout. The existing inspector understands the known response fields `AA`, `DB`, and `TX`. The analyzed build emitted literal `TX0`, whose broader meaning is unconfirmed. |
+
+### Fine-entry formats
+
+Select **Fine items** with `BP` set to `1` and `BQ` set to `5`. `AV` is a standard SIP2 field, so both profiles return it. The standard port uses simple text such as `Overdue charge $5.00`. The Polaris port emits repeated entries in these layouts.
+
+| Login vendor | Mock `AV` layout | First seeded entry |
+| --- | --- | --- |
+| `SIP`, `ITG`, `ENVISIONWARE` | Transaction ID and amount | `2516041 $5.00` |
+| `COMPRISE` | Transaction ID, amount, quoted type and description, barcode, title | `2516041 $5.00 "Charge Overdue charge" 20000000000003 Letters from the Reed House` |
+| `3M` | Amount-first post-4.1 layout with a combined description/title | `$5.00 Charge Overdue charge Letters from the Reed House` |
+
+Historical references disagree on some COMPRISE and 3M mappings. The table gives the mock mappings so that all three inspector layouts are easy to demonstrate.
+
+## Screenshot walkthrough
+
+1. Run the server with default settings. In the desktop app, choose **Settings → Import settings** and load [standard.sipc](examples/standard.sipc), then select **Connect** and **Login**. Run **ACS Status**. Hover over a position in `BX` and click **+** on the response to see supported and unsupported flags in the expanded table.
+2. Run **Patron information** for Nora (`10000000000001`, PIN `1234`). Select **Charged items** and leave `BP`/`BQ` at `1`/`5` to display repeating `AU` entries. Select **Fine items** to see standard `AV` entries. For set patron flags, run **Patron status** for Rowan (`10000000000004`, PIN `4567`) and hover over the first status positions. Restore Nora’s barcode and PIN afterward.
+3. Run **Item information** for `20000000000001`. Use the fixed field tooltip on **Circulation status** to show **Available**. Run **Checkout** with Nora, then repeat **Item information** and **Patron information → Charged items** to see the new loan. Run **Renew** with the optional due date unchecked, inspect the updated `AH`, then run **Checkin** at `MAIN`. To show a refusal, attempt to check out missing item `20000000000005` and inspect its `AF` message.
+4. Import [polaris.sipc](examples/polaris.sipc), connect to port `6002`, log in with the included **COMPRISE** vendor, and run **ACS Status**. For Nora, run **Patron information → Fine items** with `BP=1`, `BQ=5`. Open the `64` response’s **+** table and look for `BC`, `PX`, `U1`–`U5`, and the two detailed `AV` entries with six child rows each. Hover over the `AV` identifier for the inline breakdown. The standard port’s `64` offers a direct comparison.
+5. Log in again on port `6002` with vendor **3M**, then **SIP**, rerunning **Fine items** after each login. The `AV` child rows change with the vendor. Try **ENVISIONWARE** and Mira (`10000000000005`, PIN `5678`) to show `DB725` and `SI`. Type `nvelin` as the patron identifier with PIN `1234` to show `PB` resolving the barcode.
+6. For a Polaris checkin alert, return `20000000000007` first at `WILLOW`, then at `MAIN`. Both `10` messages show collection and call number. `CV` changes from `01` to `02`, and `CT`, `CY`, and `DA` name the hold pickup and patron. For a fee change, pay $2.00 with fee type `03`, payment type `00`, fee ID `2516041`, and transaction ID `demo-payment`, then refresh Nora’s **Fine items** on the same port.
+
+## Fault simulation
+
+Faults are opt-in and apply to the first successful Checkout on each connection. Both run after the loan is committed, so you can inspect the item afterward to resolve the outcome.
+
+| Option | Effect |
+| --- | --- |
+| `--fault bad-checksum` | Sends an invalid response checksum for the checkout on a checksummed connection. A `97` or exact request replay can retrieve the intact cached reply. |
+| `--fault disconnect` | Closes that connection before sending the checkout reply. Reconnect and run Item Information to see the recorded loan. |
+
+Run the integration suite with `dotnet test tests/sip-mock-server-tests/sip-mock-server-tests.csproj --configuration Release`.

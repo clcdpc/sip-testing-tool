@@ -1,0 +1,100 @@
+using System.Globalization;
+
+namespace Clc.Sip.MockServer;
+
+internal sealed class DemoData
+{
+    internal const string Institution = "DEMO";
+    internal const string LibraryName = "Fernwater Library";
+    internal const string MainBranch = "MAIN";
+    internal const string Annex = "WILLOW";
+    internal const string User = "demo";
+    internal const string Password = "demo";
+    internal const string TerminalPassword = "desk";
+    internal const string PrimaryPatron = "10000000000001";
+    internal const string PrimaryPin = "1234";
+    internal const string FirstItem = "20000000000001";
+
+    internal Patron[] Patrons { get; }
+    internal Item[] Items { get; }
+
+    internal DemoData(DateTime now)
+    {
+        var registered = now.Date.AddYears(-2);
+        var nora = new Patron(1, "Nora Vélin", "nvelin", PrimaryPin, new(1987, 4, 18), "18 Lantern Walk", registered);
+        var eli = new Patron(2, "Eli Ternwell", "eternwell", "2345", new(1993, 11, 2), "7 Inkwell Lane", registered);
+        var ines = new Patron(3, "Inés Alderwick", "ialderwick", "3456", new(1978, 8, 22), "42 Raincap Way", now.Date.AddYears(-4)) { Branch = Annex };
+        var rowan = new Patron(4, "Rowan Fenlow", "rfenlow", "4567", new(1982, 1, 25), "11 Paperbark Close", registered) { Blocked = true };
+        var mira = new Patron(5, "Mira Thistledown", "mthistledown", "5678", new(1999, 5, 14), "9 Willowglass Court", registered) { Credit = 7.25m, Branch = Annex };
+        var devon = new Patron(6, "Devon Brambletide", "dbrambletide", "Juniper6", new(1991, 3, 8), "27 Juniper Mews", registered) { Branch = Annex };
+        Patrons = [nora, eli, ines, rowan, mira, devon];
+
+        Items =
+        [
+            new(1, "The Glass Orchard", "Tess Hollowmere", "FIC", "F HOL"),
+            new(2, "A Cartographer of Rain", "Celia Pondmere", "FIC", "F PON") { Loan = new(nora, now.AddDays(-14), now.AddDays(7)) },
+            new(3, "Letters from the Reed House", "Ivo Marshfell", "MEM", "920 MAR", Annex) { Loan = new(nora, now.AddDays(-26), now.AddDays(-5)) },
+            new(4, "The Lantern Index", "Evie Larkspur", "REF", "025 LAR") { Hold = new(nora, MainBranch, now.AddDays(5)) },
+            new(5, "Far Shore Almanac", "Ari Shoalwick", "LOC", "917 SHO", Annex) { Missing = true },
+            new(6, "The Quiet Signal", "Dorian Bellgrove", "AUD", "TAPE BEL", Annex) { Media = "004", RentalFee = 2.50m },
+            new(7, "Small Museums of Snow", "Mara Cloudmere", "ART", "708 CLO", Annex)
+                { Loan = new(devon, now.AddDays(-17), now.AddDays(4)), Hold = new(nora, MainBranch) },
+            new(8, "Notes from a Moth Garden", "Jules Reedwren", "NAT", "595 REE")
+                { Loan = new(nora, now.AddDays(-11), now.AddDays(10)), Hold = new(mira, MainBranch) },
+            new(9, "Moss at the Edge of Town", "Nell Lichenford", "NAT", "588 LIC", Annex) { Loan = new(devon, now.AddDays(-10), now.AddDays(11)) },
+            new(10, "Field Guide to Paper Kites", "Orin Vellum", "CRA", "745 VEL", Annex)
+                { Loan = new(devon, now.AddDays(-22), now.AddDays(-1), RecalledOn: now.AddDays(-6)), Renewable = false },
+            new(11, "Atlas of Unbuilt Bridges", "Lena Beamford", "ENG", "624 BEA", Annex) { Media = "009" }
+        ];
+
+        nora.Fees.Add(new("2516041", "03", "Overdue charge", Items[2], 5.00m));
+        nora.Fees.Add(new("2516042", "06", "Replacement charge", Items[4], 15.89m));
+    }
+
+    internal static bool IsBranch(string code) => code is MainBranch or Annex;
+}
+
+internal sealed class Patron(int number, string name, string username, string pin, DateTime birthDate, string street, DateTime registered)
+{
+    internal string Barcode { get; } = (10000000000000L + number).ToString(CultureInfo.InvariantCulture);
+    internal string Id { get; } = (42000 + number).ToString(CultureInfo.InvariantCulture);
+    internal string Name { get; } = name;
+    internal string Username { get; } = username;
+    internal string Pin { get; } = pin;
+    internal DateTime BirthDate { get; } = birthDate;
+    internal DateTime Expires { get; } = registered.AddYears(3).AddDays(1).AddSeconds(-1);
+    internal string Address { get; } = street + ", Fernwater ZZ 00000";
+    internal string Email { get; } = username + "@fernwater.example";
+    internal string Phone { get; } = FormattableString.Invariant($"202-555-{100 + number:0000}");
+    internal string Branch { get; init; } = DemoData.MainBranch;
+    internal bool Blocked { get; init; }
+    internal decimal Credit { get; init; }
+    internal List<Fee> Fees { get; } = [];
+    internal decimal Balance => Fees.Sum(fee => fee.Balance);
+    internal Dictionary<string, Payment> Payments { get; } = new(StringComparer.Ordinal);
+}
+
+internal sealed class Item(int number, string title, string author, string collection, string callNumber, string branch = DemoData.MainBranch)
+{
+    internal string Barcode { get; } = (20000000000000L + number).ToString(CultureInfo.InvariantCulture);
+    internal string Title { get; } = title;
+    internal string Collection { get; } = collection;
+    internal string CallNumber { get; } = callNumber;
+    internal string Branch { get; } = branch;
+    internal string Location { get; set; } = branch;
+    internal string Properties { get; set; } = $"Author {author} / {collection}";
+    internal string Media { get; init; } = "001";
+    internal bool Magnetic => Media == "004";
+    internal bool Renewable { get; init; } = true;
+    internal decimal RentalFee { get; init; }
+    internal bool Missing { get; init; }
+    internal Loan? Loan { get; set; }
+    internal Hold? Hold { get; set; }
+    internal string Destination => Hold?.Pickup ?? Branch;
+    internal bool InTransit => Loan is null && Location != Destination;
+}
+
+internal sealed record Loan(Patron Patron, DateTime Borrowed, DateTime Due, bool Renewed = false, DateTime? RecalledOn = null);
+internal sealed record Hold(Patron Patron, string Pickup, DateTime? PickupBy = null);
+internal sealed record Fee(string Id, string Type, string Description, Item Item, decimal Balance);
+internal sealed record Payment(string Type, string Method, string FeeId, decimal Amount);

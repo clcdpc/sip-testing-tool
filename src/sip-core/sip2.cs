@@ -523,7 +523,7 @@ namespace Clc.Sip
                 return SipChecksumStatus.Invalid;
             }
 
-            var expected = checksumPrefixSum is int sum ? FormatChecksum(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
+            var expected = checksumPrefixSum is int sum ? SipChecksum.Format(sum) : CalculateChecksum(body[..^4].ToString(), encoding);
             return body[^4..].Equals(expected, StringComparison.OrdinalIgnoreCase)
                 ? SipChecksumStatus.Valid : SipChecksumStatus.Invalid;
         }
@@ -543,17 +543,7 @@ namespace Clc.Sip
             return CalculateChecksum(msg, Encoding.UTF8);
         }
 
-        public static string CalculateChecksum(string msg, Encoding encoding)
-        {
-            int checksum = 0;
-            foreach (byte value in encoding.GetBytes(msg))
-            {
-                checksum = (checksum + value) & 0xFFFF;
-            }
-            return FormatChecksum(checksum);
-        }
-
-        private static string FormatChecksum(int byteSum) => ((-byteSum) & 0xFFFF).ToString("X4");
+        public static string CalculateChecksum(string msg, Encoding encoding) => SipChecksum.Calculate(encoding.GetBytes(msg));
 
         public int GetSeqNumber()
         {

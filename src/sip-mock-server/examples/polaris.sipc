@@ -1,0 +1,15 @@
+{
+  "server": "127.0.0.1",
+  "port": "6002",
+  "ao": "DEMO",
+  "ap": "MAIN",
+  "username": "demo",
+  "password": "demo",
+  "locationCode": "MAIN",
+  "vendorProfile": "COMPRISE",
+  "patronBarcode": "10000000000001",
+  "patronPIN": "1234",
+  "itemBarcode": "20000000000001",
+  "bp": "1",
+  "bq": "5"
+}
