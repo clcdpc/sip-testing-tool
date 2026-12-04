@@ -16,7 +16,7 @@ public sealed class SettingsStore
 
     public async Task<AppPreferences> LoadAsync() => await LoadIfPresentAsync() ?? new AppPreferences();
 
-    internal async Task<AppPreferences?> LoadIfPresentAsync()
+    internal async Task<AppPreferences?> LoadIfPresentAsync(bool useUpdatePreferences = true)
     {
         FileStream stream;
         try { stream = File.OpenRead(FilePath); }
@@ -27,12 +27,12 @@ public sealed class SettingsStore
         {
             var preferences = await JsonSerializer.DeserializeAsync<AppPreferences>(stream, SessionFields.JsonOptions)
                 ?? throw new InvalidDataException("The defaults file is empty.");
-            NormalizePreferences(preferences);
+            NormalizePreferences(preferences, useUpdatePreferences);
             return preferences;
         }
     }
 
-    internal static void NormalizePreferences(AppPreferences preferences)
+    internal static void NormalizePreferences(AppPreferences preferences, bool useUpdatePreferences)
     {
         preferences.Defaults = Normalize(preferences.Defaults ?? new SessionFields());
         if (string.IsNullOrWhiteSpace(preferences.EncodingName))
@@ -40,6 +40,7 @@ public sealed class SettingsStore
             throw new InvalidDataException("A text encoding is required.");
         }
         _ = Encoding.GetEncoding(preferences.EncodingName);
+        if (!useUpdatePreferences) { return; }
         preferences.UpdateFeedUrl ??= "";
         if (string.Equals(preferences.UpdateFeedUrl.Trim().TrimEnd('/'), UpdateService.LegacyFeedUrl, StringComparison.OrdinalIgnoreCase))
         {

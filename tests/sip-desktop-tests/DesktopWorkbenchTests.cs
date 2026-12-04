@@ -2,6 +2,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -153,6 +154,7 @@ public sealed class DesktopWorkbenchTests
         window.Show();
         try
         {
+            Assert.IsTrue(window.FindControl<Control>("UpdateSettings")!.IsVisible);
             var editing = (AppPreferences)window.DataContext!;
             editing.Defaults.Username = "unsaved-edit";
             Assert.AreEqual("test-user", original.Defaults.Username);
@@ -172,6 +174,69 @@ public sealed class DesktopWorkbenchTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task ClickOnceHidesUpdateControlsAndPreservesSavedUpdatePreferences() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        const string savedRepository = "https://example.test/old-repository";
+        await store.SaveAsync(new AppPreferences { UpdateFeedUrl = savedRepository, CheckUpdatesOnStartup = true });
+        using var updates = new UpdateService(_ => throw new AssertFailedException("ClickOnce created an updater."),
+            true, "3.0.1", isClickOnce: true);
+        using var model = new MainWindowViewModel(settingsStore: store, updates: updates);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            await model.InitializeAsync();
+            var settings = new SettingsWindow(model.Preferences, model.ShowUpdateControls);
+            var result = settings.ShowDialog<AppPreferences?>(window);
+            try
+            {
+                LayoutNow(window);
+                LayoutNow(settings);
+                Assert.IsFalse(window.FindControl<MenuItem>("UpdatesMenu")!.IsVisible);
+                Assert.IsFalse(window.FindControl<TextBlock>("UpdateStatusText")!.IsVisible);
+                Assert.IsFalse(window.FindControl<Button>("RestartUpdateButton")!.IsVisible);
+                Assert.IsFalse(settings.FindControl<Control>("UpdateSettings")!.IsVisible);
+                Assert.IsFalse(settings.FindControl<TextBox>("UpdateRepositoryField")!.IsEffectivelyVisible);
+                Assert.IsFalse(model.CheckUpdatesCommand.CanExecute(null) || model.RestartUpdateCommand.CanExecute(null));
+                await model.CheckUpdatesCommand.ExecuteAsync(null);
+                await model.RestartUpdateCommand.ExecuteAsync(null);
+                Assert.AreEqual("", model.UpdateStatus);
+                Assert.IsFalse(model.HasError || model.UpdateReady);
+
+                ((AppPreferences)settings.DataContext!).DarkTheme = true;
+                settings.FindControl<Button>("SaveDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.IsTrue(result.IsCompleted, settings.FindControl<TextBlock>("SettingsError")!.Text);
+                await model.SavePreferencesAsync((await result)!);
+                var saved = await store.LoadIfPresentAsync(useUpdatePreferences: false);
+                Assert.IsTrue(saved!.DarkTheme && saved.CheckUpdatesOnStartup);
+                Assert.AreEqual(savedRepository, saved.UpdateFeedUrl);
+            }
+            finally { settings.Close(); }
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task DevelopmentStartupSkipsUpdatesSilently() => ui.Dispatch(async () =>
+    {
+        using var scratch = new ScratchDirectory();
+        var store = new SettingsStore(Path.Combine(scratch.Path, "settings.json"));
+        using var fixture = new UpdateServiceTests.UpdateFixture(currentVersion: "0.0.0-dev");
+        using var model = new MainWindowViewModel(settingsStore: store, updates: fixture.CreateService());
+        await model.InitializeAsync();
+        Assert.IsTrue(model.Preferences.CheckUpdatesOnStartup);
+        Assert.AreEqual("", model.UpdateStatus);
+
+        await model.CheckUpdatesCommand.ExecuteAsync(null);
+        Assert.AreEqual("Updates are disabled for development builds.", model.UpdateStatus);
+        Assert.IsNull(fixture.Manager);
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task UpdateControlsFollowSavedRepositoryAndReloadedDefaults() => ui.Dispatch(async () =>
     {
         using var scratch = new ScratchDirectory();
@@ -185,6 +250,8 @@ public sealed class DesktopWorkbenchTests
         {
             await model.CheckUpdatesCommand.ExecuteAsync(null);
             LayoutNow(window);
+            Assert.IsTrue(window.FindControl<MenuItem>("UpdatesMenu")!.IsVisible);
+            Assert.IsTrue(window.FindControl<TextBlock>("UpdateStatusText")!.IsVisible);
             var restart = window.GetVisualDescendants().OfType<Button>()
                 .Single(button => Equals(button.Content, "Restart to update"));
             Assert.IsTrue(restart.IsVisible && restart.IsEffectivelyEnabled);

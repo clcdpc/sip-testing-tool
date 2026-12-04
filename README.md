@@ -195,6 +195,27 @@ Available updates download in the background and require a verified SHA-256 dige
 
 Updatum uses temporary download/helper files and a temporary backup during replacement; the Windows application folder contains only its EXE. A failed file swap restores the previous file, but there is no automatic rollback if the new app starts and then crashes. Updatum 0.4.1 may show its temporary Windows command window during restart. Packages remain unsigned until application signing is configured.
 
+### ClickOnce on Windows
+
+ClickOnce uses the installed .NET 10 x64 runtime and checks for updates before starting the app. It hides the Updates menu, update settings and restart controls while preserving preferences shared with the portable app. Windows ZIP and single-file EXE builds and the Linux AppImage use Updatum. macOS updates are manual.
+
+Publish stable ClickOnce releases from the KeyLocker-configured Windows workstation. Use Visual Studio with the .NET 10 SDK and ClickOnce Publishing components. Sign in to DigiCert KeyLocker, verify that its Windows KSP can use the signing key, and sync the Central Library Consortium certificate to the publishing user's Windows certificate store. Confirm that the certificate matches the thumbprint in `ClickOnceProfile.pubxml` and that the DigiCert timestamp service is reachable. Keep credentials and private keys in the signing environment. [Microsoft ClickOnce publishing documentation](https://learn.microsoft.com/en-us/visualstudio/deployment/clickonce-deployment-dotnet) · [DigiCert KeyLocker configuration](https://docs.digicert.com/en/digicert-keylocker/client-tools/cryptographic-libraries-and-frameworks/ksp-library.html)
+
+1. Open the solution in Visual Studio, open **Publish** on the **sip-testing-tool** project, and select **ClickOnceProfile**.
+2. In the ClickOnce settings, set **Publish version** to the next stable `MAJOR.MINOR.PATCH.0`. Advance the three-component semantic version for each release, keep **Revision** at zero, and leave **Automatically increment revision with each publish** unchecked.
+3. Save the settings and click **Publish**. The profile's `ApplicationVersion` must be a concrete four-component version and controls both the deployment and application versions. For example, `3.0.1.0` displays **SIP Testing Tool v3.0.1**. GitHub Releases continue to use Git tags and support prereleases.
+4. Inspect the output in `artifacts/clickonce/` before copying it to the deployment server. Compare the signed `sip-testing-tool.application` identity with a known installed release, including the name, public key token, `msil` architecture and provider URL `https://siptool.clcohio.org/sip-testing-tool.application`. Confirm the Central Library Consortium publisher signature and test the `setup.exe` prerequisite installer.
+
+To publish the version saved in the profile from the command line, use Visual Studio's MSBuild from Developer PowerShell.
+
+```powershell
+msbuild src/sip-testing-tool/sip-testing-tool.csproj /restore /t:Publish /p:PublishProfile=ClickOnceProfile
+```
+
+For an isolated Windows verification, add `/p:PublishDir=<temp-folder>/ /p:SignManifests=false /p:BootstrapperEnabled=false` to the MSBuild command. Run `pwsh -File build/TestClickOncePublish.ps1 -PublishDirectory <temp-folder> -Version 3.0.1` to inspect the generated manifests, version and payload. Run the script without arguments to check version validation, or use `-VerifyPublishing` from Developer PowerShell with ClickOnce Publishing installed to simulate consecutive unsigned publishes and check distribution switching. Windows desktop CI runs the same unsigned suite in temporary directories.
+
+For manual installation and upgrade tests, use a clean Windows VM and a staging URL. Publish a signed copy of the older Windows Forms release and the new Avalonia release with the same staging provider URL, signing identity, application name and `msil` architecture. First test a fresh installation of the Avalonia build. Then install the older Windows Forms build on a clean snapshot, replace the staging files with the newer deployment, and launch the installed shortcut. Confirm ClickOnce upgrades in place, the application opens with the three-component title, and no Updatum controls or status appear. Repeat from the previously installed Avalonia version if applicable. A recovery release must have a higher deployment version than the problematic release so affected clients pick it up on launch.
+
 ### GitHub release builds
 
 The **Desktop release** GitHub Actions workflow packages the Avalonia app when a `vMAJOR.MINOR.PATCH` tag, optionally followed by a prerelease identifier, is pushed. **The triggering Git tag is the sole release-version authority.** The workflow validates it once through `build/ReleaseVersion.ps1`, removes the leading `v`, and passes the resulting version explicitly as `-p:Version` to builds, tests and publishing on all four platforms. For example, `v3.0.0-beta.6` embeds `3.0.0-beta.6` in the application without changing any project file. Alpha, beta and release-candidate identifiers follow semantic version syntax; numeric identifiers cannot have leading zeroes (`beta.1`, not `beta.01`). Build metadata is also accepted and retained, but changing only metadata does not create a newer update. SDK-added source revision metadata remains valid SemVer and does not affect version precedence or the title.
@@ -260,9 +281,9 @@ dotnet build src/sip-testing-tool.sln --configuration Release --no-restore
 dotnet test src/sip-testing-tool.sln --configuration Release --no-build --no-restore
 ```
 
-Run `dotnet msbuild build/VerifyPublishPaths.proj` to check all five desktop publish profiles, including Visual Studio's XML-stream reader that has no profile file location. This checks their output destinations without building, signing or packaging a release.
+Run `dotnet msbuild build/VerifyPublishPaths.proj` to check all six desktop publish profiles, including Visual Studio's XML-stream reader that has no profile file location. This checks their output destinations without building, signing or packaging a release.
 
-Run `pwsh -File build/TestReleaseVersion.ps1` with the .NET 10 SDK to check release versioning, workflow permissions and package validation. On Linux, install `squashfs-tools` to build and inspect the local AppImage fixtures. The suite covers the packaging prerequisite and cache tests and the offline GitHub digest and publication tests. You can also run the offline publication tests directly with `pwsh -File build/TestGitHubRelease.ps1`.
+Run `pwsh -File build/TestReleaseVersion.ps1` with the .NET 10 SDK to check release versioning, ClickOnce version validation, workflow permissions and package validation. On Linux, install `squashfs-tools` to build and inspect the local AppImage fixtures. The suite covers the packaging prerequisite and cache tests and the offline GitHub digest and publication tests. You can also run the offline publication tests directly with `pwsh -File build/TestGitHubRelease.ps1`.
 
 For local static verification, run `pwsh -File build/VerifyDesktopRelease.ps1 -Directory <package-directory> -RuntimeIdentifier <rid> -Version <expected-version>`. Install `squashfs-tools` to inspect the AppImage payload on Linux. Use `-ApplicationPath <application.dll>` in place of the package directory and runtime identifier to check an unbundled build's version. To exercise Linux startup with the bundled runtime, run `xvfb-run --auto-servernum bash build/TestAppImage.sh <file>.AppImage` with Xvfb, xauth and the normal Linux desktop libraries installed.
 

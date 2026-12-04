@@ -390,7 +390,7 @@ public partial class MainWindow : Window
         // The submenu item is hidden once its menu closes. Return keyboard users
         // to the visible Settings menu that opened the dialog.
         var focused = sender is MenuItem ? SettingsMenuItem : FocusManager.GetFocusedElement() as Control;
-        var dialog = new SettingsWindow(Model.Preferences);
+        var dialog = new SettingsWindow(Model.Preferences, Model.ShowUpdateControls);
         var preferences = await dialog.ShowDialog<Models.AppPreferences?>(this);
         // Modal teardown and owner activation finish after the dialog task completes.
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>

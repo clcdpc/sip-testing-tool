@@ -3,6 +3,69 @@
   <PropertyGroup>
     <_ReleaseProjectDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</_ReleaseProjectDirectory>
   </PropertyGroup>
+  <Import Project="ClickOnceVersion.props" Condition="'$(PublishProtocol)' == 'ClickOnce'" />
+  <PropertyGroup Condition="'$(PublishProtocol)' == 'ClickOnce'">
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <!-- Keep the ClickOnce assembly and manifests apart from portable win-x64 builds. -->
+    <OutputPath>$(OutputPath)clickonce/</OutputPath>
+    <IntermediateOutputPath>$(IntermediateOutputPath)clickonce/</IntermediateOutputPath>
+    <DefineConstants>$(DefineConstants);CLICKONCE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PublishProtocol)' == 'ClickOnce'">
+    <ProjectReference Update="@(ProjectReference)">
+      <GlobalPropertiesToRemove>%(GlobalPropertiesToRemove);_ClickOnceVersion;NoBuild;Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion;IncludeSourceRevisionInInformationalVersion</GlobalPropertiesToRemove>
+    </ProjectReference>
+    <PackageReference Remove="StageKit.Updatum" />
+    <Compile Remove="Services/GitHubReleaseDiscovery.cs" />
+  </ItemGroup>
+
+  <Target Name="ValidateClickOnceVersion" BeforeTargets="PrepareForBuild;GetAssemblyVersion;_DeploymentSetClickOnceVersions;PrepareForPublish" Condition="'$(PublishProtocol)' == 'ClickOnce' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(_ClickOnceVersion)' == '' or '$(IsRevisionIncremented)' != 'false'"
+           Text="In Visual Studio Publish settings, set the ClickOnce version to MAJOR.MINOR.PATCH.0 and turn off automatic revision increment. Received ApplicationVersion='$(ApplicationVersion)', IsRevisionIncremented='$(IsRevisionIncremented)'." />
+    <Error Condition="$([System.Version]::Parse('$(_ClickOnceVersion)').Major) &gt; 65534 or $([System.Version]::Parse('$(_ClickOnceVersion)').Minor) &gt; 65534 or $([System.Version]::Parse('$(_ClickOnceVersion)').Build) &gt; 65534"
+           Text="In Visual Studio Publish settings, set each ClickOnce version component to a value between 0 and 65534. Received ApplicationVersion='$(ApplicationVersion)'." />
+  </Target>
+
+  <!-- PublishOnly can run after an ordinary build that did not produce ClickOnce output. -->
+  <Target Name="BuildClickOnceForPublishOnly" AfterTargets="SetGenerateManifests" DependsOnTargets="Build"
+          Condition="'$(PublishProtocol)' == 'ClickOnce'" />
+
+  <!-- The SDK can reuse a build .deps.json after the publish version changes. -->
+  <Target Name="TrackClickOnceVersionForDependencyFile" BeforeTargets="GenerateBuildDependencyFile"
+          Condition="'$(PublishProtocol)' == 'ClickOnce' and '$(GenerateAssemblyInfo)' == 'true'">
+    <PropertyGroup>
+      <MSBuildAllProjects>$(MSBuildAllProjects);$(GeneratedAssemblyInfoFile)</MSBuildAllProjects>
+    </PropertyGroup>
+  </Target>
+
+  <UsingTask TaskName="VerifyClickOnceAssemblyVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <AssemblyPath ParameterType="System.String" Required="true" />
+      <Version ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(AssemblyPath);
+        var assemblyVersion = System.Reflection.AssemblyName.GetAssemblyName(AssemblyPath).Version.ToString();
+        if (info.ProductVersion != Version || assemblyVersion != Version + ".0" || info.FileVersion != Version + ".0")
+            Log.LogError("The compiled application version does not match ClickOnce publish version {0}.0. Found AssemblyVersion='{1}', FileVersion='{2}', InformationalVersion (product version)='{3}' in '{4}'.", Version, assemblyVersion, info.FileVersion, info.ProductVersion, AssemblyPath);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="VerifyClickOncePublishVersion" BeforeTargets="_CopyFilesToPublishFolder" DependsOnTargets="ValidateClickOnceVersion" Condition="'$(PublishProtocol)' == 'ClickOnce'">
+    <XmlPeek XmlInputPath="$(TargetDir)$(TargetDeployManifestFileName)" Query="/*[local-name()='assembly']/*[local-name()='assemblyIdentity']/@version">
+      <Output TaskParameter="Result" PropertyName="_BuiltClickOnceManifestVersion" />
+    </XmlPeek>
+    <Error Condition="'$(_BuiltClickOnceManifestVersion)' != '$(ApplicationVersion)'"
+           Text="The built deployment manifest does not match ClickOnce publish version $(ApplicationVersion). Found assemblyIdentity version='$(_BuiltClickOnceManifestVersion)' in '$(TargetDir)$(TargetDeployManifestFileName)'." />
+    <XmlPeek XmlInputPath="$(TargetPath).manifest" Query="/*[local-name()='assembly']/*[local-name()='assemblyIdentity']/@version">
+      <Output TaskParameter="Result" PropertyName="_BuiltClickOnceApplicationManifestVersion" />
+    </XmlPeek>
+    <Error Condition="'$(_BuiltClickOnceApplicationManifestVersion)' != '$(ApplicationVersion)'"
+           Text="The built application manifest does not match ClickOnce publish version $(ApplicationVersion). Found assemblyIdentity version='$(_BuiltClickOnceApplicationManifestVersion)' in '$(TargetPath).manifest'." />
+    <VerifyClickOnceAssemblyVersion AssemblyPath="$(TargetPath)" Version="$(_ClickOnceVersion)" />
+  </Target>
   <Target Name="ExcludeSingleFileDebugSymbols" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true'">
     <ItemGroup>
       <FilesToBundle Remove="@(FilesToBundle)" Condition="'%(FilesToBundle.Extension)' == '.pdb'" />
