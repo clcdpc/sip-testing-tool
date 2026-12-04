@@ -57,8 +57,43 @@ public sealed class MacOSUpdateIntegrationTests
             Assert.IsTrue(File.GetUnixFileMode(Path.Combine(fixture.App, Exe)).HasFlag(UnixFileMode.UserExecute));
             Assert.AreEqual("keep this", File.ReadAllText(neighbor));
             Assert.AreEqual(Preferences, File.ReadAllText(preferences));
-            await fixture.VerifyInstalledSignatureAsync();
+            await fixture.VerifySignatureAsync();
             Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+        }
+        finally { await fixture.QuitIfRunningAsync(); }
+    }
+
+    [TestMethod]
+    public async Task PackagedApplicationHandsOffItsOwnRestartAndRelaunches()
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        var preferences = fixture.CreateTestPreferences();
+        var report = Path.Combine(fixture.Folder, "application exit.txt");
+        try
+        {
+            await RunAsync("/usr/bin/open", "-n", fixture.App, "--args", fixture.Archive, report);
+            var watch = Stopwatch.StartNew();
+            var exit = "";
+            while (watch.Elapsed < Deadline)
+            {
+                if (File.Exists(report)) { exit = await File.ReadAllTextAsync(report); }
+                Assert.IsFalse(exit.StartsWith("Update failed:", StringComparison.Ordinal), exit);
+                if (exit.Length != 0 && !File.Exists(Path.Combine(fixture.App, Obsolete))
+                    && Directory.GetDirectories(fixture.Folder, ".sip-update-*").Length == 0) { break; }
+                await Task.Delay(250);
+            }
+            StringAssert.EndsWith(exit, ":0", "The original app must exit through the Avalonia lifetime.");
+            var originalPid = int.Parse(exit.Split(':')[0], CultureInfo.InvariantCulture);
+            Assert.IsFalse(File.Exists(Path.Combine(fixture.App, Obsolete)));
+            Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+            using var updated = await fixture.WaitForAppAsync();
+            Assert.AreNotEqual(originalPid, updated.Id);
+            StringAssert.StartsWith(FileVersionInfo.GetVersionInfo(Path.Combine(fixture.App, Assembly)).ProductVersion!, fixture.Version.Value);
+            await fixture.VerifySignatureAsync();
+            var saved = await new SettingsStore(preferences).LoadAsync();
+            Assert.IsTrue(saved.DarkTheme);
+            Assert.IsFalse(saved.CheckUpdatesOnStartup || saved.ConnectOnStartup);
         }
         finally { await fixture.QuitIfRunningAsync(); }
     }
@@ -100,12 +135,12 @@ public sealed class MacOSUpdateIntegrationTests
             archive = badZip;
         }
         var hash = failure == "checksum" ? new string('0', 64) : await HashAsync(archive);
-        var error = await Assert.ThrowsAsync<InvalidDataException>(() => MacOSUpdateInstaller.PrepareAsync(fixture.App, archive, hash,
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => MacOSUpdateInstaller.PrepareAsync(fixture.Installation, archive, hash,
             version, architecture, Environment.ProcessId, fixture.Log, CancellationToken.None));
         StringAssert.Contains(error.Message, diagnostic);
         Assert.IsTrue(File.Exists(Path.Combine(fixture.App, Obsolete)));
         Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
-        await fixture.VerifyInstalledSignatureAsync();
+        await fixture.VerifySignatureAsync();
     }
 
     [TestMethod]
@@ -113,7 +148,7 @@ public sealed class MacOSUpdateIntegrationTests
     {
         using var fixture = new Fixture();
         await fixture.UnpackOldAsync();
-        Task<Process> Prepare(string archive, CancellationToken token) => MacOSUpdateInstaller.PrepareAsync(fixture.App, archive,
+        Task<Process> Prepare(string archive, CancellationToken token) => MacOSUpdateInstaller.PrepareAsync(fixture.Installation, archive,
             new string('0', 64), fixture.Version, RuntimeInformation.ProcessArchitecture, Environment.ProcessId, fixture.Log, token);
 
         await Assert.ThrowsAsync<FileNotFoundException>(() => Prepare(Path.Combine(fixture.Folder, "missing.zip"), CancellationToken.None));
@@ -131,6 +166,51 @@ public sealed class MacOSUpdateIntegrationTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public async Task OriginalBundleIdentityProtectsMovedAndReplacementApps(bool afterHandoff, bool installAnotherCopy)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        fixture.CreateTestPreferences();
+        using var parent = StartWaitingParent();
+        using var helper = afterHandoff ? await fixture.PrepareAsync(parent.Id) : null;
+        var movedApp = Path.Combine(fixture.Folder, "Moved original.app");
+        try
+        {
+            Directory.Move(fixture.App, movedApp);
+            if (installAnotherCopy) { await fixture.UnpackAsync(fixture.Archive); }
+            var otherCopy = MacOSUpdateInstaller.CaptureInstalledBundle(Path.Combine(fixture.App, Exe));
+            Assert.AreEqual(installAnotherCopy, otherCopy != null);
+
+            if (helper == null)
+            {
+                var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.PrepareAsync(parent.Id));
+                StringAssert.Contains(error.Message, "Reopen the intended installed app in Finder");
+            }
+            else
+            {
+                await ExitWaitingParentAsync(parent);
+                var log = await fixture.ExpectHelperExitAsync(helper, 1);
+                StringAssert.Contains(log, "Reopen the intended installed app in Finder");
+            }
+
+            Assert.AreEqual(otherCopy, MacOSUpdateInstaller.CaptureInstalledBundle(Path.Combine(fixture.App, Exe)));
+            Assert.AreEqual(fixture.Installation.Identity, Fixture.Identify(movedApp).Identity);
+            Assert.IsTrue(File.Exists(Path.Combine(movedApp, Obsolete)));
+            await fixture.VerifySignatureAsync(movedApp);
+            if (installAnotherCopy) { await fixture.VerifySignatureAsync(); }
+            Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+        }
+        finally
+        {
+            parent.StandardInput.Close();
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task HelperRefusesAnActiveInstanceOrRestoresTheOldBundleAfterAFailedMove(bool anotherInstance)
@@ -138,8 +218,7 @@ public sealed class MacOSUpdateIntegrationTests
         using var fixture = new Fixture();
         await fixture.UnpackOldAsync();
         fixture.CreateTestPreferences();
-        var parentInfo = new ProcessStartInfo("/bin/cat") { RedirectStandardInput = true, UseShellExecute = false };
-        using var parent = Process.Start(parentInfo)!;
+        using var parent = StartWaitingParent();
         try
         {
             if (anotherInstance)
@@ -153,9 +232,7 @@ public sealed class MacOSUpdateIntegrationTests
             if (!anotherInstance) { File.SetUnixFileMode(replacement, UnixFileMode.UserRead | UnixFileMode.UserExecute); }
             try
             {
-                parent.StandardInput.Close();
-                await parent.WaitForExitAsync().WaitAsync(Deadline);
-                Assert.AreEqual(0, parent.ExitCode);
+                await ExitWaitingParentAsync(parent);
                 var log = await fixture.ExpectHelperExitAsync(helper, 1);
                 StringAssert.Contains(log, anotherInstance ? "Another instance" : "Restored the previous application");
                 if (!anotherInstance)
@@ -169,13 +246,81 @@ public sealed class MacOSUpdateIntegrationTests
                 if (Directory.Exists(replacement)) { File.SetUnixFileMode(replacement, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
             }
             Assert.IsTrue(File.Exists(Path.Combine(fixture.App, Obsolete)));
-            await fixture.VerifyInstalledSignatureAsync();
+            await fixture.VerifySignatureAsync();
         }
         finally
         {
             parent.StandardInput.Close();
             await fixture.QuitIfRunningAsync();
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RejectedRelaunchRestoresOrRetainsThePreviousSignedBundle(bool missingExecutable)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        var preferences = fixture.CreateTestPreferences();
+        var neighbor = Path.Combine(fixture.Folder, "neighbor.txt");
+        File.WriteAllText(neighbor, "keep this");
+        using var parent = StartWaitingParent();
+        try
+        {
+            using var helper = await fixture.PrepareAsync(parent.Id);
+            var workspace = Directory.GetDirectories(fixture.Folder, ".sip-update-*").Single();
+            var stagedApp = Path.Combine(workspace, "replacement", Path.GetFileName(fixture.App));
+            var staged = Fixture.Identify(stagedApp);
+            var executable = Path.Combine(stagedApp, Exe);
+            // Fault the staged executable after verification so the native open request is rejected.
+            if (missingExecutable) { File.Delete(executable); }
+            else { File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+
+            await ExitWaitingParentAsync(parent);
+            var log = await fixture.ExpectHelperExitAsync(helper, 1);
+            StringAssert.Contains(log, "Launch Services could not open the update.");
+            if (missingExecutable)
+            {
+                // With no executable to check, lsof cannot establish that the replacement is idle.
+                var backup = Path.Combine(workspace, "previous", Path.GetFileName(fixture.App));
+                StringAssert.Contains(log, "Previous application retained at: " + backup);
+                Assert.AreEqual(fixture.Installation.Identity, Fixture.Identify(backup).Identity);
+                await fixture.VerifySignatureAsync(backup);
+                Assert.IsFalse(Directory.Exists(stagedApp));
+                Assert.IsFalse(File.Exists(Path.Combine(fixture.App, Exe)));
+                var (status, identity) = await CommandAsync("/usr/bin/stat", "-f", "%d:%i", fixture.App);
+                Assert.AreEqual(0, status, identity);
+                Assert.AreEqual(staged.Identity, identity.Trim());
+                StringAssert.StartsWith(FileVersionInfo.GetVersionInfo(Path.Combine(fixture.App, Assembly)).ProductVersion!, fixture.Version.Value);
+            }
+            else
+            {
+                StringAssert.Contains(log, "Moved the failed update out of the installation path.");
+                StringAssert.Contains(log, "Restored the previous application.");
+                using var restored = await fixture.WaitForAppAsync();
+                Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
+                await fixture.VerifySignatureAsync();
+                Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+            }
+            Assert.AreEqual("keep this", File.ReadAllText(neighbor));
+            Assert.AreEqual(Preferences, File.ReadAllText(preferences));
+        }
+        finally
+        {
+            parent.StandardInput.Close();
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    private static Process StartWaitingParent() => Process.Start(new ProcessStartInfo("/bin/cat")
+        { RedirectStandardInput = true, UseShellExecute = false })!;
+
+    private static async Task ExitWaitingParentAsync(Process parent)
+    {
+        parent.StandardInput.Close();
+        await parent.WaitForExitAsync().WaitAsync(Deadline);
+        Assert.AreEqual(0, parent.ExitCode);
     }
 
     private sealed class Fixture : IDisposable
@@ -187,6 +332,7 @@ public sealed class MacOSUpdateIntegrationTests
         internal string Folder { get; }
         internal string Archive { get; }
         internal ReleaseVersion Version { get; }
+        internal MacOSUpdateInstaller.InstalledBundle Installation { get; private set; } = null!;
         internal string Log => Path.Combine(Folder, "native helper.log");
 
         internal Fixture()
@@ -203,9 +349,19 @@ public sealed class MacOSUpdateIntegrationTests
 
         internal async Task UnpackOldAsync()
         {
-            await RunAsync("/usr/bin/ditto", "-x", "-k", oldArchive, Folder);
+            await UnpackAsync(oldArchive);
+            Installation = Identify(App);
+        }
+
+        internal async Task UnpackAsync(string archive)
+        {
+            await RunAsync("/usr/bin/ditto", "-x", "-k", archive, Folder);
             Directory.Move(Path.Combine(Folder, MacOSUpdateBundle.ArchiveBundleName), App);
         }
+
+        internal static MacOSUpdateInstaller.InstalledBundle Identify(string app) =>
+            MacOSUpdateInstaller.CaptureInstalledBundle(Path.Combine(app, Exe))
+                ?? throw new AssertFailedException("Could not identify the fixture app at " + app);
 
         internal string CreateTestPreferences()
         {
@@ -221,10 +377,10 @@ public sealed class MacOSUpdateIntegrationTests
             return path;
         }
 
-        internal async Task<Process> PrepareAsync(int pid) => await MacOSUpdateInstaller.PrepareAsync(App, Archive, await HashAsync(Archive),
+        internal async Task<Process> PrepareAsync(int pid) => await MacOSUpdateInstaller.PrepareAsync(Installation, Archive, await HashAsync(Archive),
             Version, RuntimeInformation.ProcessArchitecture, pid, Log, CancellationToken.None);
 
-        internal Task VerifyInstalledSignatureAsync() => RunAsync("/usr/bin/codesign", "--verify", "--deep", "--strict", App);
+        internal Task VerifySignatureAsync(string? app = null) => RunAsync("/usr/bin/codesign", "--verify", "--deep", "--strict", app ?? App);
 
         internal async Task<string> ExpectHelperExitAsync(Process helper, int expected)
         {
@@ -236,6 +392,7 @@ public sealed class MacOSUpdateIntegrationTests
 
         private async Task<int?> FindAppPidAsync()
         {
+            if (!File.Exists(Path.Combine(App, Exe))) { return null; }
             var (exit, output) = await CommandAsync("/usr/sbin/lsof", "-nP", "-w", "-a", "-d", "txt", "-F", "p", "--", Path.Combine(App, Exe));
             if (exit == 1 && output.Length == 0) { return null; }
             Assert.AreEqual(0, exit, output);

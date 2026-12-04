@@ -61,10 +61,14 @@ if kill -0 "$parent_pid" 2>/dev/null; then fail 'The application did not quit wi
 
 /bin/mkdir -- "$lock" || fail 'Could not lock the update location. Check its permissions and close other copies of the app.'
 own_lock=true
-[[ -d "$app" && ! -L "$app" && "$(/usr/bin/stat -f '%d:%i' "$app")" == "$identity" ]] \
-    || fail 'The installed application changed while the update was being prepared.'
 [[ -d "$replacement" && ! -L "$replacement" ]] || fail 'The staged application is missing.'
-bundle_idle "$app" || fail 'Another instance is using the installed bundle, or the updater could not check for running copies.'
+idle_status=0
+bundle_idle "$app" || idle_status=$?
+# The suffix keeps command substitution from trimming newlines in the directory name.
+[[ "$(pwd -P && printf '.')" == "$parent"$'\n.' && -d "$app" && ! -L "$app" \
+    && "$(/usr/bin/stat -f '%d:%i' "$app")" == "$identity" ]] \
+    || fail 'The installed application is missing or has changed. Reopen the intended installed app in Finder and check for updates again.'
+[[ "$idle_status" -eq 0 ]] || fail 'Another instance is using the installed bundle, or the updater could not check for running copies.'
 
 move_into "$app" "$workspace/previous" || fail 'Could not back up the app. Move it to a writable Applications folder or install the update manually.'
 # An executable opened just before the first move still refers to the previous bundle's inode.
@@ -72,7 +76,9 @@ bundle_idle "$backup" || fail 'The previous bundle is still in use.'
 move_into "$replacement" "$parent" || fail 'Could not move the verified bundle into place.'
 
 if ! /usr/bin/open -n "$app"; then
-    if bundle_idle "$app"; then move_into "$app" "$workspace/replacement" || true; fi
+    if bundle_idle "$app" && move_into "$app" "$workspace/replacement"; then
+        printf 'Moved the failed update out of the installation path.\n'
+    fi
     fail 'Launch Services could not open the update. Check the log and reopen the application from Finder.'
 fi
 printf 'Replaced the bundle and requested a relaunch.\n'

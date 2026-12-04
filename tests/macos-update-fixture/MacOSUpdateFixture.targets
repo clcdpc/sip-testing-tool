@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'sip-testing-tool'">
+    <StartupObject>Clc.Sip.Desktop.Tests.MacOSUpdateFixture</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'sip-testing-tool'">
+    <Compile Include="$(MSBuildThisFileDirectory)MacOSUpdateFixture.cs" />
+  </ItemGroup>
+</Project>

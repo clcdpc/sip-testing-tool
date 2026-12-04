@@ -158,12 +158,34 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
-    public async Task MacDoesNotFallBackToTheOtherArchitecture()
+    [DataRow("osx-arm64", "osx-x64")]
+    [DataRow("osx-x64", "osx-arm64")]
+    public async Task MacDoesNotFallBackToTheOtherArchitecture(string rid, string otherRid)
     {
-        using var fixture = new UpdateFixture(runtimeFolder: "osx-arm64", releases: [new("99.0.0", Rid: "osx-x64")]);
+        using var fixture = new UpdateFixture(runtimeFolder: rid, releases: [new("99.0.0", Rid: otherRid)]);
         using var updates = fixture.CreateService();
-        Assert.AreEqual("You have the latest version.", await updates.CheckAndDownloadAsync());
+        Assert.AreEqual("A newer release has no compatible update for this installation.", await updates.CheckAndDownloadAsync());
+        Assert.IsFalse(updates.IsReady);
         Assert.AreEqual(0, fixture.DownloadCount);
+    }
+
+    [TestMethod]
+    public async Task NewerReleaseForOtherDistributionsReportsNoCompatibleUpdate()
+    {
+        using var fixture = new UpdateFixture(releases: [new("99.0.0", Rid: "unsupported-rid")]);
+        using var updates = fixture.CreateService();
+        Assert.AreEqual("A newer release has no compatible update for this installation.", await updates.CheckAndDownloadAsync());
+        Assert.IsFalse(updates.IsReady);
+        Assert.AreEqual(0, fixture.DownloadCount);
+    }
+
+    [TestMethod]
+    public async Task MacWithoutAnIdentifiedBundleCanStartAndProvidesReopenGuidance()
+    {
+        using var updates = new UpdateService(_ => throw new AssertFailedException("Update check should be unavailable."),
+            supportsUpdates: false, currentVersion: "3.0.0", runtimeFolder: "osx-arm64");
+        Assert.IsFalse(updates.CanCheckOnStartup);
+        StringAssert.Contains(await updates.CheckAndDownloadAsync(), "Reopen the intended installed app in Finder");
     }
 
     [TestMethod]
@@ -232,9 +254,9 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
-    public async Task DraftsPrereleasesAndOtherPlatformsAreIgnored()
+    public async Task DraftsAndPrereleasesAreIgnored()
     {
-        using var fixture = new UpdateFixture(onlyIneligible: true);
+        using var fixture = new UpdateFixture(releases: [new("99.0.0", Draft: true), new("99.0.0", Prerelease: true)]);
         using var updates = fixture.CreateService();
         Assert.AreEqual("You have the latest version.", await updates.CheckAndDownloadAsync());
         Assert.IsFalse(updates.IsReady);
@@ -614,7 +636,7 @@ public sealed class UpdateServiceTests
         public UpdatumDownloadedAsset? Download { get; private set; }
         public TaskCompletionSource DownloadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public UpdateFixture(string? digest = "valid", bool onlyIneligible = false, bool blockDownload = false,
+        public UpdateFixture(string? digest = "valid", bool blockDownload = false,
             string currentVersion = "2.1.1", ReleaseSpec[]? releases = null, string? sidecar = null,
             Func<int, CancellationToken, Task>? beforePage = null, Func<Task>? beforeDownload = null,
             Action<UpdatumDownloadedAsset>? onDownloaded = null, PhaseGate? partialDownload = null,
@@ -623,9 +645,7 @@ public sealed class UpdateServiceTests
             this.runtimeFolder = runtimeFolder ?? UpdateService.RuntimeFolder;
             this.digest = digest == "valid" ? Convert.ToHexString(SHA256.HashData(payload)) : digest;
             this.sidecar = sidecar;
-            this.pages = pages ?? [releases ?? (onlyIneligible
-                ? [new("99.0.0", Draft: true), new("99.0.0", Prerelease: true), new("99.0.0", Rid: "unsupported-rid")]
-                : [new("99.0.0")])];
+            this.pages = pages ?? [releases ?? [new("99.0.0")]];
             releaseIds = this.pages.SelectMany(page => page).Distinct().Select((release, index) => (release, id: index + 1))
                 .ToDictionary(pair => pair.release, pair => pair.id);
             this.currentVersion = currentVersion;

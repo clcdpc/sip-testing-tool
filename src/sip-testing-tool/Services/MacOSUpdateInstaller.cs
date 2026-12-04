@@ -1,9 +1,11 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using StageKit.Updatum;
 
 namespace Clc.Sip.Desktop.Services;
@@ -12,8 +14,32 @@ internal static class MacOSUpdateInstaller
 {
     private const UnixFileMode PrivateDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private const string LocationGuidance = "Move the app in Finder to an Applications folder you can write to, reopen it, and try again, or install the update manually.";
+    internal const string BundleGuidance = "The installed macOS app is missing, has changed, or could not be identified. Reopen the intended installed app in Finder and check for updates again.";
 
-    internal static async Task<bool> InstallAsync(string app, UpdatumDownloadedAsset asset, CancellationToken token)
+    internal sealed record InstalledBundle(string Path, string Identity);
+
+    [SupportedOSPlatform("macos")]
+    internal static InstalledBundle? CaptureInstalledBundle(string? executable)
+    {
+        var app = MacOSUpdateBundle.FindInstalledBundle(executable);
+        if (app is null) { return null; }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            var parent = PhysicalDirectoryAsync(Path.GetDirectoryName(app)!, timeout.Token).GetAwaiter().GetResult();
+            app = Path.Combine(parent, Path.GetFileName(app));
+            var identity = ReadIdentityAsync(app, timeout.Token).GetAwaiter().GetResult();
+            return Regex.IsMatch(identity, @"\A-?[0-9]+:[1-9][0-9]*\z") ? new(app, identity) : null;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
+        {
+            Trace.WriteLine(ex.Message);
+            return null;
+        }
+    }
+
+    internal static async Task<bool> InstallAsync(InstalledBundle bundle, UpdatumDownloadedAsset asset, CancellationToken token)
     {
         if (!OperatingSystem.IsMacOS()) { throw new PlatformNotSupportedException(); }
         if (!asset.IsChecksumVerified || !ReleaseVersion.TryParse(asset.TagVersionStr, out var version))
@@ -21,14 +47,14 @@ internal static class MacOSUpdateInstaller
             throw new InvalidDataException("The macOS update does not have a verified release version and checksum.");
         }
         var log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Logs", "SIP Testing Tool", "macOS-update.log");
-        using var helper = await PrepareAsync(app, asset.FilePath, asset.Sha256, version, RuntimeInformation.ProcessArchitecture,
+        using var helper = await PrepareAsync(bundle, asset.FilePath, asset.Sha256, version, RuntimeInformation.ProcessArchitecture,
             Environment.ProcessId, log, token).ConfigureAwait(false);
         asset.SafeDeleteFile();
         return true;
     }
 
     [SupportedOSPlatform("macos")]
-    internal static async Task<Process> PrepareAsync(string app, string archive, string sha256, ReleaseVersion version,
+    internal static async Task<Process> PrepareAsync(InstalledBundle bundle, string archive, string sha256, ReleaseVersion version,
         Architecture architecture, int processId, string log, CancellationToken cancellationToken)
     {
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -36,10 +62,9 @@ internal static class MacOSUpdateInstaller
         var token = preparation.Token;
         token.ThrowIfCancellationRequested();
 
-        // Resolve parent symlinks before checking for App Translocation or staging beside the app.
-        var parent = await RunAsync("/bin/pwd", Path.GetDirectoryName(app)!, "Could not locate the installed application.", token, "-P").ConfigureAwait(false);
-        if (parent.EndsWith('\n')) { parent = parent[..^1]; }
-        app = Path.Combine(parent, Path.GetFileName(app));
+        var app = bundle.Path;
+        var parent = Path.GetDirectoryName(app)!;
+        await RequireOriginalBundleAsync(bundle, token).ConfigureAwait(false);
         if (app.Contains("/AppTranslocation/", StringComparison.OrdinalIgnoreCase))
         {
             throw new IOException("macOS is running this app from a translocated location. " + LocationGuidance);
@@ -47,10 +72,8 @@ internal static class MacOSUpdateInstaller
         var executable = Path.Combine(app, "Contents", "MacOS", MacOSUpdateBundle.Executable);
         if (MacOSUpdateBundle.FindInstalledBundle(executable) is null)
         {
-            throw new IOException("The installed macOS bundle could not be found. " + LocationGuidance);
+            throw new InvalidDataException(BundleGuidance);
         }
-        var identity = (await RunAsync("/usr/bin/stat", parent, "Could not identify the installed application.", token,
-            "-f", "%d:%i", app).ConfigureAwait(false)).Trim();
 
         var workspace = Path.Combine(parent, ".sip-update-" + Guid.NewGuid().ToString("N"));
         try { Directory.CreateDirectory(workspace, PrivateDirectory); }
@@ -100,8 +123,9 @@ internal static class MacOSUpdateInstaller
             {
                 await source.CopyToAsync(output, token).ConfigureAwait(false);
             }
-            var info = Command("/bin/bash", parent, script, workspace, app, identity, processId.ToString(CultureInfo.InvariantCulture), log);
+            var info = Command("/bin/bash", parent, script, workspace, app, bundle.Identity, processId.ToString(CultureInfo.InvariantCulture), log);
             info.Environment.Remove("BASH_ENV");
+            await RequireOriginalBundleAsync(bundle, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var helper = Process.Start(info) ?? throw new IOException("Could not start the macOS update helper.");
             handedOff = true;
@@ -120,6 +144,30 @@ internal static class MacOSUpdateInstaller
             }
         }
     }
+
+    private static async Task RequireOriginalBundleAsync(InstalledBundle bundle, CancellationToken token)
+    {
+        try
+        {
+            var parent = Path.GetDirectoryName(bundle.Path)!;
+            if (await PhysicalDirectoryAsync(parent, token).ConfigureAwait(false) == parent
+                && await ReadIdentityAsync(bundle.Path, token).ConfigureAwait(false) == bundle.Identity) { return; }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        {
+            throw new InvalidDataException(BundleGuidance, ex);
+        }
+        throw new InvalidDataException(BundleGuidance);
+    }
+
+    private static async Task<string> PhysicalDirectoryAsync(string directory, CancellationToken token)
+    {
+        var path = await RunAsync("/bin/pwd", directory, BundleGuidance, token, "-P").ConfigureAwait(false);
+        return path.EndsWith('\n') ? path[..^1] : path;
+    }
+
+    private static async Task<string> ReadIdentityAsync(string app, CancellationToken token) =>
+        (await RunAsync("/usr/bin/stat", "/", BundleGuidance, token, "-f", "%d:%i", app).ConfigureAwait(false)).Trim();
 
     private static ProcessStartInfo Command(string executable, string directory, params string[] arguments)
     {
