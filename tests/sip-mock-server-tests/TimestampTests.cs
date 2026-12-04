@@ -159,6 +159,36 @@ public sealed class TimestampTests
     }
 
     [TestMethod]
+    public async Task HoldPickupDatesMoveForwardThroughTheSpringGap()
+    {
+        var clock = new TestClock(Eastern) { Current = new(2026, 3, 3, 7, 10, 0) };
+        await using var server = Start(clock: clock);
+        using var client = Connect(server, SipProfile.Polaris);
+        Reply(client.Custom(Login), "941");
+        const string returned = "20260303   Z071000";
+        const string expectedPickup = "20260308    031000";
+        var seededHold = Reply(client.Custom(ItemInfo("20000000000004", returned)), "1808");
+        Assert.AreEqual(expectedPickup, Field(seededHold, "CM"));
+
+        clock.Current = clock.Current.AddDays(1);
+        const string scanned = "20260304   Z071000";
+        const string item = "20000000000007";
+        Reply(client.Custom(CheckIn(item, scanned, returned, "MAIN", "On shelf")), "101");
+        var receivedHold = Reply(client.Custom(ItemInfo(item, scanned)), "1808");
+        Assert.AreEqual(expectedPickup, Field(receivedHold, "CM"));
+    }
+
+    [TestMethod]
+    public async Task SeededRecallDateMovesForwardThroughTheSpringGap()
+    {
+        await using var server = Start(clock: new TestClock(Eastern) { Current = new(2026, 3, 14, 6, 10, 0) });
+        using var client = Connect(server);
+        Reply(client.Custom(Login), "941");
+        var recalled = Reply(client.Custom(ItemInfo("20000000000010", "20260314   Z061000")), "1807");
+        Assert.AreEqual("20260308    031000", Field(recalled, "CJ"));
+    }
+
+    [TestMethod]
     public async Task RegistrationAndSeedDatesFollowTheLocalCalendar()
     {
         var clock = new TestClock(Eastern) { Current = new(2026, 11, 1, 3, 50, 0) };

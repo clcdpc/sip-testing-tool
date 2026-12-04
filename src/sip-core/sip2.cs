@@ -24,6 +24,7 @@ namespace Clc.Sip
 
         public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
         public TimeSpan TransactionTimeout { get; init; } = TimeSpan.FromSeconds(15);
+        internal TimeProvider CheckInClock { get; init; } = TimeProvider.System;
 
         private readonly object connectionLock = new();
         private volatile Connection connection;
@@ -289,8 +290,9 @@ namespace Clc.Sip
         {
             NewMessage("09");
             AddFixedField(noBlock, 1, "no-block flag");
-            AddFixedField(DateTime.Now.ToSipString(), 18);
-            AddFixedField(returnDate.HasValue ? returnDate.Value.ToSipString() : DateTime.Now.ToSipString(), 18);
+            var transactionDate = CheckInClock.GetUtcNow().ToSipString(CheckInClock.LocalTimeZone);
+            AddFixedField(transactionDate, 18);
+            AddFixedField(returnDate?.ToSipString() ?? transactionDate, 18);
             AddVariableField("AP", returnLocation == "" ? AP : returnLocation);
             AddVariableField("AO", AO);
             AddVariableField("AB", itemBarcode);

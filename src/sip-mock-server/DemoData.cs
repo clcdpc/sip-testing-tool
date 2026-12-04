@@ -21,7 +21,7 @@ internal sealed class DemoData
     internal DemoData(DateTimeOffset now, TimeZoneInfo zone)
     {
         var localNow = now.DateTime;
-        DateTimeOffset LoanDate(int days) => SipWire.CalendarInstant(localNow.AddDays(days), zone);
+        DateTimeOffset CalendarDate(int days) => SipWire.CalendarInstant(localNow.AddDays(days), zone);
         var registered = now.Date.AddYears(-2);
         var nora = new Patron(1, "Nora Vélin", "nvelin", PrimaryPin, new(1987, 4, 18), "18 Lantern Walk", registered);
         var eli = new Patron(2, "Eli Ternwell", "eternwell", "2345", new(1993, 11, 2), "7 Inkwell Lane", registered);
@@ -35,18 +35,18 @@ internal sealed class DemoData
         Items =
         [
             new(1, "The Glass Orchard", "Tess Hollowmere", "FIC", "F HOL"),
-            new(2, "A Cartographer of Rain", "Celia Pondmere", "FIC", "F PON") { Loan = new(nora, LoanDate(-14), LoanDate(7)) },
-            new(3, "Letters from the Reed House", "Ivo Marshfell", "MEM", "920 MAR", Annex) { Loan = new(nora, LoanDate(-26), LoanDate(-5)) },
-            new(4, "The Lantern Index", "Evie Larkspur", "REF", "025 LAR") { Hold = new(nora, MainBranch, localNow.AddDays(5)) },
+            new(2, "A Cartographer of Rain", "Celia Pondmere", "FIC", "F PON") { Loan = new(nora, CalendarDate(-14), CalendarDate(7)) },
+            new(3, "Letters from the Reed House", "Ivo Marshfell", "MEM", "920 MAR", Annex) { Loan = new(nora, CalendarDate(-26), CalendarDate(-5)) },
+            new(4, "The Lantern Index", "Evie Larkspur", "REF", "025 LAR") { Hold = new(nora, MainBranch, CalendarDate(5)) },
             new(5, "Far Shore Almanac", "Ari Shoalwick", "LOC", "917 SHO", Annex) { Missing = true },
             new(6, "The Quiet Signal", "Dorian Bellgrove", "AUD", "TAPE BEL", Annex) { Media = "004", RentalFee = 2.50m },
             new(7, "Small Museums of Snow", "Mara Cloudmere", "ART", "708 CLO", Annex)
-                { Loan = new(devon, LoanDate(-17), LoanDate(4)), Hold = new(nora, MainBranch) },
+                { Loan = new(devon, CalendarDate(-17), CalendarDate(4)), Hold = new(nora, MainBranch) },
             new(8, "Notes from a Moth Garden", "Jules Reedwren", "NAT", "595 REE")
-                { Loan = new(nora, LoanDate(-11), LoanDate(10)), Hold = new(mira, MainBranch) },
-            new(9, "Moss at the Edge of Town", "Nell Lichenford", "NAT", "588 LIC", Annex) { Loan = new(devon, LoanDate(-10), LoanDate(11)) },
+                { Loan = new(nora, CalendarDate(-11), CalendarDate(10)), Hold = new(mira, MainBranch) },
+            new(9, "Moss at the Edge of Town", "Nell Lichenford", "NAT", "588 LIC", Annex) { Loan = new(devon, CalendarDate(-10), CalendarDate(11)) },
             new(10, "Field Guide to Paper Kites", "Orin Vellum", "CRA", "745 VEL", Annex)
-                { Loan = new(devon, LoanDate(-22), LoanDate(-1), RecalledOn: localNow.AddDays(-6)), Renewable = false },
+                { Loan = new(devon, CalendarDate(-22), CalendarDate(-1), RecalledOn: CalendarDate(-6)), Renewable = false },
             new(11, "Atlas of Unbuilt Bridges", "Lena Beamford", "ENG", "624 BEA", Annex) { Media = "009" }
         ];
 
@@ -140,8 +140,8 @@ internal enum CirculationAction
     CheckIn = CheckInMain | CheckInWillow
 }
 
-internal sealed record Loan(Patron Patron, DateTimeOffset Borrowed, DateTimeOffset Due, bool Renewed = false, DateTime? RecalledOn = null);
-internal sealed record Hold(Patron Patron, string Pickup, DateTime? PickupBy = null);
+internal sealed record Loan(Patron Patron, DateTimeOffset Borrowed, DateTimeOffset Due, bool Renewed = false, DateTimeOffset? RecalledOn = null);
+internal sealed record Hold(Patron Patron, string Pickup, DateTimeOffset? PickupBy = null);
 internal sealed record Fee(string Id, string Type, string Description, Item Item, decimal Balance);
 internal sealed record Payment(string Type, string Method, string FeeId, decimal Amount);
 

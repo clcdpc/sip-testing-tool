@@ -127,6 +127,8 @@ public sealed class CirculationTests
         }
 
         StringAssert.Contains(Field(Reply(client.ItemCheckOut(patron, pin, ItemBarcode), "120"), "AF"), issue);
+        var report = $"11NY{Date}{new string(' ', 18)}AODEMO|AA{patron}|AB{ItemBarcode}|AD{pin}|";
+        StringAssert.Contains(Field(Reply(client.Custom(report), "120"), "AF"), issue);
         StringAssert.Contains(Field(Reply(client.Renew(patron, pin, null, ItemBarcode), "300"), "AF"), issue);
         var renewAll = Reply(client.RenewAll(patron, pin), "66000000000");
         StringAssert.Contains(Field(renewAll, "AF"), issue);
@@ -190,7 +192,7 @@ public sealed class CirculationTests
     }
 
     [TestMethod]
-    public async Task CheckoutLimitDeniesBorrowingWhileIndividualAndBulkRenewalsSucceed()
+    public async Task CheckoutLimitDeniesOnlineBorrowingWhileOfflineReportsAndRenewalsSucceed()
     {
         await using var server = Start();
         using var client = Connect(server);
@@ -208,6 +210,11 @@ public sealed class CirculationTests
         Reply(client.Renew(PatronBarcode, "1234", null, existing), "301Y");
         Reply(client.RenewAll(PatronBarcode, "1234", "Y"), "66100040002");
 
+        var scanned = Now.AddMinutes(-1).ToSipString();
+        var report = $"11NY{scanned}{new string(' ', 18)}AODEMO|AA{PatronBarcode}|AB{available}|AD1234|";
+        Reply(client.Custom(report), "121");
+        Reply(client.ItemInformation(available), "1804");
+        Assert.AreEqual(PatronBarcode, Field(Reply(client.ItemCheckIn(available, Now, returnLocation: "WILLOW"), "101"), "AA"));
         Reply(client.ItemCheckIn(ItemBarcode, Now, returnLocation: "MAIN"), "101");
         AssertPatronFlags(PatronReplies(client, PatronBarcode, "1234"));
         Reply(client.ItemCheckOut(PatronBarcode, "1234", available), "121");
@@ -237,6 +244,8 @@ public sealed class CirculationTests
         Assert.AreEqual(reason, Field(Reply(client.Renew(EmptyPatron, "2345", null, items[^1]), "300Y"), "AF"));
         AssertRenewAllRefusal(client, EmptyPatron, "2345", "Y", reason, items);
 
+        var report = $"29YY{Date}{new string(' ', 18)}AODEMO|AA{EmptyPatron}|AB{ItemBarcode}|AD2345|";
+        Reply(client.Custom(report), "301Y");
         Reply(client.ItemCheckIn(ItemBarcode, Now, returnLocation: "MAIN"), "101");
         AssertPatronFlags(PatronReplies(client, EmptyPatron, "2345"));
         Reply(client.ItemCheckOut(EmptyPatron, "2345", ItemBarcode), "121");
@@ -298,6 +307,8 @@ public sealed class CirculationTests
         var responses = PatronReplies(client, EmptyPatron, "2345");
         AssertPatronFlags(responses, BorrowingDenied, RenewalDenied, "Excessive outstanding fees");
         Assert.IsTrue(responses.All(response => Field(response, "BV") == "30.00"));
+        var report = $"11NY{Date}{new string(' ', 18)}AODEMO|AA{EmptyPatron}|AB{ItemBarcode}|AD2345|";
+        Reply(client.Custom(report), "121");
     }
 
     [TestMethod]
