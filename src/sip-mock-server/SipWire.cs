@@ -64,7 +64,7 @@ internal sealed class SipFrameReader(Encoding encoding)
 }
 
 internal sealed record SipRequest(string Payload, string Code, string Header, char? Sequence,
-    DateTime TransactionDate, DateTime? OptionalDate, IReadOnlyList<(string Id, string Value)> Fields)
+    DateTimeOffset TransactionDate, DateTimeOffset? OptionalDate, IReadOnlyList<(string Id, string Value)> Fields)
 {
     internal string this[string id] => Fields.FirstOrDefault(field => field.Id == id).Value ?? "";
     internal bool Has(string id) => Fields.Any(field => field.Id == id);
@@ -168,7 +168,7 @@ internal static class SipWire
         return encoding.GetBytes(body + "\r");
     }
 
-    private static bool ReadHeader(string code, ReadOnlySpan<char> header, TimeZoneInfo zone, out DateTime date, out DateTime? optionalDate)
+    private static bool ReadHeader(string code, ReadOnlySpan<char> header, TimeZoneInfo zone, out DateTimeOffset date, out DateTimeOffset? optionalDate)
     {
         date = default;
         optionalDate = null;
@@ -212,37 +212,52 @@ internal static class SipWire
         };
     }
 
-    private static bool ReadDate(ReadOnlySpan<char> value, TimeZoneInfo localZone, out DateTime date)
+    private static bool ReadDate(ReadOnlySpan<char> value, TimeZoneInfo localZone, out DateTimeOffset date)
     {
         date = default;
         if (!value[8..11].SequenceEqual("   ") || !DateTime.TryParseExact(string.Concat(value[..8], value[12..]),
-            "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
+            "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var wallTime))
         {
             return false;
         }
+        TimeSpan offset;
         if (value[11] == ' ')
         {
-            return true;
+            if (localZone.IsInvalidTime(wallTime))
+            {
+                return false;
+            }
+            offset = LocalOffset(wallTime, localZone);
         }
-
-        // SIP2 dates can use a single ANSI zone letter in the last timezone position.
-        var hours = value[11] switch
+        else
         {
-            'Z' => 0, >= 'A' and <= 'I' => value[11] - 'A' + 1, >= 'K' and <= 'M' => value[11] - 'A',
-            >= 'N' and <= 'Y' => 'M' - value[11], _ => int.MaxValue
-        };
-        if (hours == int.MaxValue)
-        {
-            return false;
+            // SIP2 dates can use a single ANSI zone letter in the last timezone position.
+            var hours = value[11] switch
+            {
+                'Z' => 0, >= 'A' and <= 'I' => value[11] - 'A' + 1, >= 'K' and <= 'M' => value[11] - 'A',
+                >= 'N' and <= 'Y' => 'M' - value[11], _ => int.MaxValue
+            };
+            if (hours == int.MaxValue)
+            {
+                return false;
+            }
+            offset = TimeSpan.FromHours(hours);
         }
-        var utcTicks = date.Ticks - hours * TimeSpan.TicksPerHour;
+        var utcTicks = wallTime.Ticks - offset.Ticks;
         if (utcTicks < 0 || utcTicks > DateTime.MaxValue.Ticks)
         {
             return false;
         }
-        date = TimeZoneInfo.ConvertTimeFromUtc(new DateTime(utcTicks, DateTimeKind.Utc), localZone);
+        date = new(wallTime, offset);
         return true;
     }
+
+    // Apply the pre-transition offset to move generated times forward through a gap.
+    internal static DateTimeOffset CalendarInstant(DateTime wallTime, TimeZoneInfo zone) =>
+        new(wallTime, zone.IsInvalidTime(wallTime) ? zone.GetUtcOffset(wallTime.AddDays(-1)) : LocalOffset(wallTime, zone));
+
+    private static TimeSpan LocalOffset(DateTime wallTime, TimeZoneInfo zone) =>
+        zone.IsAmbiguousTime(wallTime) ? zone.GetAmbiguousTimeOffsets(wallTime).Min() : zone.GetUtcOffset(wallTime);
 
     private static bool Digits(ReadOnlySpan<char> value) => value.IndexOfAnyExceptInRange('0', '9') < 0;
     private static bool IdentifierCharacter(char c) => char.IsAsciiDigit(c) || c is >= 'A' and <= 'Z';

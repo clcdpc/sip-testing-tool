@@ -44,11 +44,11 @@ internal static class Fixture
 
     internal static string Field(string response, string id) => Fields(response, id).Single().Value;
 
-    internal sealed class TestClock : TimeProvider
+    internal sealed class TestClock(TimeZoneInfo? zone = null) : TimeProvider
     {
         internal DateTime Current { get; set; } = Now;
         public override DateTimeOffset GetUtcNow() => new(Current, TimeSpan.Zero);
-        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+        public override TimeZoneInfo LocalTimeZone => zone ?? TimeZoneInfo.Utc;
     }
 }
 

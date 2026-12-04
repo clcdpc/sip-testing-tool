@@ -9,6 +9,8 @@ public sealed class CirculationTests
     private const string EmptyPatron = "10000000000002";
     private const string MixedPatron = "10000000000006";
     private const string RentalItem = "20000000000006";
+    private const string BorrowingDenied = "Borrowing privileges denied";
+    private const string RenewalDenied = "Renewal privileges denied";
 
     [TestMethod]
     [DataRow(false)]
@@ -97,9 +99,10 @@ public sealed class CirculationTests
     }
 
     [TestMethod]
+    [DataRow("10000000000003", "3456", "expired", false)]
     [DataRow("10000000000004", "4567", "blocked", false)]
     [DataRow("10000000000007", "6789", "reported lost", true)]
-    public async Task BlockedAndLostCardsDenyCirculationWithDistinctStatusFlags(string patron, string pin, string issue, bool lost)
+    public async Task RegistrationRestrictionsDenyCirculationWithDistinctStatusFlags(string patron, string pin, string issue, bool lost)
     {
         await using var server = Start();
         using var client = Connect(server);
@@ -170,6 +173,8 @@ public sealed class CirculationTests
         await using var server = Start();
         using var client = Connect(server);
         Reply(client.Login("demo", "demo"), "941");
+        AssertPatronFlags(PatronReplies(client, MixedPatron, "Juniper6"), "Overdue recall");
+        StringAssert.Contains(Field(Reply(client.Renew(MixedPatron, "Juniper6", null, "20000000000010"), "300Y"), "AF"), "not eligible");
         var forHold = Field(Reply(client.ItemInformation("20000000000007"), "1804"), "AH");
         var renewable = Field(Reply(client.ItemInformation("20000000000009"), "1804"), "AH");
         var recalled = Field(Reply(client.ItemInformation("20000000000010"), "1807"), "AH");
@@ -185,6 +190,30 @@ public sealed class CirculationTests
     }
 
     [TestMethod]
+    public async Task CheckoutLimitDeniesBorrowingWhileIndividualAndBulkRenewalsSucceed()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        AssertPatronFlags(PatronReplies(client, PatronBarcode, "1234"));
+        Reply(client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode), "121");
+        Reply(client.ItemCheckOut(PatronBarcode, "1234", "20000000000004"), "121");
+        AssertPatronFlags(PatronReplies(client, PatronBarcode, "1234"));
+
+        Reply(client.ItemCheckOut(PatronBarcode, "1234", RentalItem, feeAcknowledged: "Y"), "121");
+        AssertPatronFlags(PatronReplies(client, PatronBarcode, "1234"), BorrowingDenied, "Too many items checked out");
+        const string available = "20000000000011";
+        const string existing = "20000000000002";
+        Assert.AreEqual("Checkout limit reached.", Field(Reply(client.ItemCheckOut(PatronBarcode, "1234", available), "120"), "AF"));
+        Reply(client.Renew(PatronBarcode, "1234", null, existing), "301Y");
+        Reply(client.RenewAll(PatronBarcode, "1234", "Y"), "66100040002");
+
+        Reply(client.ItemCheckIn(ItemBarcode, Now, returnLocation: "MAIN"), "101");
+        AssertPatronFlags(PatronReplies(client, PatronBarcode, "1234"));
+        Reply(client.ItemCheckOut(PatronBarcode, "1234", available), "121");
+    }
+
+    [TestMethod]
     public async Task RenewAllReportsEveryOutstandingLoanWhenOverdueLimitIsReached()
     {
         await using var server = Start();
@@ -195,10 +224,24 @@ public sealed class CirculationTests
         var due = Now.AddDays(-1).ToSipString();
         foreach (var item in items)
         {
+            if (item == items[^1])
+            {
+                AssertPatronFlags(PatronReplies(client, EmptyPatron, "2345"));
+            }
             Reply(client.Custom($"11NY{transactionDate}{due}AODEMO|AA{EmptyPatron}|AB{item}|AD2345|"), "121");
         }
 
-        AssertRenewAllRefusal(client, EmptyPatron, "2345", "Y", "Too many overdue items.", items);
+        const string reason = "Too many overdue items.";
+        AssertPatronFlags(PatronReplies(client, EmptyPatron, "2345"), BorrowingDenied, RenewalDenied, "Too many overdue items");
+        Assert.AreEqual(reason, Field(Reply(client.ItemCheckOut(EmptyPatron, "2345", "20000000000004"), "120"), "AF"));
+        Assert.AreEqual(reason, Field(Reply(client.Renew(EmptyPatron, "2345", null, items[^1]), "300Y"), "AF"));
+        AssertRenewAllRefusal(client, EmptyPatron, "2345", "Y", reason, items);
+
+        Reply(client.ItemCheckIn(ItemBarcode, Now, returnLocation: "MAIN"), "101");
+        AssertPatronFlags(PatronReplies(client, EmptyPatron, "2345"));
+        Reply(client.ItemCheckOut(EmptyPatron, "2345", ItemBarcode), "121");
+        Reply(client.Renew(EmptyPatron, "2345", null, items[^1]), "301Y");
+        Reply(client.RenewAll(EmptyPatron, "2345", "Y"), "66100020001");
     }
 
     [TestMethod]
@@ -216,9 +259,28 @@ public sealed class CirculationTests
             Reply(client.ItemCheckOut(PatronBarcode, "1234", RentalItem, feeAcknowledged: "Y"), "121");
         }
 
+        const string existing = "20000000000002";
+        const string reason = "Outstanding fees exceed the circulation limit.";
+        string[] items = [existing, "20000000000003", RentalItem, "20000000000008"];
         Assert.AreEqual("30.89", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
-        AssertRenewAllRefusal(client, PatronBarcode, "1234", "Y", "Outstanding fees exceed the circulation limit.",
-            ["20000000000002", "20000000000003", RentalItem, "20000000000008"]);
+        AssertRenewAllRefusal(client, PatronBarcode, "1234", "Y", reason, items);
+
+        Reply(client.FeePaid(1, 0, 0.89m, PatronBarcode, "1234"), "38Y");
+        var atLimit = PatronReplies(client, PatronBarcode, "1234");
+        AssertPatronFlags(atLimit, BorrowingDenied, RenewalDenied, "Excessive outstanding fines");
+        Assert.IsTrue(atLimit.All(response => Field(response, "BV") == "30.00"));
+        AssertPatronFlags(PatronReplies(client, PatronBarcode, "wrong"), BorrowingDenied, RenewalDenied, "Recall privileges denied", "Hold privileges denied");
+        Assert.AreEqual(reason, Field(Reply(client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode), "120"), "AF"));
+        Assert.AreEqual(reason, Field(Reply(client.Renew(PatronBarcode, "1234", null, existing), "300Y"), "AF"));
+        AssertRenewAllRefusal(client, PatronBarcode, "1234", "Y", reason, items);
+
+        Reply(client.FeePaid(1, 0, 0.01m, PatronBarcode, "1234"), "38Y");
+        var below = PatronReplies(client, PatronBarcode, "1234");
+        AssertPatronFlags(below);
+        Assert.IsTrue(below.All(response => Field(response, "BV") == "29.99"));
+        Reply(client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode), "121");
+        Reply(client.Renew(PatronBarcode, "1234", null, existing), "301Y");
+        Reply(client.RenewAll(PatronBarcode, "1234"), "66100020003");
     }
 
     [TestMethod]
@@ -238,6 +300,7 @@ public sealed class CirculationTests
     [TestMethod]
     [DataRow(false, PatronBarcode, "1234", "", "Log in to the mock server first.")]
     [DataRow(true, PatronBarcode, "wrong", "", "Incorrect patron PIN or password.")]
+    [DataRow(true, "10000000000007", "wrong", "", "Incorrect patron PIN or password.")]
     [DataRow(true, "unknown", "1234", "", "Unknown patron.")]
     [DataRow(true, PatronBarcode, "1234", "wrong", "Incorrect terminal password.")]
     public async Task RenewAllWithholdsLoanDetailsWhenAuthenticationFails(bool login, string patron, string pin, string terminalPassword, string reason)
@@ -249,10 +312,36 @@ public sealed class CirculationTests
             Reply(client.Login("demo", "demo"), "941");
         }
 
+        var responses = PatronReplies(client, patron, pin, terminalPassword);
+        AssertPatronFlags(responses, BorrowingDenied, RenewalDenied, "Recall privileges denied", "Hold privileges denied");
+        foreach (var response in responses)
+        {
+            Assert.AreEqual("N", Field(response, "CQ"));
+            Assert.AreEqual("", Field(response, "AE"));
+            Assert.AreEqual(reason, Field(response, "AF"));
+            Assert.IsEmpty(Fields(response, "BV"));
+            Assert.IsEmpty(Fields(response, "AV"));
+        }
         var refusal = Reply(client.RenewAll(patron, pin, terminalPassword: terminalPassword), "66000000000");
         Assert.AreEqual(reason, Field(refusal, "AF"));
         Assert.IsEmpty(Fields(refusal, "BM"));
         Assert.IsEmpty(Fields(refusal, "BN"));
+    }
+
+    private static string[] PatronReplies(sip2 client, string patron, string pin, string terminalPassword = "") =>
+    [
+        Reply(client.PatronStatus(patron, pin, terminalPassword), "24"),
+        Reply(client.PatronInformation(patron, pin, "fine", terminalPassword: terminalPassword), "64")
+    ];
+
+    private static void AssertPatronFlags(string[] responses, params string[] expected)
+    {
+        foreach (var response in responses)
+        {
+            var flags = SipLogFields.DescribeMessage(response).Fields.Single(field => field.Name == "Patron status").Children!;
+            CollectionAssert.AreEquivalent(expected.Select(name => (name, "SET (Y)")).ToArray(),
+                flags.Where(flag => flag.Meaning != "Not set (space)").Select(flag => (flag.Description, flag.Meaning)).ToArray(), response);
+        }
     }
 
     private static void AssertRenewAllRefusal(sip2 client, string patron, string pin, string acknowledgement, string reason, string[] items)

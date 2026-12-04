@@ -22,7 +22,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private const string Currency = "USD";
     private const string SupportedMessages = "YYYN" + "YYYYYYY" + "NNNYY";
 
-    private readonly DemoData data = new(LocalNow(clock));
+    private readonly DemoData data = new(LocalNow(clock), clock.LocalTimeZone);
     private readonly Dictionary<(Patron Patron, Item Item, NotificationType Type, NoticeMedium Medium), NoticeDelivery> notices = [];
     private int nextFeeId = 2516100;
     private bool Polaris => profile == SipProfile.Polaris;
@@ -35,7 +35,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
         if (request.Code == "99")
         {
-            var date = LocalNow(clock).ToSipString();
+            var date = LocalNow(clock).DateTime.ToSipString();
             var online = request.Header[4] >= '2';
             var status = online ? "YYYYNY" : "NNNNNN";
             return Response($"98{status}{(online ? "150" : "000")}003{date}2.00")
@@ -46,7 +46,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         lock (data)
         {
             var now = LocalNow(clock);
-            var date = now.ToSipString();
+            var date = now.DateTime.ToSipString();
             var terminalError = !terminal.LoggedIn ? "Log in to the mock server first."
                 : request["AO"] != DemoData.Institution ? "Unknown institution."
                 : request["AC"] is not ("" or DemoData.TerminalPassword) ? "Incorrect terminal password." : null;
@@ -86,31 +86,31 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         return new(loggedIn ? "941" : "940", loggedIn, loggedIn ? "Login accepted." : "Login refused.");
     }
 
-    private CommandReply PatronDetails(SipRequest request, TerminalSession terminal, Patron? patron, string? error, DateTime now)
+    private CommandReply PatronDetails(SipRequest request, TerminalSession terminal, Patron? patron, string? error, DateTimeOffset now)
     {
         var authenticated = error is null && patron is not null;
         var info = request.Code == "63";
         var loans = authenticated ? Loans(patron!) : [];
-        var overdue = loans.Where(item => item.Loan!.Due < now).ToArray();
+        var overdue = loans.Where(item => IsOverdue(item, now)).ToArray();
         var recalls = loans.Where(item => item.Loan!.RecalledOn is not null).ToArray();
         var holds = authenticated ? data.Items.Where(item => item.Hold?.Patron == patron).ToArray() : [];
         var readyHolds = holds.Where(item => item.Hold!.PickupBy is not null).ToArray();
         var waitingHolds = holds.Where(item => item.Hold!.PickupBy is null).ToArray();
         var balance = authenticated ? patron!.Balance : 0;
-        var restrictions = authenticated ? RegistrationError(patron!, now) : error;
+        var eligibility = authenticated ? Eligibility(patron!, now, loans) : default;
+        var registrationError = error ?? eligibility.RegistrationError;
 
         var flags = "              ".ToCharArray();
-        if (restrictions is not null)
-        {
-            Array.Fill(flags, 'Y', 0, 4);
-        }
+        flags[0] = !authenticated || eligibility.CheckoutError is not null ? 'Y' : ' ';
+        flags[1] = !authenticated || eligibility.RenewalError is not null ? 'Y' : ' ';
+        flags[2] = flags[3] = registrationError is not null ? 'Y' : ' ';
         flags[4] = authenticated && patron!.CardReportedLost ? 'Y' : ' ';
-        flags[5] = loans.Length >= LoanLimit ? 'Y' : ' ';
-        flags[6] = overdue.Length >= OverdueLimit ? 'Y' : ' ';
-        flags[10] = balance >= FeeLimit ? 'Y' : ' ';
-        flags[12] = recalls.Any(item => item.Loan!.Due < now) ? 'Y' : ' ';
+        flags[5] = eligibility.TooManyLoans ? 'Y' : ' ';
+        flags[6] = eligibility.TooManyOverdue ? 'Y' : ' ';
+        flags[10] = eligibility.ExcessiveFees ? 'Y' : ' ';
+        flags[12] = recalls.Any(item => IsOverdue(item, now)) ? 'Y' : ' ';
 
-        var header = (info ? "64" : "24") + new string(flags) + request.Header[..3] + now.ToSipString();
+        var header = (info ? "64" : "24") + new string(flags) + request.Header[..3] + now.DateTime.ToSipString();
         if (info)
         {
             header += authenticated
@@ -135,7 +135,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
                 .Add("BD", patron!.Address).Add("BE", patron.Email).Add("BF", patron.Phone);
             if (Polaris)
             {
-                AddPolarisPatron(reply, patron, terminal, now);
+                AddPolarisPatron(reply, patron, terminal, now.DateTime);
             }
 
             if (!TryRange(request, "BP", 1, out var first) || !TryRange(request, "BQ", int.MaxValue, out var last) || first > last)
@@ -167,7 +167,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         {
             reply.Add("AF", "This account has overdue items.");
         }
-        return reply.Finish(restrictions, "Patron details returned.");
+        return reply.Finish(registrationError, "Patron details returned.");
     }
 
     private static void AddPolarisPatron(Reply reply, Patron patron, TerminalSession terminal, DateTime now)
@@ -209,7 +209,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             .Add("AB", request["AB"]).Add("AJ", item?.Title ?? "");
         if (item is not null)
         {
-            reply.Add("CF", item.Hold is null ? "0" : "1").Add("AH", item.Loan?.Due.ToSipString())
+            reply.Add("CF", item.Hold is null ? "0" : "1").Add("AH", item.Loan is Loan loan ? LocalDateTime(loan.Due).ToSipString() : null)
                 .Add("CJ", item.Loan?.RecalledOn?.ToSipString()).Add("CM", item.Hold?.PickupBy?.ToSipString())
                 .Add("BG", DemoData.LibraryName).Add("CK", item.Media).Add("AQ", item.Branch).Add("AP", item.Location).Add("CH", item.Properties);
             if (item.RentalFee > 0)
@@ -220,7 +220,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         return reply.Finish(error ?? (item is null ? "Unknown item." : null), "Item details returned.");
     }
 
-    private CommandReply Lend(SipRequest request, TerminalSession terminal, Patron? patron, Item? item, string? error, DateTime now)
+    private CommandReply Lend(SipRequest request, TerminalSession terminal, Patron? patron, Item? item, string? error, DateTimeOffset now)
     {
         var checkout = request.Code == "11";
         var noBlock = request.Header[1] == 'Y';
@@ -229,7 +229,11 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         var renew = !checkout || sameBorrower;
         var actions = (checkout ? CirculationAction.Checkout : CirculationAction.None)
             | (renew ? CirculationAction.Renew : CirculationAction.None);
-        error ??= RegistrationError(patron!, now) ?? CirculationFlagsError(patron!, now, renew);
+        if (error is null)
+        {
+            var eligibility = Eligibility(patron!, now, Loans(patron!));
+            error = renew ? eligibility.RenewalError : eligibility.CheckoutError;
+        }
         error ??= request["BI"] == "Y" ? "Cancellation is unsupported. No circulation change was made."
             : request["BI"] is not ("" or "N") || !ValidAcknowledgement(request) ? "Invalid circulation flag."
             : effectiveDate > now.AddMinutes(5) ? "Transaction date is in the future."
@@ -251,7 +255,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             }
             else
             {
-                var due = request.OptionalDate ?? effectiveDate.AddDays(LoanDays);
+                var due = request.OptionalDate ?? DefaultDueDate(effectiveDate);
                 error = DueDateError(due, effectiveDate, now, null);
                 if (error is null)
                 {
@@ -266,9 +270,9 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
 
         var ok = error is null;
-        var reply = Response($"{(checkout ? "12" : "30")}{(ok ? '1' : '0')}{sameBorrower.ToY_N()}{Magnetic(item)}{ok.ToY_N()}{now.ToSipString()}")
+        var reply = Response($"{(checkout ? "12" : "30")}{(ok ? '1' : '0')}{sameBorrower.ToY_N()}{Magnetic(item)}{ok.ToY_N()}{now.DateTime.ToSipString()}")
             .Add("AA", PatronId(request, patron, ok || sameBorrower ? null : error)).Add("AB", item?.Barcode ?? request["AB"])
-            .Add("AJ", item?.Title ?? "").Add("AH", ok ? item!.Loan!.Due.ToSipString() : "")
+            .Add("AJ", item?.Title ?? "").Add("AH", ok ? LocalDateTime(item!.Loan!.Due).ToSipString() : "")
             .Add("CK", item?.Media).Add("CH", item?.Properties);
         if (item?.RentalFee > 0)
         {
@@ -277,7 +281,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         return reply.Finish(error, renew ? "Loan renewed." : "Item checked out.");
     }
 
-    private CommandReply CheckIn(SipRequest request, TerminalSession terminal, Item? item, string? error, DateTime now)
+    private CommandReply CheckIn(SipRequest request, TerminalSession terminal, Item? item, string? error, DateTimeOffset now)
     {
         var noBlock = request.Header[0] == 'Y';
         var effectiveDate = noBlock ? request.TransactionDate : now;
@@ -307,7 +311,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             {
                 var localHold = hold.Pickup == location;
                 alertCode = localHold ? "02" : "01";
-                item.Hold = hold with { PickupBy = localHold ? returned.AddDays(5) : null };
+                item.Hold = hold with { PickupBy = localHold ? LocalDateTime(returned).AddDays(5) : null };
                 outcome = localHold ? "Item checked in to the hold shelf." : "Item checked in for transfer to the hold pickup branch.";
             }
             else if (item.InTransit)
@@ -324,7 +328,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
 
         var ok = error is null;
-        var reply = Response($"10{(ok ? "1Y" : "0N")}{Magnetic(item)}{(alertCode != "  ").ToY_N()}{now.ToSipString()}")
+        var reply = Response($"10{(ok ? "1Y" : "0N")}{Magnetic(item)}{(alertCode != "  ").ToY_N()}{now.DateTime.ToSipString()}")
             .Add("AB", request["AB"]).Add("AQ", item?.Branch ?? "").Add("AJ", item?.Title).Add("AA", ok ? loan?.Patron.Barcode : null)
             .Add("CK", item?.Media).Add("CH", item?.Properties).Add("AG", receipt);
         if (ok && item is not null)
@@ -339,15 +343,16 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         return reply.Finish(error, outcome);
     }
 
-    private CommandReply RenewAll(SipRequest request, Patron? patron, string? error, DateTime now)
+    private CommandReply RenewAll(SipRequest request, Patron? patron, string? error, DateTimeOffset now)
     {
         var renewed = new List<string>();
         var unrenewed = new List<string>();
         if (error is null)
         {
-            error = RegistrationError(patron!, now) ?? CirculationFlagsError(patron!, now, true)
+            var loans = Loans(patron!);
+            error = Eligibility(patron!, now, loans).RenewalError
                 ?? (ValidAcknowledgement(request) ? null : "Invalid fee acknowledgement flag.");
-            foreach (var item in Loans(patron!))
+            foreach (var item in loans)
             {
                 var reason = error ?? RenewalError(item, patron!, request, false)
                     ?? RenewLoan(item, request, now, now, CirculationAction.Renew);
@@ -365,7 +370,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
                 error = unrenewed.Count > 0 ? "No items eligible for renewal." : "No items checked out.";
             }
         }
-        var reply = Response($"66{(error is null ? '1' : '0')}{Count(renewed.Count)}{Count(unrenewed.Count)}{now.ToSipString()}");
+        var reply = Response($"66{(error is null ? '1' : '0')}{Count(renewed.Count)}{Count(unrenewed.Count)}{now.DateTime.ToSipString()}");
         foreach (var barcode in renewed)
         {
             reply.Add("BM", barcode);
@@ -493,9 +498,11 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         : patron.Blocked ? "Patron circulation privileges are blocked."
         : patron.Expires < now ? "Patron registration has expired." : null;
 
-    private string? CirculationFlagsError(Patron patron, DateTime now, bool renew) => patron.Balance >= FeeLimit ? "Outstanding fees exceed the circulation limit."
-        : Loans(patron).Count(item => item.Loan!.Due < now) >= OverdueLimit ? "Too many overdue items."
-        : !renew && Loans(patron).Length >= LoanLimit ? "Checkout limit reached." : null;
+    private static AccountEligibility Eligibility(Patron patron, DateTimeOffset now, Item[] loans) =>
+        new(RegistrationError(patron, now.DateTime), loans.Length >= LoanLimit,
+            loans.Count(item => IsOverdue(item, now)) >= OverdueLimit, patron.Balance >= FeeLimit);
+
+    private static bool IsOverdue(Item item, DateTimeOffset now) => item.Loan!.Due < now;
 
     private static string? CheckoutError(Item item, Patron patron, SipRequest request, bool noBlock) => item.Missing ? "Item is marked missing."
         : item.Loan is not null ? "Item is already checked out."
@@ -510,10 +517,10 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string? RentalError(Item item, SipRequest request, bool noBlock) => item.RentalFee > 0 && !noBlock && request["BO"] != "Y"
         ? "Acknowledge the rental fee before proceeding." : null;
 
-    private string? RenewLoan(Item item, SipRequest request, DateTime now, DateTime effectiveDate, CirculationAction actions)
+    private string? RenewLoan(Item item, SipRequest request, DateTimeOffset now, DateTimeOffset effectiveDate, CirculationAction actions)
     {
         var loan = item.Loan!;
-        var due = request.OptionalDate ?? RenewedDueDate(loan.Due, effectiveDate);
+        var due = request.OptionalDate ?? DefaultDueDate(loan.Due > effectiveDate ? loan.Due : effectiveDate);
         var error = DueDateError(due, effectiveDate, now, loan.Due);
         if (error is not null)
         {
@@ -528,7 +535,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     }
 
     // shortcut: repeated offline actions in one second are ambiguous, use transaction IDs if finer ordering is needed.
-    private static string? OfflineCirculationError(Item item, DateTime date, CirculationAction conflicts) => date < item.LastCirculationDate
+    private static string? OfflineCirculationError(Item item, DateTimeOffset date, CirculationAction conflicts) => date < item.LastCirculationDate
         ? "Offline transaction is older than the item's latest circulation event."
         : date == item.LastCirculationDate && (item.ActionsAtLastDate & conflicts) != 0
             ? "Offline transaction conflicts with a circulation event in the same second." : null;
@@ -563,11 +570,14 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
     }
 
-    private static DateTime RenewedDueDate(DateTime due, DateTime effectiveDate) =>
-        (due > effectiveDate ? due : effectiveDate).AddDays(LoanDays);
+    private DateTime LocalDateTime(DateTimeOffset date) => TimeZoneInfo.ConvertTime(date, clock.LocalTimeZone).DateTime;
 
-    private static string? DueDateError(DateTime due, DateTime effectiveDate, DateTime now, DateTime? previousDue) =>
-        due <= effectiveDate || due <= previousDue || due > now.AddYears(1) ? "The due date must advance the loan and fall within the next year." : null;
+    private DateTimeOffset DefaultDueDate(DateTimeOffset date) =>
+        SipWire.CalendarInstant(LocalDateTime(date).AddDays(LoanDays), clock.LocalTimeZone);
+
+    private string? DueDateError(DateTimeOffset due, DateTimeOffset effectiveDate, DateTimeOffset now, DateTimeOffset? previousDue) =>
+        due <= effectiveDate || due <= previousDue || due > SipWire.CalendarInstant(now.DateTime.AddYears(1), clock.LocalTimeZone)
+            ? "The due date must advance the loan and fall within the next year." : null;
 
     private static string PatronId(SipRequest request, Patron? patron, string? error) => error is null ? patron?.Barcode ?? request["AA"] : request["AA"];
     private static string Magnetic(Item? item) => item?.Magnetic.ToY_N() ?? "U";
@@ -576,9 +586,9 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string Cents(decimal amount) => (amount * 100).ToString("0", CultureInfo.InvariantCulture);
     private static string Count(int count) => count.ToString("0000", CultureInfo.InvariantCulture);
 
-    private static DateTime LocalNow(TimeProvider clock)
+    private static DateTimeOffset LocalNow(TimeProvider clock)
     {
-        var date = clock.GetLocalNow().DateTime;
+        var date = clock.GetLocalNow();
         return date.AddTicks(-(date.Ticks % TimeSpan.TicksPerSecond));
     }
 
@@ -590,7 +600,14 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
     private Reply Response(string header) => new Reply(header, delimiter).Add("AO", DemoData.Institution);
 
-    private sealed record NoticeDelivery(DateTime Date, NoticeStatus Status, string Comment);
+    private readonly record struct AccountEligibility(string? RegistrationError, bool TooManyLoans, bool TooManyOverdue, bool ExcessiveFees)
+    {
+        internal string? RenewalError => RegistrationError ?? (ExcessiveFees ? "Outstanding fees exceed the circulation limit."
+            : TooManyOverdue ? "Too many overdue items." : null);
+        internal string? CheckoutError => RenewalError ?? (TooManyLoans ? "Checkout limit reached." : null);
+    }
+
+    private sealed record NoticeDelivery(DateTimeOffset Date, NoticeStatus Status, string Comment);
 
     private sealed class Reply(string header, char delimiter)
     {
