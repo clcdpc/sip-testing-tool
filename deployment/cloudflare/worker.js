@@ -5,7 +5,6 @@ const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`;
 const RELEASE_API_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
 const SITE_URL = "https://siptool.clcohio.org";
 const CACHE_KEY = `${SITE_URL}/download/.release-metadata`;
-const COOLDOWN_KEY = `${SITE_URL}/download/.release-cooldown`;
 const CACHE_TTL = 600;
 const DEFAULT_RETRY_AFTER = 60;
 const UPSTREAM_TIMEOUT = 3000;
@@ -84,17 +83,37 @@ async function rateLimitDeadline(response) {
         now + DEFAULT_RETRY_AFTER * 1000;
 }
 
-async function readCooldown(cache) {
-    if (!cache) return 0;
-    try {
-        const cached = await cache.match(COOLDOWN_KEY);
-        return cached?.ok ? futureDeadline(await cached.json(), Date.now()) : 0;
-    } catch {
-        return 0;
+export class ReleaseCooldown {
+    constructor(context) {
+        this.storage = context.storage.kv;
+    }
+
+    async fetch(request) {
+        const proposed = await request.json();
+        const now = Date.now();
+        // Synchronous storage keeps the comparison and write together across requests.
+        const current = futureDeadline(this.storage.get("deadline"), now);
+        const deadline = Math.max(current, futureDeadline(proposed, now));
+        if (deadline > current) this.storage.put("deadline", deadline);
+        return Response.json(deadline);
     }
 }
 
-async function latestRelease(context) {
+async function cooldownDeadline(namespace, colo, proposed = 0) {
+    try {
+        const stub = namespace.getByName(colo);
+        const response = await stub.fetch("https://release-cooldown/", {
+            method: "POST",
+            body: JSON.stringify(proposed),
+        });
+        if (response.ok) return Math.max(proposed, futureDeadline(await response.json(), Date.now()));
+    } catch {
+        // A storage failure still leaves GitHub's deadline in force for this response.
+    }
+    return proposed;
+}
+
+async function latestRelease(request, env, context) {
     let cache;
     try {
         cache = await caches.open("sip-tool-downloads");
@@ -104,7 +123,9 @@ async function latestRelease(context) {
         // A cache failure is a miss.
     }
 
-    let cooldownUntil = await readCooldown(cache);
+    const colo = request.cf?.colo ?? "local";
+    const cooldown = env.RELEASE_COOLDOWN;
+    const cooldownUntil = await cooldownDeadline(cooldown, colo);
     if (cooldownUntil) return { cooldownUntil };
 
     let release;
@@ -119,22 +140,8 @@ async function latestRelease(context) {
             redirect: "manual",
             signal: AbortSignal.timeout(UPSTREAM_TIMEOUT),
         });
-        cooldownUntil = await rateLimitDeadline(upstream);
-        if (cooldownUntil) {
-            if (cache) {
-                cooldownUntil = Math.max(cooldownUntil, await readCooldown(cache));
-                try {
-                    const response = Response.json(cooldownUntil, {
-                        headers: { "Cache-Control": `max-age=${secondsRemaining(cooldownUntil)}` },
-                    });
-                    // Await the write so sequential requests can see this cooldown.
-                    await cache.put(COOLDOWN_KEY, response);
-                } catch {
-                    // Cache writes are best effort.
-                }
-            }
-            return { cooldownUntil };
-        }
+        const deadline = await rateLimitDeadline(upstream);
+        if (deadline) return { cooldownUntil: await cooldownDeadline(cooldown, colo, deadline) };
         release = await readRelease(upstream);
     } catch {
         return {};
@@ -230,7 +237,7 @@ function landingPage(release) {
 }
 
 export default {
-    async fetch(request, _env, context) {
+    async fetch(request, env, context) {
         const { pathname } = new URL(request.url);
         const { method } = request;
         const respond = (body, status, headers = {}) => new Response(method === "HEAD" ? null : body, {
@@ -248,7 +255,7 @@ export default {
             return respond(null, 302, { Location: `${SITE_URL}/` });
         }
         if (pathname === "/") {
-            const { release } = await latestRelease(context);
+            const { release } = await latestRelease(request, env, context);
             return respond(landingPage(release), 200, {
                 "Content-Type": "text/html; charset=utf-8",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
@@ -260,7 +267,7 @@ export default {
         const download = DOWNLOADS.find(option => option.path === pathname);
         if (!download) return respond("Not found.\n", 404);
 
-        const { release, cooldownUntil } = await latestRelease(context);
+        const { release, cooldownUntil } = await latestRelease(request, env, context);
         const location = release && assetLocation(release, download);
         if (!location) {
             const retryAfter = cooldownUntil ? secondsRemaining(cooldownUntil) : DEFAULT_RETRY_AFTER;

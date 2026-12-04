@@ -3,6 +3,7 @@
 **/bin/
 **/obj/
 artifacts/
+deployment/cloudflare/.wrangler/
 sip-testing-tool-macos/
 *.user
 *.suo

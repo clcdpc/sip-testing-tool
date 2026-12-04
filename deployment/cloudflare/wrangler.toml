@@ -4,6 +4,14 @@ compatibility_date = "2026-12-04"
 workers_dev = false
 preview_urls = false
 
+[[durable_objects.bindings]]
+name = "RELEASE_COOLDOWN"
+class_name = "ReleaseCooldown"
+
+[exports.ReleaseCooldown]
+type = "durable-object"
+storage = "sqlite"
+
 [[routes]]
 pattern = "siptool.clcohio.org/"
 zone_name = "clcohio.org"

@@ -18,23 +18,16 @@ Cloudflare matches the entire URL, including the query string. The exact routes 
 
 ## Manual deployment
 
-### Cloudflare dashboard
-
-1. Open **Workers & Pages** in the Cloudflare dashboard. Select **Create application**, use the **Hello World** template, name the Worker `sip-tool-downloads` and deploy the starter Worker. [Cloudflare dashboard setup](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/#via-the-cloudflare-dashboard)
-2. Open the Worker and select **Edit code**. Replace the starter script with the full contents of [worker.js](worker.js), then select **Deploy**.
-3. Record the ClickOnce responses listed under [Verify after deployment](#verify-after-deployment). Open the Worker's **Domains** tab (also labeled **Settings → Domains & Routes**). Select **Add → Route**, choose the `clcohio.org` zone and add each of the three patterns above. If the dashboard offers a route failure mode, choose **Fail open**. If the Free plan request limit is exceeded, these routes fall through to IIS. **Fail closed** would show a Cloudflare 1027 error for matching requests. [Route setup](https://developers.cloudflare.com/workers/configuration/routing/routes/#set-up-a-route-in-the-dashboard) · [Request limits](https://developers.cloudflare.com/workers/platform/limits/#request)
-4. Run the verification below. In **Domains & Routes**, disable **workers.dev** and **Version URLs** (also labeled **Preview URLs**) so the production routes are the public entry points. [workers.dev settings](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#disabling-workersdev) · [Version URL settings](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/#enable-or-disable-version-urls)
-
-### Wrangler
-
-Record the ClickOnce responses listed below, then use Node.js and npm from `deployment/cloudflare` to deploy the same source manually. Authenticate in the Cloudflare account that manages `clcohio.org`.
+Record the ClickOnce responses listed below, then deploy with Wrangler from `deployment/cloudflare`. Authenticate in the Cloudflare account that manages `clcohio.org`.
 
 ```sh
 npx wrangler@4 login
 npx wrangler@4 deploy
 ```
 
-[wrangler.toml](wrangler.toml) names the Worker, configures the routes and disables workers.dev and version URLs. Follow the same verification steps. [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/)
+[wrangler.toml](wrangler.toml) configures the three routes, disables workers.dev and version URLs, and provisions the SQLite-backed `ReleaseCooldown` Durable Object. Cloudflare applies the Durable Object configuration during `wrangler deploy`. [Durable Object class exports](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)
+
+In the Cloudflare dashboard, confirm the three routes under **Settings → Domains & Routes**. If the dashboard offers a route failure mode, choose **Fail open** so quota exhaustion falls through to IIS. [Route setup](https://developers.cloudflare.com/workers/configuration/routing/routes/#set-up-a-route-in-the-dashboard) · [Request limits](https://developers.cloudflare.com/workers/platform/limits/#request)
 
 ### Verify after deployment
 
@@ -60,15 +53,15 @@ Publish a stable GitHub release with the existing versioned names. The Worker di
 
 If GitHub metadata is unavailable, the landing page omits the version and continues to show its links. An unavailable package returns 503 with a GitHub Releases fallback and a retry interval.
 
-GitHub rate-limit responses create a separate cooldown entry. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+GitHub rate-limit responses set a deadline in the Durable Object for the requesting Cloudflare data center. The object keeps the later deadline when responses overlap. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
-Both cache entries are best effort and local to individual Cloudflare data centers. Requests already in flight or handled by another data center can still reach GitHub.
+Requests already in flight or handled by another data center can still reach GitHub. If the Durable Object is unavailable, a rate-limited response still reports the wait supplied by GitHub or the 60-second fallback.
 
 The same Worker serves future releases automatically. Update it if the GitHub repository, naming convention, supported platforms, page design or relevant Cloudflare or GitHub APIs change.
 
 ## Local validation
 
-From this directory, run `npm test` with Node.js 22 or newer. GitHub responses and the cache are mocked. The GitHub Actions workflow runs these same tests on Worker changes.
+From this directory, run `npm test` with Node.js 22 or newer. Tests run the Worker and cooldown logic with mocked GitHub responses and storage. The GitHub Actions workflow runs these same tests on Worker changes.
 
 For a native runtime smoke test, start Wrangler locally in one terminal, then run the smoke test from a second terminal in this directory.
 

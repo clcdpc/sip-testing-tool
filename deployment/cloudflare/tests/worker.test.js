@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { beforeEach, test } from "node:test";
-import worker from "../worker.js";
+import worker, { ReleaseCooldown } from "../worker.js";
 
 const SITE = "https://siptool.clcohio.org";
 const METADATA_KEY = `${SITE}/download/.release-metadata`;
-const COOLDOWN_KEY = `${SITE}/download/.release-cooldown`;
 const REPOSITORY = "https://github.com/clcdpc/sip-testing-tool";
 const RELEASES = `${REPOSITORY}/releases`;
 const LATEST_API = "https://api.github.com/repos/clcdpc/sip-testing-tool/releases/latest";
@@ -33,7 +32,7 @@ function release(tag = "v3.0.2") {
     };
 }
 
-let now, entries, writes, requests, github, cache;
+let now, entries, writes, requests, github, cache, cooldown, env;
 
 beforeEach(context => {
     now = Date.UTC(2026, 11, 4, 12);
@@ -55,15 +54,39 @@ beforeEach(context => {
         },
     };
     globalThis.caches = { open: async () => cache };
+    const objects = new Map();
+    env = {
+        RELEASE_COOLDOWN: {
+            getByName(colo) {
+                if (!objects.has(colo)) {
+                    const storage = new Map();
+                    const kv = {
+                        get: key => storage.get(key),
+                        put: (key, value) => storage.set(key, value),
+                    };
+                    const object = new ReleaseCooldown({ storage: { kv } });
+                    objects.set(colo, { storage, fetch: (url, options) => object.fetch(new Request(url, options)) });
+                }
+                return objects.get(colo);
+            },
+        },
+    };
+    cooldown = env.RELEASE_COOLDOWN.getByName("ORD");
     globalThis.fetch = async (url, options) => {
         requests.push({ url, options });
         return github(url, options);
     };
 });
 
-async function request(path, method = "GET") {
+function incomingRequest(path, method = "GET", colo = "ORD") {
+    const incoming = new Request(new URL(path, SITE), { method });
+    incoming.cf = { colo };
+    return incoming;
+}
+
+async function request(path, method, colo) {
     const pending = [];
-    const response = await worker.fetch(new Request(new URL(path, SITE), { method }), {}, {
+    const response = await worker.fetch(incomingRequest(path, method, colo), env, {
         waitUntil: promise => pending.push(promise),
     });
     await Promise.all(pending);
@@ -312,18 +335,16 @@ test("handles ordinary GitHub errors, invalid JSON and invalid metadata without 
 
 test("waits for the 429 cooldown write and shares it across downloads and the landing page", async () => {
     github = async () => new Response(null, { status: 429, headers: { "Retry-After": "120" } });
-    const put = cache.put;
-    cache.put = async (key, response) => {
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = async (url, options) => {
         await setImmediate();
-        await put(key, response);
+        return fetchCooldown(url, options);
     };
 
-    // Inspect the cache as soon as fetch returns, while waitUntil work can still be pending.
-    const initial = await worker.fetch(new Request(`${SITE}/download/windows`), {}, { waitUntil() {} });
+    const initial = await worker.fetch(incomingRequest("/download/windows"), env, { waitUntil() {} });
     assertUnavailable(initial, 120);
     assert.ok((await initial.text()).includes(RELEASES));
-    assert.deepEqual(writes, [{ key: COOLDOWN_KEY, cacheControl: "max-age=120" }]);
-    assert.equal(await entries.get(COOLDOWN_KEY).response.clone().json(), now + 120_000);
+    assert.equal(cooldown.storage.get("deadline"), now + 120_000);
 
     now += 20_250;
     for (const [path] of PACKAGES) assertUnavailable(await request(path), 100);
@@ -340,7 +361,7 @@ test("waits for the 429 cooldown write and shares it across downloads and the la
     assert.doesNotMatch(page, /Latest stable release/);
     assertRedirect(await request("/download/latest", "HEAD"), `${RELEASES}/latest`);
     assert.equal(requests.length, 1);
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 0);
 
     const next = release("v3.1.0");
     github = async () => Response.json(next);
@@ -351,7 +372,7 @@ test("waits for the 429 cooldown write and shares it across downloads and the la
     assertRedirect(await request("/download/mac-arm64"), next.assets[2].browser_download_url);
     assert.match(await (await request("/")).text(), /Latest stable release <strong>v3\.1\.0<\/strong>/);
     assert.equal(requests.length, 2);
-    assert.deepEqual(writes[1], { key: METADATA_KEY, cacheControl: "max-age=600" });
+    assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
 });
 
 test("uses the longer of the applicable Retry-After and primary reset deadlines", async () => {
@@ -366,10 +387,10 @@ test("uses the longer of the applicable Retry-After and primary reset deadlines"
         [429, { "Retry-After": new Date(now + 90_000).toUTCString() }, 90],
     ];
     for (const [status, headers, seconds] of cases) {
-        entries.clear();
+        cooldown.storage.clear();
         github = async () => new Response(null, { status, headers });
         assertUnavailable(await request("/download/windows"), seconds, JSON.stringify({ status, headers }));
-        assert.deepEqual(writes.at(-1), { key: COOLDOWN_KEY, cacheControl: `max-age=${seconds}` });
+        assert.equal(cooldown.storage.get("deadline"), now + seconds * 1000);
     }
 });
 
@@ -386,21 +407,21 @@ test("uses a 60-second cooldown when throttling has no usable timing", async () 
         { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": String(now / 1000) },
     ];
     for (const values of headers) {
-        entries.clear();
+        cooldown.storage.clear();
         github = async () => new Response(null, { status: 429, headers: values });
         assertUnavailable(await request("/download/linux"), 60, JSON.stringify(values));
-        assert.deepEqual(writes.at(-1), { key: COOLDOWN_KEY, cacheControl: "max-age=60" });
+        assert.equal(cooldown.storage.get("deadline"), now + 60_000);
     }
 
-    entries.clear();
+    cooldown.storage.clear();
     github = async () => Response.json({ message: "You have exceeded a secondary rate limit." }, { status: 403 });
     assertUnavailable(await request("/download/linux"), 60);
-    assert.deepEqual(writes.at(-1), { key: COOLDOWN_KEY, cacheControl: "max-age=60" });
+    assert.equal(cooldown.storage.get("deadline"), now + 60_000);
 });
 
 test("uses valid cached metadata during a cooldown and checks the cooldown if metadata is corrupt", async () => {
     await request("/download/windows");
-    entries.set(COOLDOWN_KEY, { response: Response.json(now + 90_000), expires: now + 90_000 });
+    cooldown.storage.set("deadline", now + 90_000);
     assertRedirect(await request("/download/linux"), release().assets[1].browser_download_url);
     assert.match(await (await request("/")).text(), /Latest stable release/);
 
@@ -410,10 +431,10 @@ test("uses valid cached metadata during a cooldown and checks the cooldown if me
     assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
 });
 
-test("ignores corrupt or expired cooldown entries even if the cache returns them", async () => {
-    for (const response of [new Response("{"), Response.json(String(now + 10_000)), Response.json(now)]) {
+test("ignores invalid or expired cooldown deadlines in storage", async () => {
+    for (const deadline of ["{", String(now + 10_000), now]) {
         entries.clear();
-        entries.set(COOLDOWN_KEY, { response, expires: now + 600_000 });
+        cooldown.storage.set("deadline", deadline);
         assertRedirect(await request("/download/linux"), release().assets[1].browser_download_url);
     }
     assert.equal(requests.length, 3);
@@ -440,7 +461,41 @@ test("keeps a longer cooldown already recorded by another in-flight request", as
     assert.equal(requests.length, 2);
 });
 
-test("preserves the GitHub retry interval when cooldown cache operations fail", async () => {
+test("keeps the longer cooldown when two cold requests overlap", { timeout: 3000 }, async () => {
+    const savingShort = Promise.withResolvers();
+    const savedLong = Promise.withResolvers();
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = async (url, options) => {
+        if (JSON.parse(options.body) === now + 30_000) {
+            savingShort.resolve();
+            await savedLong.promise;
+        }
+        return fetchCooldown(url, options);
+    };
+    github = async () => new Response(null, {
+        status: 429,
+        headers: { "Retry-After": requests.length === 1 ? "30" : "120" },
+    });
+
+    const short = request("/download/windows");
+    await savingShort.promise;
+    try {
+        assertUnavailable(await request("/download/linux"), 120);
+    } finally {
+        savedLong.resolve();
+    }
+    assertUnavailable(await short, 120);
+
+    now += 30_000;
+    assertUnavailable(await request("/download/mac-x64"), 90);
+    assert.equal(requests.length, 2);
+
+    github = async () => Response.json(release());
+    assertRedirect(await request("/download/mac-x64", "GET", "IAD"), release().assets[3].browser_download_url);
+    assert.equal(requests.length, 3);
+});
+
+test("preserves the GitHub retry interval when cache or cooldown storage fails", async () => {
     github = async () => new Response(null, { status: 429, headers: { "Retry-After": "120" } });
     const unavailable = async () => { throw new Error("cache unavailable"); };
     const match = cache.match;
@@ -450,10 +505,11 @@ test("preserves the GitHub retry interval when cooldown cache operations fail", 
     assertUnavailable(await request("/download/linux"), 120);
     assert.equal(requests.length, 1);
 
-    entries.clear();
-    cache.put = unavailable;
+    cooldown.storage.clear();
+    const fetchCooldown = cooldown.fetch;
+    cooldown.fetch = (url, options) => JSON.parse(options.body) ? unavailable() : fetchCooldown(url, options);
     assertUnavailable(await request("/download/linux"), 120);
-    globalThis.caches.open = unavailable;
+    cooldown.fetch = unavailable;
     assertUnavailable(await request("/download/mac-x64"), 120);
     assert.equal(requests.length, 3);
 });
