@@ -1,4 +1,4 @@
-<Project TreatAsLocalProperty="NoBuild;Version;AssemblyVersion;FileVersion;InformationalVersion;IncludeSourceRevisionInInformationalVersion">
+<Project TreatAsLocalProperty="_ClickOnceVersion;NoBuild;Version;PackageVersion;AssemblyVersion;FileVersion;InformationalVersion;IncludeSourceRevisionInInformationalVersion">
   <PropertyGroup>
     <!-- Visual Studio can store the revision separately and leave a wildcard in ApplicationVersion. -->
     <_ClickOnceVersion>$([System.Text.RegularExpressions.Regex]::Match('$(ApplicationVersion)', '\A((?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2})\.(?:0|\*)\z').Groups[1].Value)</_ClickOnceVersion>
@@ -8,6 +8,7 @@
   <!-- Replace inherited build metadata before the SDK consumes it. -->
   <PropertyGroup Condition="'$(_ClickOnceVersion)' != ''">
     <Version>$(_ClickOnceVersion)</Version>
+    <PackageVersion>$(_ClickOnceVersion)</PackageVersion>
     <AssemblyVersion>$(_ClickOnceVersion).0</AssemblyVersion>
     <FileVersion>$(_ClickOnceVersion).0</FileVersion>
     <InformationalVersion>$(_ClickOnceVersion)</InformationalVersion>
