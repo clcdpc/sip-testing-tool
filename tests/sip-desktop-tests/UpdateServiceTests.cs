@@ -41,12 +41,53 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow(null, false, false)]
+    [DataRow("false", false, false)]
+    [DataRow("TRUE", false, true)]
+    [DataRow(null, true, true)]
+    [DataRow("false", true, true)]
+    public void ClickOnceIsDetectedFromActivationOrBuildMarker(string? activation, bool marker, bool expected)
+        => Assert.AreEqual(expected, UpdateService.DetectClickOnce(activation, marker));
+
+    [TestMethod]
+    public async Task ClickOnceIgnoresUpdateOperationsWithoutPublishingStatus()
+    {
+        var updaterCalls = 0;
+        var installerCalls = 0;
+        var notifications = 0;
+        using var updates = new UpdateService(_ =>
+        {
+            updaterCalls++;
+            throw new InvalidOperationException();
+        }, true, "3.0.1", (_, _, _) =>
+        {
+            installerCalls++;
+            return Task.FromResult(true);
+        }, isClickOnce: true);
+        updates.StateChanged += () => notifications++;
+
+        Assert.IsFalse(updates.CanCheckOnStartup);
+        await updates.SetRepositoryAsync("invalid saved URL");
+        Assert.AreEqual("", await updates.CheckAndDownloadAsync());
+        await updates.SetRepositoryAsync(OtherRepository);
+        Assert.AreEqual("", await updates.CheckAndDownloadAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => updates.PrepareRestartAsync());
+
+        Assert.AreEqual("", updates.State.Status);
+        Assert.IsFalse(updates.IsReady || updates.State.IsBusy);
+        Assert.AreEqual(0, updaterCalls);
+        Assert.AreEqual(0, installerCalls);
+        Assert.AreEqual(0, notifications);
+    }
+
+    [TestMethod]
     [DataRow("0.0.0-dev")]
     [DataRow("0.0.0-dev+0123456789abcdef0123456789abcdef01234567")]
     public async Task DevelopmentBuildsDoNotRequestUpdatesOrRestart(string version)
     {
         using var fixture = new UpdateFixture(currentVersion: version);
         using var updates = fixture.CreateService();
+        Assert.IsFalse(updates.CanCheckOnStartup);
         Assert.AreEqual("Updates are disabled for development builds.", await updates.CheckAndDownloadAsync());
         Assert.IsFalse(updates.IsReady);
         Assert.IsNull(fixture.Manager);

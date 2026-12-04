@@ -7,6 +7,8 @@
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <!-- Release builds supply -p:Version from the validated Git tag. -->
     <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
+    <!-- The SDK imports the publish profile before this hook. -->
+    <CustomBeforeMicrosoftCommonTargets>$(MSBuildProjectDirectory)/Properties/Release.targets</CustomBeforeMicrosoftCommonTargets>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
@@ -23,5 +25,4 @@
     <ProjectReference Include="../sip-core/sip-core.csproj" />
     <AvaloniaResource Include="Assets/**" />
   </ItemGroup>
-  <Import Project="Properties/Release.targets" />
 </Project>

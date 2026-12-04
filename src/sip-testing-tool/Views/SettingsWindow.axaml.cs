@@ -19,9 +19,14 @@ public partial class SettingsWindow : Window
     private bool accepted;
     private readonly FieldValidationAccessibility fieldValidation;
 
-    public SettingsWindow()
+    public SettingsWindow() : this(new AppPreferences()) { }
+
+    public SettingsWindow(AppPreferences preferences) : this(preferences, !UpdateService.IsClickOnceDeployment) { }
+
+    internal SettingsWindow(AppPreferences preferences, bool showUpdateControls)
     {
         InitializeComponent();
+        UpdateSettings.IsVisible = showUpdateControls;
         fieldValidation = new FieldValidationAccessibility(() => SettingsError.Text = "");
         ControlAutomationPeer.CreatePeerForElement(SettingsError);
         AccessibilityAnnouncement.IsVisible = OperatingSystem.IsWindows();
@@ -40,7 +45,7 @@ public partial class SettingsWindow : Window
             if (editing != null) { editing.PropertyChanged -= PreviewTheme; }
             if (!accepted && Application.Current != null) { Application.Current.RequestedThemeVariant = originalTheme; }
         };
-        DataContext = new AppPreferences();
+        DataContext = JsonSerializer.Deserialize<AppPreferences>(JsonSerializer.Serialize(preferences, SessionFields.JsonOptions), SessionFields.JsonOptions)!;
     }
 
     private void PreviewTheme(object? sender, PropertyChangedEventArgs args)
@@ -50,9 +55,6 @@ public partial class SettingsWindow : Window
             Application.Current.RequestedThemeVariant = editing!.DarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
         }
     }
-
-    public SettingsWindow(AppPreferences preferences) : this()
-        => DataContext = JsonSerializer.Deserialize<AppPreferences>(JsonSerializer.Serialize(preferences, SessionFields.JsonOptions), SessionFields.JsonOptions)!;
 
     private void Cancel_Click(object? sender, RoutedEventArgs args) => Close(null);
 
@@ -72,9 +74,9 @@ public partial class SettingsWindow : Window
         {
             var preferences = (AppPreferences)DataContext!;
             _ = Encoding.GetEncoding(preferences.EncodingName);
-            field = UpdateRepositoryField;
-            if (!string.IsNullOrWhiteSpace(preferences.UpdateFeedUrl))
+            if (UpdateSettings.IsVisible && !string.IsNullOrWhiteSpace(preferences.UpdateFeedUrl))
             {
+                field = UpdateRepositoryField;
                 _ = UpdateService.GetRepositoryUrl(preferences.UpdateFeedUrl);
             }
 

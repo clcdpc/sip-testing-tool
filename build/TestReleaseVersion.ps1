@@ -368,5 +368,6 @@ try {
     }
     $scratch.Delete($true)
 }
+& (Join-Path $PSScriptRoot 'TestClickOncePublish.ps1')
 & (Join-Path $PSScriptRoot 'TestGitHubRelease.ps1')
 Write-Host "Verified $($cases.Count) version cases, tag-to-MSBuild injection, development defaults, all release profiles, embedded versions, and single-package outputs."

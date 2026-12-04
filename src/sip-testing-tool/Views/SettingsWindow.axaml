@@ -45,10 +45,12 @@
           <views:OptionalFieldRow Label="Item barcode"><TextBox Text="{Binding Defaults.ItemBarcode}" /></views:OptionalFieldRow>
           <Separator Margin="0,8" />
           <CheckBox Content="Dark theme" IsChecked="{Binding DarkTheme}" />
-          <TextBlock Classes="groupTitle" Text="Application updates" />
-          <views:OptionalFieldRow Label="GitHub update repository"><TextBox x:Name="UpdateRepositoryField" Text="{Binding UpdateFeedUrl}" PlaceholderText="https://github.com/clcdpc/sip-testing-tool" /></views:OptionalFieldRow>
-          <CheckBox Content="Check and download updates on startup" IsChecked="{Binding CheckUpdatesOnStartup}" />
-          <TextBlock Classes="hint" Text="Downloaded updates are installed when you choose Restart to update." />
+          <StackPanel x:Name="UpdateSettings" Spacing="10">
+            <TextBlock Classes="groupTitle" Text="Application updates" />
+            <views:OptionalFieldRow Label="GitHub update repository"><TextBox x:Name="UpdateRepositoryField" Text="{Binding UpdateFeedUrl}" PlaceholderText="https://github.com/clcdpc/sip-testing-tool" /></views:OptionalFieldRow>
+            <CheckBox Content="Check and download updates on startup" IsChecked="{Binding CheckUpdatesOnStartup}" />
+            <TextBlock Classes="hint" Text="Downloaded updates are installed when you choose Restart to update." />
+          </StackPanel>
           <TextBlock x:Name="SettingsError" AutomationProperties.LiveSetting="Assertive" TextWrapping="Wrap" Foreground="{DynamicResource ErrorTextBrush}" />
         </StackPanel>
       </Grid>
