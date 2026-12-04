@@ -29,14 +29,13 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
     internal CommandReply? Execute(SipRequest request, TerminalSession terminal)
     {
-        var now = LocalNow(clock);
-        var date = now.ToSipString();
         if (request.Code == "93")
         {
             return Login(request, terminal);
         }
         if (request.Code == "99")
         {
+            var date = LocalNow(clock).ToSipString();
             var online = request.Header[4] >= '2';
             var status = online ? "YYYYNY" : "NNNNNN";
             return Response($"98{status}{(online ? "150" : "000")}003{date}2.00")
@@ -46,6 +45,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
         lock (data)
         {
+            var now = LocalNow(clock);
+            var date = now.ToSipString();
             var terminalError = !terminal.LoggedIn ? "Log in to the mock server first."
                 : request["AO"] != DemoData.Institution ? "Unknown institution."
                 : request["AC"] is not ("" or DemoData.TerminalPassword) ? "Incorrect terminal password." : null;
@@ -226,6 +227,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         var effectiveDate = noBlock ? request.TransactionDate : now;
         var sameBorrower = item?.Loan is not null && item.Loan.Patron == patron && error is null;
         var renew = !checkout || sameBorrower;
+        var actions = (checkout ? CirculationAction.Checkout : CirculationAction.None)
+            | (renew ? CirculationAction.Renew : CirculationAction.None);
         error ??= RegistrationError(patron!, now) ?? CirculationFlagsError(patron!, now, renew);
         error ??= request["BI"] == "Y" ? "Cancellation is unsupported. No circulation change was made."
             : request["BI"] is not ("" or "N") || !ValidAcknowledgement(request) ? "Invalid circulation flag."
@@ -234,7 +237,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
         if (error is null && item is not null)
         {
-            error = renew
+            error = noBlock ? OfflineCirculationError(item, effectiveDate, actions) : null;
+            error ??= renew
                 ? checkout && request.Header[0] == 'N' ? "Terminal renewals are disabled." : RenewalError(item, patron!, request, noBlock)
                 : CheckoutError(item, patron!, request, noBlock);
         }
@@ -243,7 +247,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         {
             if (renew)
             {
-                error = RenewLoan(item, request, now, effectiveDate);
+                error = RenewLoan(item, request, now, effectiveDate, actions);
             }
             else
             {
@@ -256,6 +260,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
                     item.Location = terminal.Location;
                     SetProperties(item, request);
                     ChargeRental(item, patron!);
+                    item.RecordCirculation(effectiveDate, actions);
                 }
             }
         }
@@ -274,15 +279,21 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
     private CommandReply CheckIn(SipRequest request, TerminalSession terminal, Item? item, string? error, DateTime now)
     {
+        var noBlock = request.Header[0] == 'Y';
+        var effectiveDate = noBlock ? request.TransactionDate : now;
         var location = request["AP"] == "" ? terminal.Location : request["AP"];
+        var action = DemoData.CheckInAction(location);
         var returned = request.OptionalDate!.Value;
         var loan = item?.Loan;
         error ??= request["BI"] == "Y" ? "Cancellation is unsupported. No circulation change was made."
             : request["BI"] is not ("" or "N") ? "Invalid cancellation flag."
             : !DemoData.IsBranch(location) ? "Unknown return location."
             : item is null ? "Unknown item." : item.Missing ? "Item is marked missing."
-            : returned > now.AddMinutes(5) || loan is not null && returned < loan.Borrowed ? "Return date is outside the loan period."
-            : loan is null && !item.InTransit && request.Header[0] == 'N' ? "Item is already in the library." : null;
+            : effectiveDate > now.AddMinutes(5) ? "Transaction date is in the future."
+            : noBlock ? OfflineCirculationError(item, effectiveDate,
+                item.InTransit && location == item.Destination ? action : CirculationAction.CheckIn) : null;
+        error ??= returned > now.AddMinutes(5) || loan is not null && returned < loan.Borrowed ? "Return date is outside the loan period."
+            : item is { Loan: null, InTransit: false } && !noBlock ? "Item is already in the library." : null;
 
         var alertCode = "  ";
         var outcome = "Item checked in.";
@@ -309,6 +320,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
                 AddFee(loan.Patron, item, FeeType.Overdue, "Overdue charge", 0.50m);
                 receipt = "An overdue charge of $0.50 was added.";
             }
+            item.RecordCirculation(effectiveDate, action);
         }
 
         var ok = error is null;
@@ -331,13 +343,14 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     {
         var renewed = new List<string>();
         var unrenewed = new List<string>();
-        error ??= RegistrationError(patron!, now) ?? CirculationFlagsError(patron!, now, true);
-        error ??= ValidAcknowledgement(request) ? null : "Invalid fee acknowledgement flag.";
         if (error is null)
         {
+            error = RegistrationError(patron!, now) ?? CirculationFlagsError(patron!, now, true)
+                ?? (ValidAcknowledgement(request) ? null : "Invalid fee acknowledgement flag.");
             foreach (var item in Loans(patron!))
             {
-                var reason = RenewalError(item, patron!, request, false) ?? RenewLoan(item, request, now, now);
+                var reason = error ?? RenewalError(item, patron!, request, false)
+                    ?? RenewLoan(item, request, now, now, CirculationAction.Renew);
                 if (reason is null)
                 {
                     renewed.Add(item.Barcode);
@@ -347,7 +360,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
                     unrenewed.Add(item.Barcode + " " + reason);
                 }
             }
-            if (renewed.Count == 0)
+            if (error is null && renewed.Count == 0)
             {
                 error = unrenewed.Count > 0 ? "No items eligible for renewal." : "No items checked out.";
             }
@@ -497,7 +510,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string? RentalError(Item item, SipRequest request, bool noBlock) => item.RentalFee > 0 && !noBlock && request["BO"] != "Y"
         ? "Acknowledge the rental fee before proceeding." : null;
 
-    private string? RenewLoan(Item item, SipRequest request, DateTime now, DateTime effectiveDate)
+    private string? RenewLoan(Item item, SipRequest request, DateTime now, DateTime effectiveDate, CirculationAction actions)
     {
         var loan = item.Loan!;
         var due = request.OptionalDate ?? RenewedDueDate(loan.Due, effectiveDate);
@@ -510,8 +523,15 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         item.Loan = loan with { Due = due, Renewed = true };
         SetProperties(item, request);
         ChargeRental(item, loan.Patron);
+        item.RecordCirculation(effectiveDate, actions);
         return null;
     }
+
+    // shortcut: repeated offline actions in one second are ambiguous, use transaction IDs if finer ordering is needed.
+    private static string? OfflineCirculationError(Item item, DateTime date, CirculationAction conflicts) => date < item.LastCirculationDate
+        ? "Offline transaction is older than the item's latest circulation event."
+        : date == item.LastCirculationDate && (item.ActionsAtLastDate & conflicts) != 0
+            ? "Offline transaction conflicts with a circulation event in the same second." : null;
 
     private void ChargeRental(Item item, Patron patron)
     {

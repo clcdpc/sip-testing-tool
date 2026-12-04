@@ -530,7 +530,10 @@ namespace Clc.Sip
 
         public string BuildMessage()
         {
-            messageBuilder.Append("AY" + GetSeqNumber());
+            if (!messageBuilder.Equals("97".AsSpan()))
+            {
+                messageBuilder.Append("AY" + GetSeqNumber());
+            }
             messageBuilder.Append("AZ");
             messageBuilder.Append(CalculateChecksum(messageBuilder.ToString(), TextEncoding));
             messageBuilder.Append(MessageTerminator);

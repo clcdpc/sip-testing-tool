@@ -42,6 +42,8 @@ public sealed class ProtocolTests
         var checkout = $"11YN{Date}{new string(' ', 18)}AODEMO|AA{PatronBarcode}|AB{ItemBarcode}|AD1234|";
         await wire.WriteAsync(checkout + "AY0AZ0000\r");
         Assert.AreEqual("96AZFEF6", await wire.ReadAsync());
+        await wire.WriteAsync(wire.Frame("97", 0));
+        Assert.AreEqual("96AZFEF6", await wire.ReadAsync());
         await wire.WriteAsync("97AZFEF5\r");
         Assert.AreEqual("96AZFEF6", await wire.ReadAsync());
         await wire.WriteAsync(wire.Frame(checkout, 1));

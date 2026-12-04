@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using sip_console;
 using static Clc.Sip.MockServer.Tests.Fixture;
 
 namespace Clc.Sip.MockServer.Tests;
@@ -36,25 +37,41 @@ public sealed class RunnerTests
     }
 
     [TestMethod]
-    public async Task ChecksumFaultOccursAfterCheckoutAndAResendReturnsTheUncorruptedReply()
+    public async Task ConsoleExplicitlyResendsAfterCheckoutChecksumFaultAndContinuesInSequence()
     {
         await using var server = Start(new() { StandardPort = 0, PolarisPort = null, Fault = Fault.BadChecksum });
-        using var client = Connect(server);
-        Reply(client.Login("demo", "demo"), "941");
-        var damaged = client.ItemCheckOut(PatronBarcode, "1234", ItemBarcode);
-        Assert.AreEqual(SipChecksumStatus.Invalid, damaged.ChecksumStatus);
-        Assert.IsFalse(damaged.ConnectionReset);
-        Reply(client.ItemInformation(ItemBarcode), "1804");
+        const string borrower = "10000000000002";
+        const string rental = "20000000000006";
+        var sequence = new SipConsoleCommandSequence("127.0.0.1", server.Ports[SipProfile.Standard]) { TransactionTimeoutSeconds = 5 };
+        sequence.Commands.AddRange([
+            new() { Name = "Login", Method = "93", FixedFields = "00", SuccessRegex = "^941",
+                VariableFields = new() { ["CN"] = "demo", ["CO"] = "demo", ["CP"] = "WILLOW" } },
+            new() { Name = "Checkout", Method = "11", FixedFields = "YN{now}" + new string(' ', 18), SuccessRegex = "^121",
+                VariableFields = new() { ["AO"] = "DEMO", ["AA"] = borrower, ["AD"] = "2345", ["AB"] = rental, ["BO"] = "Y" } },
+            new() { Name = "Resend", Method = "97", SuccessRegex = "^121" },
+            new() { Name = "Item Information", Method = "17", FixedFields = "{now}", SuccessRegex = "^1804",
+                VariableFields = new() { ["AO"] = "DEMO", ["AB"] = rental } }
+        ]);
 
-        using var wire = new WireClient(server.Ports[SipProfile.Standard]);
-        await wire.WriteAsync(wire.Frame(Login, 0));
-        StringAssert.StartsWith(await wire.ReadAsync(), "941");
-        await wire.WriteAsync(wire.Frame($"11YN{Date}{new string(' ', 18)}AODEMO|AA{PatronBarcode}|AB20000000000011|AD1234|", 1));
-        var invalid = await wire.ReadAsync();
-        Assert.IsNotNull(invalid);
-        Assert.AreNotEqual(wire.Frame(invalid[..^9], 1).TrimEnd('\r'), invalid);
-        await wire.WriteAsync("97AZFEF5\r");
-        Assert.AreEqual(wire.Frame(invalid[..^9], 1).TrimEnd('\r'), await wire.ReadAsync());
+        var results = sequence.Run();
+        var checkout = results[1];
+        var resent = results[2];
+        Assert.AreEqual(SipChecksumStatus.Invalid, checkout.ChecksumStatus);
+        Assert.AreEqual(SipChecksumStatus.Valid, resent.ChecksumStatus);
+        Assert.AreEqual(checkout.Received.TrimEnd('\r')[..^4], resent.Received.TrimEnd('\r')[..^4]);
+        StringAssert.Contains(resent.Received, "AY1AZ");
+        Assert.AreEqual(SipChecksumStatus.Valid, results[3].ChecksumStatus);
+        StringAssert.Contains(results[3].Received, "AY2AZ");
+
+        var monitor = XElement.Parse(sip_console.Program.FormatResults(results));
+        CollectionAssert.AreEqual(new[] { "1", "0", "1", "1" }, monitor.Elements("result").Select(result => result.Element("value")?.Value).ToArray());
+        Assert.AreEqual("Checkout failed. The response checksum is invalid or malformed.", monitor.Element("text")?.Value);
+
+        using var observer = Connect(server);
+        Reply(observer.Login("demo", "demo"), "941");
+        var account = Reply(observer.PatronInformation(borrower, "2345", "charged"), "64");
+        Assert.AreEqual(rental, Field(account, "AU"));
+        Assert.AreEqual("2.50", Field(account, "BV"));
     }
 
     [TestMethod]

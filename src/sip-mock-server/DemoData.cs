@@ -48,11 +48,26 @@ internal sealed class DemoData
             new(11, "Atlas of Unbuilt Bridges", "Lena Beamford", "ENG", "624 BEA", Annex) { Media = "009" }
         ];
 
+        foreach (var item in Items)
+        {
+            if (item.Loan is Loan loan)
+            {
+                item.RecordCirculation(loan.Borrowed, CirculationAction.Checkout);
+            }
+            else if (item.Hold?.PickupBy is not null)
+            {
+                item.RecordCirculation(now, CheckInAction(item.Location));
+            }
+        }
+
         nora.Fees.Add(new("2516041", FeeType.Overdue, "Overdue charge", Items[2], 5.00m));
         nora.Fees.Add(new("2516042", FeeType.Replacement, "Replacement charge", Items[4], 15.89m));
     }
 
     internal static bool IsBranch(string code) => code is MainBranch or Annex;
+
+    internal static CirculationAction CheckInAction(string branch) => branch == MainBranch
+        ? CirculationAction.CheckInMain : CirculationAction.CheckInWillow;
 }
 
 internal sealed class Patron(int number, string name, string username, string pin, DateTime birthDate, string street, DateTime registered)
@@ -94,6 +109,33 @@ internal sealed class Item(int number, string title, string author, string colle
     internal Hold? Hold { get; set; }
     internal string Destination => Hold?.Pickup ?? Branch;
     internal bool InTransit => Loan is null && Location != Destination;
+    internal DateTime? LastCirculationDate { get; private set; }
+    internal CirculationAction ActionsAtLastDate { get; private set; }
+
+    internal void RecordCirculation(DateTime date, CirculationAction actions)
+    {
+        if (LastCirculationDate is null || date > LastCirculationDate)
+        {
+            LastCirculationDate = date;
+            ActionsAtLastDate = actions;
+        }
+        else
+        {
+            // An online event can follow an offline report from a clock that is ahead.
+            ActionsAtLastDate |= actions;
+        }
+    }
+}
+
+[Flags]
+internal enum CirculationAction
+{
+    None = 0,
+    Checkout = 1,
+    Renew = 2,
+    CheckInMain = 4,
+    CheckInWillow = 8,
+    CheckIn = CheckInMain | CheckInWillow
 }
 
 internal sealed record Loan(Patron Patron, DateTime Borrowed, DateTime Due, bool Renewed = false, DateTime? RecalledOn = null);

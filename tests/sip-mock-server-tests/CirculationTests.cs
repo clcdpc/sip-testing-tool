@@ -125,7 +125,10 @@ public sealed class CirculationTests
 
         StringAssert.Contains(Field(Reply(client.ItemCheckOut(patron, pin, ItemBarcode), "120"), "AF"), issue);
         StringAssert.Contains(Field(Reply(client.Renew(patron, pin, null, ItemBarcode), "300"), "AF"), issue);
-        StringAssert.Contains(Field(Reply(client.RenewAll(patron, pin), "660"), "AF"), issue);
+        var renewAll = Reply(client.RenewAll(patron, pin), "66000000000");
+        StringAssert.Contains(Field(renewAll, "AF"), issue);
+        Assert.IsEmpty(Fields(renewAll, "BM"));
+        Assert.IsEmpty(Fields(renewAll, "BN"));
         Reply(client.ItemInformation(ItemBarcode), "1803");
     }
 
@@ -179,6 +182,89 @@ public sealed class CirculationTests
         Assert.AreEqual(recalled, Field(Reply(client.ItemInformation("20000000000010"), "1807"), "AH"));
         Reply(client.RenewAll(MixedPatron, "Juniper6"), "66000000003");
         Reply(client.RenewAll(EmptyPatron, "2345"), "66000000000");
+    }
+
+    [TestMethod]
+    public async Task RenewAllReportsEveryOutstandingLoanWhenOverdueLimitIsReached()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        string[] items = [ItemBarcode, RentalItem, "20000000000011"];
+        var transactionDate = Now.AddDays(-10).ToSipString();
+        var due = Now.AddDays(-1).ToSipString();
+        foreach (var item in items)
+        {
+            Reply(client.Custom($"11NY{transactionDate}{due}AODEMO|AA{EmptyPatron}|AB{item}|AD2345|"), "121");
+        }
+
+        AssertRenewAllRefusal(client, EmptyPatron, "2345", "Y", "Too many overdue items.", items);
+    }
+
+    [TestMethod]
+    public async Task RenewAllReportsEveryOutstandingLoanWhenFeeLimitIsReached()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (attempt > 0)
+            {
+                Reply(client.ItemCheckIn(RentalItem, Now, returnLocation: "WILLOW"), "101");
+            }
+            Reply(client.ItemCheckOut(PatronBarcode, "1234", RentalItem, feeAcknowledged: "Y"), "121");
+        }
+
+        Assert.AreEqual("30.89", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
+        AssertRenewAllRefusal(client, PatronBarcode, "1234", "Y", "Outstanding fees exceed the circulation limit.",
+            ["20000000000002", "20000000000003", RentalItem, "20000000000008"]);
+    }
+
+    [TestMethod]
+    public async Task RenewAllReportsAuthenticatedLoansForInvalidAcknowledgementAndExpiredRegistration()
+    {
+        var clock = new TestClock();
+        await using var server = Start(clock: clock);
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem, feeAcknowledged: "Y"), "121");
+
+        AssertRenewAllRefusal(client, EmptyPatron, "2345", "X", "Invalid fee acknowledgement flag.", [RentalItem]);
+        clock.Current = Now.AddYears(1).AddDays(1);
+        AssertRenewAllRefusal(client, EmptyPatron, "2345", "Y", "Patron registration has expired.", [RentalItem]);
+    }
+
+    [TestMethod]
+    [DataRow(false, PatronBarcode, "1234", "", "Log in to the mock server first.")]
+    [DataRow(true, PatronBarcode, "wrong", "", "Incorrect patron PIN or password.")]
+    [DataRow(true, "unknown", "1234", "", "Unknown patron.")]
+    [DataRow(true, PatronBarcode, "1234", "wrong", "Incorrect terminal password.")]
+    public async Task RenewAllWithholdsLoanDetailsWhenAuthenticationFails(bool login, string patron, string pin, string terminalPassword, string reason)
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        if (login)
+        {
+            Reply(client.Login("demo", "demo"), "941");
+        }
+
+        var refusal = Reply(client.RenewAll(patron, pin, terminalPassword: terminalPassword), "66000000000");
+        Assert.AreEqual(reason, Field(refusal, "AF"));
+        Assert.IsEmpty(Fields(refusal, "BM"));
+        Assert.IsEmpty(Fields(refusal, "BN"));
+    }
+
+    private static void AssertRenewAllRefusal(sip2 client, string patron, string pin, string acknowledgement, string reason, string[] items)
+    {
+        var dueBefore = items.Select(item => Field(Reply(client.ItemInformation(item), "1804"), "AH")).ToArray();
+        var balanceBefore = Field(Reply(client.PatronStatus(patron, pin), "24"), "BV");
+        var refusal = Reply(client.RenewAll(patron, pin, acknowledgement), $"6600000{items.Length:0000}");
+        Assert.AreEqual(reason, Field(refusal, "AF"));
+        Assert.IsEmpty(Fields(refusal, "BM"));
+        CollectionAssert.AreEqual(items.Select(item => item + " " + reason).ToArray(), Fields(refusal, "BN").Select(field => field.Value).ToArray());
+        CollectionAssert.AreEqual(dueBefore, items.Select(item => Field(Reply(client.ItemInformation(item), "1804"), "AH")).ToArray());
+        Assert.AreEqual(balanceBefore, Field(Reply(client.PatronStatus(patron, pin), "24"), "BV"));
     }
 
     [TestMethod]
@@ -241,7 +327,7 @@ public sealed class CirculationTests
         const string historicalDue = "20261018    170000";
         Reply(client.Custom($"11NY{earlier}{historicalDue}AODEMO|AA{PatronBarcode}|AB{ItemBarcode}|AD1234|BOY|"), "121N");
         Assert.AreEqual(historicalDue, Field(Reply(client.ItemInformation(ItemBarcode), "1804"), "AH"));
-        Reply(client.ItemCheckIn(ItemBarcode, Now.AddDays(-3), noBlock: "Y"), "101YNN");
+        Reply(client.Custom($"09Y{Date}{Now.AddDays(-3).ToSipString()}APMAIN|AODEMO|AB{ItemBarcode}|"), "101YNN");
         Assert.AreEqual("20.89", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
         var lateReturn = Reply(client.ItemCheckIn("20000000000003", Now, returnLocation: "WILLOW"), "101YNN");
         StringAssert.Contains(Field(lateReturn, "AG"), "$0.50");
