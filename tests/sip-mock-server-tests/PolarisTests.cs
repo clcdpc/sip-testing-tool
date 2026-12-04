@@ -167,7 +167,7 @@ public sealed class PolarisTests
         Reply(client.NotificationUpdate(NoticeStatus.SuccessfulDelivery, Now, NoticeMedium.Email,
             NotificationType.Hold, PatronBarcode, "unknown-item"), "44N");
 
-        Reply(client.FeePaid(3, 0, 2.25m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38Y");
+        Reply(client.FeePaid(4, 0, 2.25m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38Y");
         var info = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
         Assert.AreEqual("18.64", Field(info, "BV"));
         Assert.AreEqual("1864", Field(info, "FA"));

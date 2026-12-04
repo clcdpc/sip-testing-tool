@@ -103,7 +103,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         {
             Array.Fill(flags, 'Y', 0, 4);
         }
-        flags[4] = authenticated && patron!.Blocked ? 'Y' : ' ';
+        flags[4] = authenticated && patron!.CardReportedLost ? 'Y' : ' ';
         flags[5] = loans.Length >= LoanLimit ? 'Y' : ' ';
         flags[6] = overdue.Length >= OverdueLimit ? 'Y' : ' ';
         flags[10] = balance >= FeeLimit ? 'Y' : ' ';
@@ -203,7 +203,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             null => "01", { Missing: true } => "13", { Loan.RecalledOn: not null } => "07", { Loan: not null } => "04",
             { InTransit: true } => "10", { Hold: not null } => "08", _ => "03"
         };
-        var reply = new Reply($"18{status}{(item is null ? "01" : "02")}{(item?.RentalFee > 0 ? "05" : "01")}{date}", delimiter)
+        var feeType = item?.RentalFee > 0 ? FeeType.Rental : FeeType.Other;
+        var reply = new Reply($"18{status}{(item is null ? "01" : "02")}{feeType}{date}", delimiter)
             .Add("AB", request["AB"]).Add("AJ", item?.Title ?? "");
         if (item is not null)
         {
@@ -240,22 +241,22 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
         if (error is null && item is not null)
         {
-            var due = request.OptionalDate ?? (renew ? RenewedDueDate(item, effectiveDate) : effectiveDate.AddDays(LoanDays));
-            if (due <= effectiveDate || due > now.AddYears(1) || renew && due <= item.Loan!.Due)
+            if (renew)
             {
-                error = "The due date must advance the loan and fall within the next year.";
-            }
-            else if (renew)
-            {
-                RenewLoan(item, request, due);
+                error = RenewLoan(item, request, now, effectiveDate);
             }
             else
             {
-                item.Loan = new(patron!, effectiveDate, due);
-                item.Hold = null;
-                item.Location = terminal.Location;
-                SetProperties(item, request);
-                ChargeRental(item, patron!);
+                var due = request.OptionalDate ?? effectiveDate.AddDays(LoanDays);
+                error = DueDateError(due, effectiveDate, now, null);
+                if (error is null)
+                {
+                    item.Loan = new(patron!, effectiveDate, due);
+                    item.Hold = null;
+                    item.Location = terminal.Location;
+                    SetProperties(item, request);
+                    ChargeRental(item, patron!);
+                }
             }
         }
 
@@ -266,7 +267,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             .Add("CK", item?.Media).Add("CH", item?.Properties);
         if (item?.RentalFee > 0)
         {
-            reply.Add("BT", "05").Add("BH", Currency).Add("BV", Money(item.RentalFee));
+            reply.Add("BT", FeeType.Rental).Add("BH", Currency).Add("BV", Money(item.RentalFee));
         }
         return reply.Finish(error, renew ? "Loan renewed." : "Item checked out.");
     }
@@ -305,7 +306,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             }
             if (loan is not null && returned > loan.Due)
             {
-                AddFee(loan.Patron, item, "03", "Overdue charge", 0.50m);
+                AddFee(loan.Patron, item, FeeType.Overdue, "Overdue charge", 0.50m);
                 receipt = "An overdue charge of $0.50 was added.";
             }
         }
@@ -336,10 +337,9 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         {
             foreach (var item in Loans(patron!))
             {
-                var reason = RenewalError(item, patron!, request, false);
+                var reason = RenewalError(item, patron!, request, false) ?? RenewLoan(item, request, now, now);
                 if (reason is null)
                 {
-                    RenewLoan(item, request, RenewedDueDate(item, now));
                     renewed.Add(item.Barcode);
                 }
                 else
@@ -372,7 +372,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         {
             var type = request.Header[18..20];
             var method = request.Header[20..22];
-            if (request.Header[22..] != Currency || type == "00" || method is not ("00" or "01" or "02") ||
+            if (request.Header[22..] != Currency || type is not ['0', >= '1' and <= '9'] || method is not ("00" or "01" or "02") ||
                 !sip2.TryParseFeeAmount(request["BV"], ".", out var amount) || amount <= 0 || decimal.Round(amount, 2) != amount)
             {
                 error = "Use a positive USD amount in cents and a supported fee and payment type.";
@@ -398,7 +398,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string? ApplyPayment(Patron patron, Payment payment, string reference)
     {
         var matching = patron.Fees.Where(fee => (payment.FeeId == "" || fee.Id == payment.FeeId) &&
-            (payment.Type == "01" || fee.Type == payment.Type)).ToArray();
+            (payment.Type == FeeType.Other || fee.Type == payment.Type)).ToArray();
         if (matching.Length == 0)
         {
             return "No matching outstanding fees.";
@@ -476,7 +476,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
 
     private Item[] Loans(Patron patron) => data.Items.Where(item => item.Loan?.Patron == patron).ToArray();
 
-    private static string? RegistrationError(Patron patron, DateTime now) => patron.Blocked ? "Patron card is blocked."
+    private static string? RegistrationError(Patron patron, DateTime now) => patron.CardReportedLost ? "Patron card has been reported lost."
+        : patron.Blocked ? "Patron circulation privileges are blocked."
         : patron.Expires < now ? "Patron registration has expired." : null;
 
     private string? CirculationFlagsError(Patron patron, DateTime now, bool renew) => patron.Balance >= FeeLimit ? "Outstanding fees exceed the circulation limit."
@@ -496,18 +497,27 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string? RentalError(Item item, SipRequest request, bool noBlock) => item.RentalFee > 0 && !noBlock && request["BO"] != "Y"
         ? "Acknowledge the rental fee before proceeding." : null;
 
-    private void RenewLoan(Item item, SipRequest request, DateTime due)
+    private string? RenewLoan(Item item, SipRequest request, DateTime now, DateTime effectiveDate)
     {
-        item.Loan = item.Loan! with { Due = due, Renewed = true };
+        var loan = item.Loan!;
+        var due = request.OptionalDate ?? RenewedDueDate(loan.Due, effectiveDate);
+        var error = DueDateError(due, effectiveDate, now, loan.Due);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        item.Loan = loan with { Due = due, Renewed = true };
         SetProperties(item, request);
-        ChargeRental(item, item.Loan.Patron);
+        ChargeRental(item, loan.Patron);
+        return null;
     }
 
     private void ChargeRental(Item item, Patron patron)
     {
         if (item.RentalFee > 0)
         {
-            AddFee(patron, item, "05", "Rental charge", item.RentalFee);
+            AddFee(patron, item, FeeType.Rental, "Rental charge", item.RentalFee);
         }
     }
 
@@ -533,7 +543,12 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
     }
 
-    private static DateTime RenewedDueDate(Item item, DateTime now) => (item.Loan!.Due > now ? item.Loan.Due : now).AddDays(LoanDays);
+    private static DateTime RenewedDueDate(DateTime due, DateTime effectiveDate) =>
+        (due > effectiveDate ? due : effectiveDate).AddDays(LoanDays);
+
+    private static string? DueDateError(DateTime due, DateTime effectiveDate, DateTime now, DateTime? previousDue) =>
+        due <= effectiveDate || due <= previousDue || due > now.AddYears(1) ? "The due date must advance the loan and fall within the next year." : null;
+
     private static string PatronId(SipRequest request, Patron? patron, string? error) => error is null ? patron?.Barcode ?? request["AA"] : request["AA"];
     private static string Magnetic(Item? item) => item?.Magnetic.ToY_N() ?? "U";
     private static bool ValidAcknowledgement(SipRequest request) => request["BO"] is "" or "N" or "Y";

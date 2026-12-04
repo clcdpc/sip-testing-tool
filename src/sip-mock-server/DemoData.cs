@@ -27,7 +27,8 @@ internal sealed class DemoData
         var rowan = new Patron(4, "Rowan Fenlow", "rfenlow", "4567", new(1982, 1, 25), "11 Paperbark Close", registered) { Blocked = true };
         var mira = new Patron(5, "Mira Thistledown", "mthistledown", "5678", new(1999, 5, 14), "9 Willowglass Court", registered) { Credit = 7.25m, Branch = Annex };
         var devon = new Patron(6, "Devon Brambletide", "dbrambletide", "Juniper6", new(1991, 3, 8), "27 Juniper Mews", registered) { Branch = Annex };
-        Patrons = [nora, eli, ines, rowan, mira, devon];
+        var avery = new Patron(7, "Avery Sedgewick", "asedgewick", "6789", new(1996, 9, 12), "6 Cattail Lane", registered) { CardReportedLost = true };
+        Patrons = [nora, eli, ines, rowan, mira, devon, avery];
 
         Items =
         [
@@ -47,8 +48,8 @@ internal sealed class DemoData
             new(11, "Atlas of Unbuilt Bridges", "Lena Beamford", "ENG", "624 BEA", Annex) { Media = "009" }
         ];
 
-        nora.Fees.Add(new("2516041", "03", "Overdue charge", Items[2], 5.00m));
-        nora.Fees.Add(new("2516042", "06", "Replacement charge", Items[4], 15.89m));
+        nora.Fees.Add(new("2516041", FeeType.Overdue, "Overdue charge", Items[2], 5.00m));
+        nora.Fees.Add(new("2516042", FeeType.Replacement, "Replacement charge", Items[4], 15.89m));
     }
 
     internal static bool IsBranch(string code) => code is MainBranch or Annex;
@@ -68,6 +69,7 @@ internal sealed class Patron(int number, string name, string username, string pi
     internal string Phone { get; } = FormattableString.Invariant($"202-555-{100 + number:0000}");
     internal string Branch { get; init; } = DemoData.MainBranch;
     internal bool Blocked { get; init; }
+    internal bool CardReportedLost { get; init; }
     internal decimal Credit { get; init; }
     internal List<Fee> Fees { get; } = [];
     internal decimal Balance => Fees.Sum(fee => fee.Balance);
@@ -98,3 +100,11 @@ internal sealed record Loan(Patron Patron, DateTime Borrowed, DateTime Due, bool
 internal sealed record Hold(Patron Patron, string Pickup, DateTime? PickupBy = null);
 internal sealed record Fee(string Id, string Type, string Description, Item Item, decimal Balance);
 internal sealed record Payment(string Type, string Method, string FeeId, decimal Amount);
+
+internal static class FeeType
+{
+    internal const string Other = "01";
+    internal const string Overdue = "04";
+    internal const string Rental = "06";
+    internal const string Replacement = "07";
+}

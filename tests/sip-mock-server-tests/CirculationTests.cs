@@ -75,17 +75,12 @@ public sealed class CirculationTests
         var valid = Reply(client.PatronStatus(EmptyPatron, "2345", languageCode: "003"), "24              003");
         Assert.AreEqual("Y", Field(valid, "CQ"));
 
-        foreach (var (patron, pin, issue, flagPrefix) in new[]
-        {
-            ("10000000000003", "3456", "expired", "24YYYY "), ("10000000000004", "4567", "blocked", "24YYYYY")
-        })
-        {
-            var status = Reply(client.PatronStatus(patron, pin), flagPrefix);
-            Assert.AreEqual("Y", Field(status, "BL"));
-            Assert.AreEqual("Y", Field(status, "CQ"));
-            StringAssert.Contains(Field(status, "AF"), issue);
-            StringAssert.Contains(Field(Reply(client.ItemCheckOut(patron, pin, ItemBarcode), "120"), "AF"), issue);
-        }
+        const string expiredPatron = "10000000000003";
+        var expired = Reply(client.PatronStatus(expiredPatron, "3456"), "24YYYY ");
+        Assert.AreEqual("Y", Field(expired, "BL"));
+        Assert.AreEqual("Y", Field(expired, "CQ"));
+        StringAssert.Contains(Field(expired, "AF"), "expired");
+        StringAssert.Contains(Field(Reply(client.ItemCheckOut(expiredPatron, "3456", ItemBarcode), "120"), "AF"), "expired");
 
         StringAssert.Contains(Field(Reply(client.ItemInformation("no-such-item"), "1801"), "AF"), "Unknown item");
         Reply(client.ItemInformation("20000000000005"), "1813");
@@ -99,6 +94,39 @@ public sealed class CirculationTests
         Assert.DoesNotContain("wrong-login-secret", transcript);
         Assert.DoesNotContain("wrong-pin-secret", transcript);
         Assert.DoesNotContain("wrong-terminal-secret", transcript);
+    }
+
+    [TestMethod]
+    [DataRow("10000000000004", "4567", "blocked", false)]
+    [DataRow("10000000000007", "6789", "reported lost", true)]
+    public async Task BlockedAndLostCardsDenyCirculationWithDistinctStatusFlags(string patron, string pin, string issue, bool lost)
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo"), "941");
+
+        foreach (var response in new[]
+        {
+            Reply(client.PatronStatus(patron, pin), "24"),
+            Reply(client.PatronInformation(patron, pin, "none"), "64")
+        })
+        {
+            var flags = SipLogFields.DescribeMessage(response).Fields.Single(field => field.Name == "Patron status").Children!;
+            CollectionAssert.AreEqual(new[]
+            {
+                ("Borrowing privileges denied", "SET (Y)"), ("Renewal privileges denied", "SET (Y)"),
+                ("Recall privileges denied", "SET (Y)"), ("Hold privileges denied", "SET (Y)"),
+                ("Card reported lost", lost ? "SET (Y)" : "Not set (space)")
+            }, flags.Take(5).Select(flag => (flag.Description, flag.Meaning)).ToArray());
+            Assert.AreEqual("Y", Field(response, "BL"));
+            Assert.AreEqual("Y", Field(response, "CQ"));
+            StringAssert.Contains(Field(response, "AF"), issue);
+        }
+
+        StringAssert.Contains(Field(Reply(client.ItemCheckOut(patron, pin, ItemBarcode), "120"), "AF"), issue);
+        StringAssert.Contains(Field(Reply(client.Renew(patron, pin, null, ItemBarcode), "300"), "AF"), issue);
+        StringAssert.Contains(Field(Reply(client.RenewAll(patron, pin), "660"), "AF"), issue);
+        Reply(client.ItemInformation(ItemBarcode), "1803");
     }
 
     [TestMethod]
@@ -154,19 +182,60 @@ public sealed class CirculationTests
     }
 
     [TestMethod]
+    public async Task RenewAndRenewAllEnforceTheSameDueDateLimitBeforeChargingRentalFees()
+    {
+        await using var server = Start();
+        using var client = Connect(server);
+        Reply(client.Login("demo", "demo", "WILLOW"), "941");
+
+        const string eligibleItem = "20000000000011";
+        var maxDue = Now.AddYears(1);
+        var rentalDue = maxDue.AddDays(-20);
+        Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem, rentalDue, feeAcknowledged: "Y"), "121");
+        Reply(client.ItemCheckOut(EmptyPatron, "2345", eligibleItem, maxDue.AddDays(-21)), "121");
+
+        var individual = Reply(client.Renew(EmptyPatron, "2345", null, RentalItem, feeAcknowledged: "Y"), "300Y");
+        var reason = Field(individual, "AF");
+        StringAssert.Contains(reason, "within the next year");
+        Assert.AreEqual(rentalDue.ToSipString(), Field(Reply(client.ItemInformation(RentalItem), "1804"), "AH"));
+        Assert.AreEqual("2.50", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
+
+        var all = Reply(client.RenewAll(EmptyPatron, "2345", "Y"), "66100010001");
+        Assert.AreEqual(eligibleItem, Field(all, "BM"));
+        Assert.AreEqual(RentalItem + " " + reason, Field(all, "BN"));
+        Assert.AreEqual(maxDue.ToSipString(), Field(Reply(client.ItemInformation(eligibleItem), "1804"), "AH"));
+        Assert.AreEqual(rentalDue.ToSipString(), Field(Reply(client.ItemInformation(RentalItem), "1804"), "AH"));
+        Assert.AreEqual("2.50", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
+
+        var renewed = Reply(client.Renew(EmptyPatron, "2345", maxDue, RentalItem, feeAcknowledged: "Y"), "301Y");
+        Assert.AreEqual(maxDue.ToSipString(), Field(renewed, "AH"));
+        var feeType = Fields(renewed, "BT").Single();
+        Assert.AreEqual(("06", "Rental."), (feeType.Value, feeType.Meaning));
+        Assert.AreEqual("5.00", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
+    }
+
+    [TestMethod]
     public async Task RentalAcknowledgementAndOfflineReturnDatesAffectFees()
     {
         await using var server = Start();
         using var client = Connect(server);
         Reply(client.Login("demo", "demo", "WILLOW"), "941");
+        var item = Reply(client.ItemInformation(RentalItem), "1803");
+        var itemFeeType = SipLogFields.DescribeMessage(item).Fields.Single(field => field.Name == "Fee type");
+        Assert.AreEqual(("06", "Rental."), (itemFeeType.Value, itemFeeType.Meaning));
         var refused = Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem), "120NYN");
         StringAssert.Contains(Field(refused, "AF"), "Acknowledge the rental fee");
         Assert.AreEqual("2.50", Field(refused, "BV"));
         Assert.AreEqual("0.00", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
-        Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem, feeAcknowledged: "Y"), "121NYY");
+        var checkout = Reply(client.ItemCheckOut(EmptyPatron, "2345", RentalItem, feeAcknowledged: "Y"), "121NYY");
+        var checkoutFeeType = Fields(checkout, "BT").Single();
+        Assert.AreEqual(("06", "Rental."), (checkoutFeeType.Value, checkoutFeeType.Meaning));
         StringAssert.Contains(Field(Reply(client.Renew(EmptyPatron, "2345", null, RentalItem, thirdPartyAllowed: "N"), "300"), "AF"), "Acknowledge");
         Reply(client.RenewAll(EmptyPatron, "2345", "Y"), "66100010000");
+        Reply(client.FeePaid(5, 0, 2.50m, EmptyPatron, "2345"), "38N");
         Assert.AreEqual("5.00", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
+        Reply(client.FeePaid(6, 0, 5.00m, EmptyPatron, "2345"), "38Y");
+        Assert.AreEqual("0.00", Field(Reply(client.PatronStatus(EmptyPatron, "2345"), "24"), "BV"));
 
         const string earlier = "20261008    090000";
         const string historicalDue = "20261018    170000";
@@ -177,6 +246,9 @@ public sealed class CirculationTests
         var lateReturn = Reply(client.ItemCheckIn("20000000000003", Now, returnLocation: "WILLOW"), "101YNN");
         StringAssert.Contains(Field(lateReturn, "AG"), "$0.50");
         Assert.AreEqual("21.39", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
+        Reply(client.FeePaid(4, 0, 5.50m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38Y");
+        var remaining = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        Assert.AreEqual("Replacement charge $15.89", Field(remaining, "AV"));
     }
 
     [TestMethod]
@@ -190,21 +262,41 @@ public sealed class CirculationTests
         Assert.IsTrue(Fields(standardFines, "AV").All(field => field.Children is null));
         foreach (var amount in new[] { 0m, 0.001m, 5.01m })
         {
-            Reply(client.FeePaid(3, 0, amount, PatronBarcode, "1234", feeIdentifier: "2516041"), "38N");
+            Reply(client.FeePaid(4, 0, amount, PatronBarcode, "1234", feeIdentifier: "2516041"), "38N");
         }
-        Reply(client.FeePaid(6, 0, 1m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38N");
-        Reply(client.FeePaid(3, 0, 1m, PatronBarcode, "1234", currencyType: "EUR"), "38N");
-        Reply(client.FeePaid(3, 99, 1m, PatronBarcode, "1234"), "38N");
-        Assert.AreEqual("20.89", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
+        foreach (var feeType in new[] { 0, 10 })
+        {
+            var invalid = Reply(client.FeePaid(feeType, 0, 1m, PatronBarcode, "1234"), "38N");
+            StringAssert.Contains(Field(invalid, "AF"), "supported fee and payment type");
+        }
+        Reply(client.FeePaid(3, 0, 1m, PatronBarcode, "1234"), "38N");
+        Reply(client.FeePaid(6, 0, 1m, PatronBarcode, "1234", feeIdentifier: "2516042"), "38N");
+        Reply(client.FeePaid(7, 0, 1m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38N");
+        Reply(client.FeePaid(4, 0, 1m, PatronBarcode, "1234", currencyType: "EUR"), "38N");
+        Reply(client.FeePaid(4, 99, 1m, PatronBarcode, "1234"), "38N");
+        var afterRejections = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        Assert.AreEqual("20.89", Field(afterRejections, "BV"));
+        CollectionAssert.AreEqual(Fields(standardFines, "AV").Select(field => field.Value).ToArray(),
+            Fields(afterRejections, "AV").Select(field => field.Value).ToArray());
 
-        var paid = Reply(client.FeePaid(3, 2, 2m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once"), "38Y");
-        Assert.AreEqual("pay-once", Field(paid, "BK"));
+        var paid = client.FeePaid(4, 2, 2m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once");
+        var overdueType = SipLogFields.DescribeMessage(paid.Message).Fields.Single(field => field.Name == "Fee type");
+        Assert.AreEqual(("04", "Overdue."), (overdueType.Value, overdueType.Meaning));
+        Assert.AreEqual("pay-once", Field(Reply(paid, "38Y"), "BK"));
         using var other = Connect(server);
         Reply(other.Login("demo", "demo"), "941");
-        StringAssert.Contains(Field(Reply(other.FeePaid(3, 2, 2m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once"), "38Y"), "AF"), "already applied");
-        Reply(other.FeePaid(3, 2, 3m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once"), "38N");
+        StringAssert.Contains(Field(Reply(other.FeePaid(4, 2, 2m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once"), "38Y"), "AF"), "already applied");
+        Reply(other.FeePaid(4, 2, 3m, PatronBarcode, "1234", feeIdentifier: "2516041", transactionId: "pay-once"), "38N");
         Assert.AreEqual("18.89", Field(Reply(client.PatronStatus(PatronBarcode, "1234"), "24"), "BV"));
-        Reply(client.FeePaid(1, 0, 18.89m, PatronBarcode, "1234"), "38Y");
+
+        var replacement = client.FeePaid(7, 0, 7.89m, PatronBarcode, "1234");
+        var replacementType = SipLogFields.DescribeMessage(replacement.Message).Fields.Single(field => field.Name == "Fee type");
+        Assert.AreEqual(("07", "Replacement."), (replacementType.Value, replacementType.Meaning));
+        Reply(replacement, "38Y");
+        var remaining = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        CollectionAssert.AreEqual(new[] { "Overdue charge $3.00", "Replacement charge $8.00" },
+            Fields(remaining, "AV").Select(field => field.Value).ToArray());
+        Reply(client.FeePaid(1, 0, 11m, PatronBarcode, "1234"), "38Y");
         var cleared = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
         Assert.AreEqual("0.00", Field(cleared, "BV"));
         Assert.IsEmpty(Fields(cleared, "AV"));
