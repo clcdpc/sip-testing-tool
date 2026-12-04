@@ -1,0 +1,203 @@
+const REPOSITORY = "clcdpc/sip-testing-tool";
+const REPOSITORY_URL = `https://github.com/${REPOSITORY}`;
+const RELEASES_URL = `${REPOSITORY_URL}/releases`;
+const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`;
+const RELEASE_API_URL = `https://api.github.com/repos/${REPOSITORY}/releases/latest`;
+const SITE_URL = "https://siptool.clcohio.org";
+const CACHE_KEY = `${SITE_URL}/download/.release-metadata`;
+const CACHE_TTL = 600;
+const UPSTREAM_TIMEOUT = 3000;
+
+// The stable subset of build/ReleaseVersion.ps1, including optional SemVer build metadata.
+const STABLE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const DOWNLOADS = [
+    { path: "/download/windows", platform: "Windows", detail: "x64 · ZIP", rid: "win-x64", extension: "zip" },
+    { path: "/download/linux", platform: "Linux", detail: "x64 · AppImage", rid: "linux-x64", extension: "AppImage" },
+    { path: "/download/mac-arm64", platform: "macOS", detail: "Apple Silicon · ZIP", rid: "osx-arm64", extension: "zip" },
+    { path: "/download/mac-x64", platform: "macOS", detail: "Intel · ZIP", rid: "osx-x64", extension: "zip" },
+];
+
+async function readRelease(response) {
+    if (!response?.ok) return null;
+    const { tag_name, draft, prerelease, assets } = await response.json() ?? {};
+    if (draft !== false || prerelease !== false || typeof tag_name !== "string" ||
+        !STABLE_TAG.test(tag_name) || !Array.isArray(assets) ||
+        !assets.every(asset => typeof asset?.name === "string" && asset.name.length > 0 &&
+            typeof asset.state === "string" && typeof asset.browser_download_url === "string")) {
+        return null;
+    }
+    return {
+        tag_name, draft, prerelease,
+        assets: assets.map(({ name, state, browser_download_url }) => ({ name, state, browser_download_url })),
+    };
+}
+
+function assetLocation(release, download) {
+    const tag = release.tag_name;
+    const filename = `SIP-Testing-Tool_${download.rid}_${tag}.${download.extension}`;
+    const matches = release.assets.filter(asset => asset.name === filename);
+    if (matches.length !== 1 || matches[0].state !== "uploaded") return null;
+
+    const location = matches[0].browser_download_url;
+    const expected = `${RELEASES_URL}/download/${tag}/${filename}`;
+    // Build metadata's plus sign may be URL-encoded in either path segment.
+    return location.replace(/%2b/gi, "+") === expected ? location : null;
+}
+
+function hasAllDownloads(release) {
+    return release && DOWNLOADS.every(download => assetLocation(release, download));
+}
+
+async function latestRelease(context) {
+    let cache;
+    try {
+        cache = await caches.open("sip-tool-downloads");
+        const cached = await readRelease(await cache.match(CACHE_KEY));
+        if (hasAllDownloads(cached)) return cached;
+    } catch {
+        // A cache failure is a miss.
+    }
+
+    let release;
+    try {
+        release = await readRelease(await fetch(RELEASE_API_URL, {
+            headers: {
+                Accept: "application/vnd.github+json",
+                "User-Agent": "sip-tool-downloads",
+                "X-GitHub-Api-Version": "2026-03-10",
+            },
+            cache: "no-store",
+            redirect: "manual",
+            signal: AbortSignal.timeout(UPSTREAM_TIMEOUT),
+        }));
+    } catch {
+        return null;
+    }
+
+    if (cache && hasAllDownloads(release)) {
+        try {
+            const response = Response.json(release, { headers: { "Cache-Control": `max-age=${CACHE_TTL}` } });
+            context.waitUntil(cache.put(CACHE_KEY, response).catch(() => {}));
+        } catch {
+            // Cache writes are best effort.
+        }
+    }
+    return release;
+}
+
+function landingPage(release) {
+    return `<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SIP Testing Tool</title>
+    <link rel="canonical" href="${SITE_URL}/">
+    <style>
+        :root {
+            color-scheme: light dark;
+            --background: #f5f8fb; --text: #172b40; --muted: #475d72;
+            --accent: #00655d; --border: #aabecb; --card: #fff; --hover: #e9f5f2;
+            font: 100%/1.55 system-ui, sans-serif;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --background: #101b27; --text: #eef5fb; --muted: #b1c4d4;
+                --accent: #7be1cf; --border: #5b7588; --card: #182838; --hover: #21394a;
+            }
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: var(--background); color: var(--text); }
+        main { max-width: 44rem; margin: auto; padding: clamp(2.5rem, 9vw, 6rem) 1.25rem 2.5rem; }
+        p { margin: 0; }
+        .publisher { color: var(--accent); font-weight: 650; }
+        h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); line-height: 1.1; letter-spacing: -.045em; margin: .35rem 0 .75rem; }
+        .description { color: var(--muted); font-size: 1.125rem; max-width: 38ch; }
+        section { margin-top: 2.25rem; }
+        .section-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem 1rem; }
+        h2 { margin: 0; font-size: 1.25rem; }
+        .version { color: var(--muted); overflow-wrap: anywhere; }
+        ul { display: grid; gap: .75rem; list-style: none; margin: .85rem 0 0; padding: 0; }
+        @media (min-width: 35rem) { ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        a { color: var(--accent); text-underline-offset: .2em; }
+        a:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+        .download {
+            display: flex; justify-content: space-between; align-items: center; gap: .75rem;
+            min-height: 4.75rem; padding: .75rem 1rem; background: var(--card); color: var(--text);
+            border: 1px solid var(--border); border-radius: .5rem; text-decoration: none;
+        }
+        .download:hover { background: var(--hover); border-color: var(--accent); }
+        .download:hover strong { text-decoration: underline; }
+        .detail { display: block; font-size: .94rem; color: var(--muted); }
+        .arrow { color: var(--accent); font-size: 1.4rem; }
+        nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-top: 1.5rem; }
+    </style>
+</head>
+<body>
+    <main>
+        <header>
+            <p class="publisher">Central Library Consortium</p>
+            <h1>SIP Testing Tool</h1>
+            <p class="description">A cross-platform utility for testing SIP2 connections and commands.</p>
+        </header>
+        <section aria-labelledby="downloads">
+            <div class="section-heading">
+                <h2 id="downloads">Downloads</h2>
+                ${release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : ""}
+            </div>
+            <ul role="list">
+                ${DOWNLOADS.map(({ path, platform, detail }) => `<li>
+                    <a class="download" href="${path}">
+                        <span><strong>${platform}</strong><span class="detail">${detail}</span></span>
+                        <span class="arrow" aria-hidden="true">↓</span>
+                    </a>
+                </li>`).join("\n                ")}
+            </ul>
+        </section>
+        <nav aria-label="GitHub">
+            <a href="${RELEASES_URL}">GitHub release notes</a>
+            <a href="${REPOSITORY_URL}">Source repository</a>
+        </nav>
+    </main>
+</body>
+</html>`;
+}
+
+export default {
+    async fetch(request, _env, context) {
+        const { pathname } = new URL(request.url);
+        const { method } = request;
+        const respond = (body, status, headers = {}) => new Response(method === "HEAD" ? null : body, {
+            status,
+            headers: { "Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8", ...headers },
+        });
+
+        if (method !== "GET" && method !== "HEAD") {
+            return respond("Method not allowed.\n", 405, { Allow: "GET, HEAD" });
+        }
+        if (pathname === "/download/latest") {
+            return respond(null, 302, { Location: LATEST_RELEASE_URL });
+        }
+        if (pathname === "/download" || pathname === "/download/" || pathname === "/download/index.html") {
+            return respond(null, 302, { Location: `${SITE_URL}/` });
+        }
+        if (pathname === "/") {
+            return respond(landingPage(await latestRelease(context)), 200, {
+                "Content-Type": "text/html; charset=utf-8",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            });
+        }
+
+        const download = DOWNLOADS.find(option => option.path === pathname);
+        if (!download) return respond("Not found.\n", 404);
+
+        const release = await latestRelease(context);
+        const location = release && assetLocation(release, download);
+        if (!location) {
+            return respond(`Download temporarily unavailable. Try GitHub Releases.\n${RELEASES_URL}\n`, 503, { "Retry-After": "60" });
+        }
+        return respond(null, 302, { Location: location });
+    },
+};

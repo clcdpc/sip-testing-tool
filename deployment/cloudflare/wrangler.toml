@@ -1,0 +1,17 @@
+name = "sip-tool-downloads"
+main = "worker.js"
+compatibility_date = "2026-12-04"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "siptool.clcohio.org/"
+zone_name = "clcohio.org"
+
+[[routes]]
+pattern = "siptool.clcohio.org/download"
+zone_name = "clcohio.org"
+
+[[routes]]
+pattern = "siptool.clcohio.org/download/*"
+zone_name = "clcohio.org"
