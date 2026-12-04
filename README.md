@@ -199,23 +199,18 @@ ClickOnce uses the installed .NET 10 x64 runtime and checks for updates before s
 
 Publish stable ClickOnce releases from the KeyLocker-configured Windows workstation. Use Visual Studio with the .NET 10 SDK and ClickOnce Publishing components. Sign in to DigiCert KeyLocker, verify that its Windows KSP can use the signing key, and sync the Central Library Consortium certificate to the publishing user's Windows certificate store. Confirm that the certificate matches the thumbprint in `ClickOnceProfile.pubxml` and that the DigiCert timestamp service is reachable. Keep credentials and private keys in the signing environment. [Microsoft ClickOnce publishing documentation](https://learn.microsoft.com/en-us/visualstudio/deployment/clickonce-deployment-dotnet) · [DigiCert KeyLocker configuration](https://docs.digicert.com/en/digicert-keylocker/client-tools/cryptographic-libraries-and-frameworks/ksp-library.html)
 
-1. Choose a stable `MAJOR.MINOR.PATCH` greater than any deployment version clients have already installed. A release such as `3.0.1` displays **SIP Testing Tool v3.0.1** and publishes deployment version `3.0.1.0`. Increment the semantic version for each release, including recovery releases. The fourth component is always zero. Prereleases continue through GitHub Releases.
-2. Close Visual Studio. From Developer PowerShell, set the release version and open the solution in a new Visual Studio process so MSBuild inherits it:
+1. Open the solution in Visual Studio, open **Publish** on the **sip-testing-tool** project, and select **ClickOnceProfile**.
+2. In the ClickOnce settings, set **Publish version** to the next stable `MAJOR.MINOR.PATCH.0`. Advance the three-component semantic version for each release, keep **Revision** at zero, and leave **Automatically increment revision with each publish** unchecked.
+3. Save the settings and click **Publish**. The profile's publish version controls the deployment and the application version. For example, `3.0.1.0` displays **SIP Testing Tool v3.0.1**. Visual Studio can save the zero revision separately from the first three components. GitHub Releases continue to use Git tags and support prereleases.
+4. Inspect the output in `artifacts/clickonce/` before copying it to the deployment server. Compare the signed `sip-testing-tool.application` identity with a known installed release, including the name, public key token, `msil` architecture and provider URL `https://siptool.clcohio.org/sip-testing-tool.application`. Confirm the Central Library Consortium publisher signature and test the `setup.exe` prerequisite installer.
 
-   ```powershell
-   $env:Version = '3.0.1'
-   devenv .\src\sip-testing-tool.sln
-   ```
+To publish the version saved in the profile from the command line, use Visual Studio's MSBuild from Developer PowerShell.
 
-3. In the **sip-testing-tool** project, open **Publish**, select **ClickOnceProfile**, and publish to the local `artifacts/clickonce/` folder. Leave the profile's version and auto-increment settings as checked in. MSBuild derives the deployment version from `Version` and rejects conflicting inputs. The same profile can be published from Developer PowerShell using Visual Studio's MSBuild, with `Version` passed explicitly:
+```powershell
+msbuild src/sip-testing-tool/sip-testing-tool.csproj /restore /t:Publish /p:PublishProfile=ClickOnceProfile
+```
 
-   ```powershell
-   msbuild src/sip-testing-tool/sip-testing-tool.csproj /restore /t:Publish /p:PublishProfile=ClickOnceProfile /p:Version=3.0.1
-   ```
-
-4. Inspect the staged files before copying them to the deployment server. Compare the signed `sip-testing-tool.application` identity with a known installed release, including the name, public key token, `msil` architecture and provider URL `https://siptool.clcohio.org/sip-testing-tool.application`. Confirm the Central Library Consortium publisher signature and test the `setup.exe` prerequisite installer.
-
-For an isolated Windows verification, add `/p:PublishDir=<temp-folder>/ /p:SignManifests=false /p:BootstrapperEnabled=false` to the MSBuild command. Run `pwsh -File build/TestClickOncePublish.ps1 -PublishDirectory <temp-folder> -Version 3.0.1` to inspect the generated manifests, version and payload. Run that script without arguments to check version validation without publishing.
+For an isolated Windows verification, add `/p:PublishDir=<temp-folder>/ /p:SignManifests=false /p:BootstrapperEnabled=false` to the MSBuild command. Run `pwsh -File build/TestClickOncePublish.ps1 -PublishDirectory <temp-folder> -Version 3.0.1` to inspect the generated manifests, version and payload. Run the script without arguments to check version validation, or use `-VerifyPublishing` from Developer PowerShell to test consecutive unsigned releases and switching between distributions.
 
 For manual installation and upgrade tests, use a clean Windows VM and a staging URL. Publish a signed copy of the older Windows Forms release and the new Avalonia release with the same staging provider URL, signing identity, application name and `msil` architecture. First test a fresh installation of the Avalonia build. Then install the older Windows Forms build on a clean snapshot, replace the staging files with the newer deployment, and launch the installed shortcut. Confirm ClickOnce upgrades in place, the application opens with the three-component title, and no Updatum controls or status appear. Repeat from the previously installed Avalonia version if applicable. A recovery release must have a higher deployment version than the problematic release so affected clients pick it up on launch.
 

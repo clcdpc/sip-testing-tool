@@ -1,9 +1,11 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+#if !CLICKONCE
 using Octokit;
 using StageKit.Runtime;
 using StageKit.Updatum;
+#endif
 
 namespace Clc.Sip.Desktop.Services;
 
@@ -11,6 +13,7 @@ public sealed class UpdateService : IDisposable
 {
     public const string DefaultRepositoryUrl = "https://github.com/clcdpc/sip-testing-tool";
     internal const string LegacyFeedUrl = "https://siptool.clcohio.org/updates/desktop";
+#if !CLICKONCE
     private const string ReadyMessage = "Update downloaded. Restart when you are ready.";
     private const string DisabledMessage = "No update repository configured.";
     private const string UnavailableMessage = "Update check unavailable. Try again later.";
@@ -31,7 +34,6 @@ public sealed class UpdateService : IDisposable
     private volatile UpdateState state = new("");
     private bool disposed;
 
-    internal sealed record UpdateState(string Status, bool IsReady = false, bool IsBusy = false);
     private sealed record StagedUpdate(UpdatumManager Manager, UpdatumDownloadedAsset Asset);
 
     internal UpdateState State => state;
@@ -39,22 +41,10 @@ public sealed class UpdateService : IDisposable
     internal bool IsClickOnce { get; }
     internal bool CanCheckOnStartup => !IsClickOnce && supportsUpdates && !IsDevelopment;
     private bool IsDevelopment => currentVersion.DisplayValue == "0.0.0-dev";
-    public bool IsReady => State.IsReady;
-    public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
-        + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-
     public UpdateService() : this(url => (new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version), GitHubReleaseDiscovery.Client),
         RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
         ((OperatingSystem.IsWindows() && EntryApplication.PackagingType == ApplicationPackagingType.DotNetSingleFile)
          || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage)), isClickOnce: IsClickOnceDeployment) { }
-
-    internal static bool IsClickOnceDeployment => DetectClickOnce(
-        Environment.GetEnvironmentVariable("ClickOnce_IsNetworkDeployed"),
-        typeof(UpdateService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Any(attribute => attribute.Key == "Distribution" && attribute.Value == "ClickOnce"));
-
-    internal static bool DetectClickOnce(string? networkDeployed, bool builtForClickOnce)
-        => builtForClickOnce || string.Equals(networkDeployed, "true", StringComparison.OrdinalIgnoreCase);
 
     internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater, bool supportsUpdates, string? currentVersion = null,
         Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeProvider? timeProvider = null,
@@ -69,6 +59,31 @@ public sealed class UpdateService : IDisposable
         // InformationalVersion retains beta identifiers and may include SDK-added commit metadata.
         this.currentVersion = currentVersion is null ? ReleaseVersion.Current : ReleaseVersion.Parse(currentVersion);
     }
+#else
+    internal UpdateState State { get; } = new("");
+    internal event Action? StateChanged { add { } remove { } }
+    internal bool IsClickOnce => true;
+    internal bool CanCheckOnStartup => false;
+    internal Task SetRepositoryAsync(string? repositoryUrl) => Task.CompletedTask;
+    public Task<string> CheckAndDownloadAsync(CancellationToken cancellationToken = default) => Task.FromResult("");
+    public Task PrepareRestartAsync() => PrepareRestartAsync(null);
+    internal Task PrepareRestartAsync(UpdateState? expectedState) =>
+        Task.FromException(new InvalidOperationException("ClickOnce manages updates for this installation."));
+    public void Dispose() { }
+#endif
+
+    internal sealed record UpdateState(string Status, bool IsReady = false, bool IsBusy = false);
+    public bool IsReady => State.IsReady;
+    public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
+        + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+
+    internal static bool IsClickOnceDeployment => DetectClickOnce(
+        Environment.GetEnvironmentVariable("ClickOnce_IsNetworkDeployed"),
+        typeof(UpdateService).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Any(attribute => attribute.Key == "Distribution" && attribute.Value == "ClickOnce"));
+
+    internal static bool DetectClickOnce(string? networkDeployed, bool builtForClickOnce)
+        => builtForClickOnce || string.Equals(networkDeployed, "true", StringComparison.OrdinalIgnoreCase);
 
     public static string GetRepositoryUrl(string value)
     {
@@ -90,6 +105,7 @@ public sealed class UpdateService : IDisposable
         return "https://github.com" + path;
     }
 
+#if !CLICKONCE
     internal async Task SetRepositoryAsync(string? repositoryUrl)
     {
         if (IsClickOnce) { return; }
@@ -371,4 +387,5 @@ public sealed class UpdateService : IDisposable
         Discard(obsolete);
         StateChanged?.Invoke();
     }
+#endif
 }
