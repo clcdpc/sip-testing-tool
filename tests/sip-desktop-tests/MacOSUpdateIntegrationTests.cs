@@ -269,7 +269,7 @@ public sealed class MacOSUpdateIntegrationTests
         try
         {
             using var helper = await fixture.PrepareAsync(parent.Id);
-            var workspace = Directory.GetDirectories(fixture.Folder, ".sip-update-*").Single();
+            var workspace = Directory.GetDirectories(Path.GetDirectoryName(fixture.Installation.Path)!, ".sip-update-*").Single();
             var stagedApp = Path.Combine(workspace, "replacement", Path.GetFileName(fixture.App));
             var staged = Fixture.Identify(stagedApp);
             var executable = Path.Combine(stagedApp, Exe);
