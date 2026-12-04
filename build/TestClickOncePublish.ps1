@@ -190,6 +190,10 @@ try {
         throw "Expected publish to reject a mismatch between the assembly and deployment version. $conflict"
     }
 
+    Invoke-PublishBuild '-restore' '-t:Publish' '-p:PublishProfile=ClickOnceProfile' '-p:NoBuild=true' `
+        '-p:SignManifests=false' '-p:BootstrapperEnabled=false' "-p:PublishDir=$scratch/cli/"
+    Assert-ClickOnceArtifacts "$scratch/cli" $profileVersion.Substring(0, $profileVersion.Length - 2)
+
     $portable = @('-p:PublishProfile=Windows-SingleFile', '-p:Version=3.0.3-rc.1')
     Invoke-PublishBuild '-restore' '-t:Publish' @portable "-p:PublishDir=$scratch/portable/"
     Assert-PortableBuild '3.0.3-rc.1' @portable

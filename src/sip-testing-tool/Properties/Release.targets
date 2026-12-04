@@ -16,6 +16,9 @@
     <DefineConstants>$(DefineConstants);CLICKONCE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(PublishProtocol)' == 'ClickOnce'">
+    <ProjectReference Update="@(ProjectReference)">
+      <GlobalPropertiesToRemove>%(GlobalPropertiesToRemove);NoBuild</GlobalPropertiesToRemove>
+    </ProjectReference>
     <PackageReference Remove="StageKit.Updatum" />
     <Compile Remove="Services/GitHubReleaseDiscovery.cs" />
   </ItemGroup>
