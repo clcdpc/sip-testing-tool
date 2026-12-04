@@ -22,9 +22,12 @@ public sealed class MacOSUpdateBundleTests
         var plist = Path.Combine(contents, "Info.plist");
         const string xml = """
             <plist><dict>
-              <key>CFBundleExecutable</key><string>sip-testing-tool</string>
-              <key>CFBundleIdentifier</key><string>org.clcohio.siptestingtool</string>
-              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleExecutable</key>
+              <string>sip-testing-tool</string>
+              <key>CFBundleIdentifier</key>
+              <string>org.clcohio.siptestingtool</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
             </dict></plist>
             """;
         File.WriteAllText(plist, xml);

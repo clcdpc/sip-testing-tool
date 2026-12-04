@@ -239,7 +239,8 @@ public sealed class MacOSUpdateIntegrationTests
             var (exit, output) = await CommandAsync("/usr/sbin/lsof", "-nP", "-w", "-a", "-d", "txt", "-F", "p", "--", Path.Combine(App, Exe));
             if (exit == 1 && output.Length == 0) { return null; }
             Assert.AreEqual(0, exit, output);
-            return int.Parse(output.Trim()[1..], CultureInfo.InvariantCulture);
+            var pid = output.Split('\n').Single(field => field.StartsWith('p'));
+            return int.Parse(pid[1..], CultureInfo.InvariantCulture);
         }
 
         internal async Task<Process> WaitForAppAsync()

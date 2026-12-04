@@ -217,7 +217,7 @@ internal static class MacOSUpdateBundle
     private static string? PlistValue(XElement plist, string key)
     {
         var matches = plist.Elements("key").Where(element => element.Value == key).Take(2).ToArray();
-        return matches.Length == 1 && matches[0].NextNode is XElement { Name.LocalName: "string" } value ? value.Value : null;
+        return matches.Length == 1 && matches[0].ElementsAfterSelf().FirstOrDefault() is { Name.LocalName: "string" } value ? value.Value : null;
     }
 
     private static string RequirePublishedFile(string contents, string physicalDirectory, string file)
