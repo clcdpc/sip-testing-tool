@@ -129,3 +129,5 @@ $null = Assert-DeployFailure $deploy 'Wrangler deployment failed.'
 if ($requests.Count -ne 2) { throw 'Expected only the pre-deployment HEAD checks after a Wrangler failure.' }
 
 Write-Output 'Deployment script tests passed.'
+# The simulated native failure leaves a nonzero exit code even when the assertions pass.
+exit 0
