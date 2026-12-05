@@ -10,26 +10,30 @@ parent_pid="$4"
 log="$5"
 replacement_identity="$6"
 parent="${app%/*}"
-name="${app##*/}"
-backup="$workspace/previous/$name"
-replacement="$workspace/replacement/$name"
-lock="$parent/.sip-update-lock-${identity/:/-}"
-own_lock=false
-moving_failed_update=false
+replacement="$workspace/replacement/${app##*/}"
+files="$workspace/sip-update-files"
+lock="$parent/.sip-update.lock"
+executable='Contents/MacOS/sip-testing-tool'
 changed_guidance='The installed application is missing or has changed. Reopen the intended installed app in Finder and check for updates again.'
+lock_guidance='Could not lock the update location. Check its permissions and close other copies of the app.'
+retain_replacement=false
 exec </dev/null >>"$log" 2>&1
 
 fail() { printf 'Update failed: %s\n' "$1" >&2; exit 1; }
 
-path_exists() { [[ -e "$1" || -L "$1" ]]; }
-
 bundle_identity() {
-    [[ -d "$1" && ! -L "$1" ]] && /usr/bin/stat -f '%d:%i' "$1"
+    [[ -d "$1" && ! -L "$1" ]] && /usr/bin/stat -f '%d:%i' "$1" 9<&-
+}
+
+bundles_match() {
+    # The suffix keeps command substitution from trimming newlines in the directory name.
+    [[ "$(pwd -P && printf '.')" == "$parent"$'\n.' && "$(bundle_identity "$app")" == "$1" \
+        && "$(bundle_identity "$replacement")" == "$2" ]]
 }
 
 bundle_idle() {
     local processes status=0
-    processes=$(/usr/sbin/lsof -nP -w -a -d txt -F p -- "$1/Contents/MacOS/sip-testing-tool" 2>&1) || status=$?
+    processes=$(/usr/sbin/lsof -nP -w -a -d txt -F p -- "$1/$executable" 2>&1) || status=$?
     # lsof exits 1 with empty output when no process has the executable open.
     [[ "$status" -eq 1 && -z "$processes" ]] || return 1
     # shortcut: Match names in other logins. Use cross-user paths if distinct copies must update concurrently.
@@ -40,84 +44,74 @@ bundle_idle() {
         }'
 }
 
-# Use the containing directory to keep mv from nesting bundles if a path reappears.
-move_into() {
-    /bin/mv -n -- "$1" "$2/" && ! path_exists "$1"
-}
-
-restore_bundle() {
-    local bundle="$1" description="$2"
-    if path_exists "$app" || ! move_into "$bundle" "$parent"; then
-        printf '%s retained at: %s\n' "$description" "$bundle" >&2
-        return 1
-    fi
-    if [[ "$bundle" == "$backup" && "$(bundle_identity "$app")" == "$identity" ]]; then
-        printf 'Restored the previous application.\n'
-        if bundle_idle "$app"; then
-            /usr/bin/open "$app" || printf 'Open the restored app in Finder.\n' >&2
-        fi
-    else
-        printf 'Returned the changed application to its installation path.\n'
-    fi
-}
-
 finish() {
-    local status=$? retain_workspace=false
+    local status=$?
     trap - EXIT
-    if [[ "$status" -ne 0 ]]; then
-        if path_exists "$replacement" && [[ "$(bundle_identity "$replacement")" != "$replacement_identity" ]]; then
-            if "$moving_failed_update"; then
-                restore_bundle "$replacement" 'Application that changed during rollback' || retain_workspace=true
-            else
+    if [[ -e "$replacement" || -L "$replacement" ]]; then
+        case "$(bundle_identity "$replacement")" in
+            "$identity")
+                if [[ "$status" -ne 0 ]]; then
+                    printf 'Previous application retained at: %s\n' "$replacement" >&2
+                    exit "$status"
+                fi ;;
+            "$replacement_identity")
+                if "$retain_replacement" && [[ "$status" -ne 0 ]]; then
+                    printf 'Verified update retained at: %s\n' "$replacement" >&2
+                    exit "$status"
+                fi ;;
+            *)
                 printf 'Changed staged application retained at: %s\n' "$replacement" >&2
-                retain_workspace=true
-            fi
-        fi
-        if path_exists "$backup"; then
-            restore_bundle "$backup" 'Previous application' || retain_workspace=true
-        fi
+                exit "$status" ;;
+        esac
     fi
-    if ! "$retain_workspace"; then
-        /bin/rm -rf -- "$workspace" || printf 'Could not clean update workspace: %s\n' "$workspace" >&2
-    fi
-    if "$own_lock"; then /bin/rmdir -- "$lock" || true; fi
+    /bin/rm -rf -- "$workspace" 9<&- || printf 'Could not clean update workspace: %s\n' "$workspace" >&2
     exit "$status"
 }
 
 trap finish EXIT
 trap 'exit 1' INT TERM
 printf '\n%s Updating %s\n' "$(/bin/date)" "$app"
+printf 'Update workspace: %s\n' "$workspace"
 for ((attempt=0; attempt<120; attempt++)); do
     if ! kill -0 "$parent_pid" 2>/dev/null; then break; fi
     /bin/sleep 1
 done
 if kill -0 "$parent_pid" 2>/dev/null; then fail 'The application did not quit within two minutes.'; fi
 
-/bin/mkdir -- "$lock" || fail 'Could not lock the update location. Check its permissions and close other copies of the app.'
-own_lock=true
+# Keep one lock file per installation directory so bundle swaps and path aliases share the same lock.
+# Never unlink it. A read-only descriptor lets other users of a shared folder lock the same file.
+if [[ ! -e "$lock" && ! -L "$lock" ]]; then
+    (umask 022; set -o noclobber; : >"$lock") 2>/dev/null || true
+fi
+[[ -f "$lock" && ! -L "$lock" ]] || fail "$lock_guidance"
+exec 9<"$lock" || fail "$lock_guidance"
+"$files" lock <&9 || fail "$lock_guidance"
+
 [[ "$(bundle_identity "$replacement")" == "$replacement_identity" ]] || fail 'The staged application is missing or has changed.'
-idle_status=0
-bundle_idle "$app" || idle_status=$?
-# The suffix keeps command substitution from trimming newlines in the directory name.
-[[ "$(pwd -P && printf '.')" == "$parent"$'\n.' && "$(bundle_identity "$app")" == "$identity" ]] || fail "$changed_guidance"
-[[ "$idle_status" -eq 0 ]] || fail 'Another instance is using the installed bundle, or the updater could not check for running copies.'
+bundles_match "$identity" "$replacement_identity" || fail "$changed_guidance"
+idle_guidance='Another instance is using the installed bundle, or the updater could not check for running copies.'
+bundle_idle "$app" 9<&- || fail "$idle_guidance"
+[[ -f "$replacement/$executable" && ! -L "$replacement/$executable" && -x "$replacement/$executable" ]] \
+    || fail 'The staged application executable is missing or has lost execute permission.'
+/usr/bin/codesign --verify --deep --strict "$replacement" 9<&- || fail 'The staged application signature is invalid.'
+bundle_idle "$app" 9<&- || fail "$idle_guidance"
+bundles_match "$identity" "$replacement_identity" || fail "$changed_guidance"
 
-move_into "$app" "$workspace/previous" || fail 'Could not back up the app. Move it to a writable Applications folder or install the update manually.'
-# Check the bundle that moved in case the installation path changed after the last check.
-[[ "$(bundle_identity "$backup")" == "$identity" ]] || fail "$changed_guidance"
-# An executable opened just before the first move still refers to the previous bundle's inode.
-bundle_idle "$backup" || fail 'The previous bundle is still in use.'
-move_into "$replacement" "$parent" || fail 'Could not move the verified bundle into place.'
+# The short-lived swap process inherits the lock so a killed shell cannot unlock an in-flight exchange.
+"$files" swap "$app" "$replacement" || fail 'Could not exchange the bundles atomically. Use a writable local Applications folder on a volume that supports atomic exchange, or install the update manually.'
+retain_replacement=true
+bundles_match "$replacement_identity" "$identity" || fail "$changed_guidance"
+bundle_idle "$replacement" 9<&- || fail 'The previous application is still in use. Quit all copies and reopen the installed app in Finder.'
 
-[[ "$(bundle_identity "$app")" == "$replacement_identity" ]] || fail "$changed_guidance"
-if ! /usr/bin/open -n "$app"; then
-    if bundle_idle "$app" && [[ "$(bundle_identity "$app")" == "$replacement_identity" ]]; then
-        moving_failed_update=true
-        if move_into "$app" "$workspace/replacement" && [[ "$(bundle_identity "$replacement")" == "$replacement_identity" ]]; then
-            printf 'Moved the failed update out of the installation path.\n'
-        fi
+# Launch Services must never inherit the lock descriptor.
+if ! /usr/bin/open -n "$app" 9<&-; then
+    if bundle_idle "$app" 9<&- && bundle_idle "$replacement" 9<&- && bundles_match "$replacement_identity" "$identity" \
+        && "$files" swap "$app" "$replacement" && bundles_match "$identity" "$replacement_identity"; then
+        retain_replacement=false
+        printf 'Restored the previous application.\n'
+        /usr/bin/open "$app" 9<&- || printf 'Open the restored app in Finder.\n' >&2
     fi
     fail 'Launch Services could not open the update. Check the log and reopen the application from Finder.'
 fi
-[[ "$(bundle_identity "$app")" == "$replacement_identity" ]] || fail "$changed_guidance"
+bundles_match "$replacement_identity" "$identity" || fail "$changed_guidance"
 printf 'Replaced the bundle and requested a relaunch.\n'

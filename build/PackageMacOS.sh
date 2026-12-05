@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Shared by the standalone Mac bootstrap and GitHub release packaging.
-if [ "$#" -ne 3 ]; then
-    printf 'Usage: PackageMacOS.sh <publish directory> <new app path> <version>\n' >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    printf 'Usage: PackageMacOS.sh <publish directory> <new app path> <version> [osx-arm64|osx-x64]\n' >&2
     exit 1
 fi
 publish_root="$1"
@@ -45,6 +45,17 @@ for entry in "$publish_root"/*; do
 done
 shopt -u dotglob nullglob
 chmod +x "$macos_root/sip-testing-tool"
+# Download packages include the signed helper. The standalone development build skips the compiler.
+case "${4:-}" in
+    osx-arm64) architecture=arm64 ;;
+    osx-x64) architecture=x86_64 ;;
+    '') architecture= ;;
+    *) printf 'Invalid macOS release architecture: %s\n' "$4" >&2; exit 1 ;;
+esac
+if [[ -n "$architecture" ]]; then
+    xcrun --sdk macosx clang -arch "$architecture" -mmacosx-version-min=14.0 -Wall -Wextra -Werror \
+        "$macos_assets/UpdateFiles.c" -o "$macos_root/sip-update-files"
+fi
 sed "s/__APP_VERSION__/$version/g" "$macos_assets/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 

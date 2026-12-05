@@ -49,7 +49,7 @@ if ($RuntimeIdentifier -eq 'win-x64') {
     $scratch = [IO.Directory]::CreateTempSubdirectory('sip-macos-package-')
     try {
         $app = Join-Path $scratch.FullName 'SIP Testing Tool.app'
-        & bash (Join-Path $PSScriptRoot 'PackageMacOS.sh') $publishPath $app $Version
+        & bash (Join-Path $PSScriptRoot 'PackageMacOS.sh') $publishPath $app $Version $RuntimeIdentifier
         if ($LASTEXITCODE -ne 0) { throw 'macOS app packaging failed.' }
         # ditto preserves the bundle's relative links, executable bits and signature.
         & ditto -c -k --sequesterRsrc --keepParent $app $temporaryAsset

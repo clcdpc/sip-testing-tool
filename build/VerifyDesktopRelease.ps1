@@ -64,7 +64,7 @@ if ($RuntimeIdentifier -eq 'win-x64') {
     $zip = [IO.Compression.ZipFile]::OpenRead($asset)
     try {
         $root = 'SIP Testing Tool.app/Contents/'
-        foreach ($path in @('Info.plist', 'MacOS/sip-testing-tool', 'Resources/app.icns',
+        foreach ($path in @('Info.plist', 'MacOS/sip-testing-tool', 'MacOS/sip-update-files', 'Resources/app.icns',
             'Resources/sip-testing-tool.dll', 'Resources/System.Private.CoreLib.dll',
             'Resources/sip-testing-tool.runtimeconfig.json', 'Frameworks/libcoreclr.dylib',
             'Frameworks/libhostfxr.dylib', 'Frameworks/libhostpolicy.dylib', '_CodeSignature/CodeResources')) {
@@ -78,15 +78,17 @@ if ($RuntimeIdentifier -eq 'win-x64') {
             }
         }
         Assert-ArchiveApplication -Entry $zip.GetEntry($root + 'Resources/sip-testing-tool.dll')
-        $stream = $zip.GetEntry($root + 'MacOS/sip-testing-tool').Open()
-        try {
-            $header = [byte[]]::new(8)
-            $stream.ReadExactly($header)
-            $expectedCpu = if ($RuntimeIdentifier -eq 'osx-arm64') { 0x0100000c } else { 0x01000007 }
-            if ([BitConverter]::ToUInt32($header, 0) -ne 0xfeedfacfL -or [BitConverter]::ToUInt32($header, 4) -ne $expectedCpu) {
-                throw "The macOS executable does not match $RuntimeIdentifier."
-            }
-        } finally { $stream.Dispose() }
+        $expectedCpu = if ($RuntimeIdentifier -eq 'osx-arm64') { 0x0100000c } else { 0x01000007 }
+        foreach ($executable in @('sip-testing-tool', 'sip-update-files')) {
+            $stream = $zip.GetEntry($root + 'MacOS/' + $executable).Open()
+            try {
+                $header = [byte[]]::new(8)
+                $stream.ReadExactly($header)
+                if ([BitConverter]::ToUInt32($header, 0) -ne 0xfeedfacfL -or [BitConverter]::ToUInt32($header, 4) -ne $expectedCpu) {
+                    throw "The macOS executable $executable does not match $RuntimeIdentifier."
+                }
+            } finally { $stream.Dispose() }
+        }
         $reader = [IO.StreamReader]::new($zip.GetEntry($root + 'Info.plist').Open())
         try { [xml]$plist = $reader.ReadToEnd() } finally { $reader.Dispose() }
         $bundleVersion = ($Version -split '[-+]', 2)[0]

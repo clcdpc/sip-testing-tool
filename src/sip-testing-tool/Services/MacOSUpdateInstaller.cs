@@ -13,6 +13,7 @@ namespace Clc.Sip.Desktop.Services;
 internal static class MacOSUpdateInstaller
 {
     private const UnixFileMode PrivateDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private const string StagedArchive = "update.zip";
     private const string LocationGuidance = "Move the app in Finder to an Applications folder you can write to, reopen it, and try again, or install the update manually.";
     internal const string BundleGuidance = "The installed macOS app is missing, has changed, or could not be identified. Reopen the intended installed app in Finder and check for updates again.";
 
@@ -57,6 +58,24 @@ internal static class MacOSUpdateInstaller
     internal static async Task<Process> PrepareAsync(InstalledBundle bundle, string archive, string sha256, ReleaseVersion version,
         Architecture architecture, int processId, string log, CancellationToken cancellationToken)
     {
+        var (workspace, startInfo) = await StageAsync(bundle, archive, sha256, version, architecture, processId, log, cancellationToken)
+            .ConfigureAwait(false);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Process.Start(startInfo) ?? throw new IOException("Could not start the macOS update helper.");
+        }
+        catch
+        {
+            CleanWorkspace(workspace);
+            throw;
+        }
+    }
+
+    [SupportedOSPlatform("macos")]
+    internal static async Task<(string Workspace, ProcessStartInfo StartInfo)> StageAsync(InstalledBundle bundle, string archive, string sha256,
+        ReleaseVersion version, Architecture architecture, int processId, string log, CancellationToken cancellationToken)
+    {
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         preparation.CancelAfter(TimeSpan.FromMinutes(3));
         var token = preparation.Token;
@@ -82,37 +101,28 @@ internal static class MacOSUpdateInstaller
             throw new IOException("Could not stage an update beside the installed app. " + LocationGuidance, ex);
         }
 
-        var handedOff = false;
         try
         {
-            var extraction = Path.Combine(workspace, "extracted");
+            await CopyArchiveAsync(archive, workspace, token).ConfigureAwait(false);
+            var appInZip = await VerifyAndExtractAsync(workspace, sha256, version, architecture, token).ConfigureAwait(false);
+            File.Delete(Path.Combine(workspace, StagedArchive));
             var replacement = Path.Combine(workspace, "replacement", Path.GetFileName(app));
-            Directory.CreateDirectory(extraction);
-            using (var stream = File.OpenRead(archive))
-            {
-                var actualHash = await SHA256.HashDataAsync(stream, token).ConfigureAwait(false);
-                if (!string.Equals(Convert.ToHexString(actualHash), sha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException("The downloaded archive no longer matches the verified checksum.");
-                }
-                stream.Position = 0;
-                var links = MacOSUpdateBundle.InspectArchive(stream, token);
-                await RunAsync("/usr/bin/ditto", workspace, "Could not extract the macOS update ZIP.", token,
-                    "-x", "-k", archive, extraction).ConfigureAwait(false);
-                if (Directory.EnumerateFileSystemEntries(extraction).Any(path => Path.GetFileName(path) is not (MacOSUpdateBundle.ArchiveBundleName or "__MACOSX")))
-                {
-                    throw new InvalidDataException("The macOS ZIP extracted unexpected files beside the bundle.");
-                }
-                var appInZip = Path.Combine(extraction, MacOSUpdateBundle.ArchiveBundleName);
-                MacOSUpdateBundle.ValidateExtracted(appInZip, links, version, architecture, token);
-                await RunAsync("/usr/bin/codesign", workspace, "The extracted macOS bundle signature is invalid.", token,
-                    "--verify", "--deep", "--strict", appInZip).ConfigureAwait(false);
-                Directory.CreateDirectory(Path.GetDirectoryName(replacement)!);
-                Directory.Move(appInZip, replacement);
-            }
+            Directory.CreateDirectory(Path.GetDirectoryName(replacement)!);
+            Directory.Move(appInZip, replacement);
 
             var replacementIdentity = await ReadIdentityAsync(replacement, token).ConfigureAwait(false);
-            Directory.CreateDirectory(Path.Combine(workspace, "previous"));
+            const string updateFiles = "sip-update-files";
+            var installedHelper = Path.Combine(app, "Contents", "MacOS", updateFiles);
+            if (new FileInfo(installedHelper) is not { Exists: true, LinkTarget: null })
+            {
+                throw new InvalidDataException("The macOS update helper is missing. Install the update manually.");
+            }
+            var stagedHelper = Path.Combine(workspace, updateFiles);
+            File.Copy(installedHelper, stagedHelper);
+            File.SetUnixFileMode(stagedHelper, PrivateDirectory);
+            await RunAsync("/usr/bin/codesign", workspace, "The macOS update helper signature is invalid. Install the update manually.", token,
+                "--verify", "--strict", stagedHelper).ConfigureAwait(false);
+
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
             using (new FileStream(log, new FileStreamOptions
             {
@@ -130,22 +140,58 @@ internal static class MacOSUpdateInstaller
             info.Environment.Remove("BASH_ENV");
             await RequireOriginalBundleAsync(bundle, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            var helper = Process.Start(info) ?? throw new IOException("Could not start the macOS update helper.");
-            handedOff = true;
-            return helper;
+            return (workspace, info);
         }
-        catch (Exception ex) when (ex is DecoderFallbackException or EndOfStreamException or BadImageFormatException)
+        catch (Exception ex)
         {
-            throw new InvalidDataException("The macOS update contains invalid ZIP or application data.", ex);
-        }
-        finally
-        {
-            if (!handedOff)
+            CleanWorkspace(workspace);
+            if (ex is DecoderFallbackException or EndOfStreamException or BadImageFormatException)
             {
-                try { Directory.Delete(workspace, recursive: true); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.Message); }
+                throw new InvalidDataException("The macOS update contains invalid ZIP or application data.", ex);
             }
+            throw;
         }
+    }
+
+    internal static async Task CopyArchiveAsync(string archive, string workspace, CancellationToken token)
+    {
+        await using var source = File.OpenRead(archive);
+        await using var copy = new FileStream(Path.Combine(workspace, StagedArchive), FileMode.CreateNew, FileAccess.Write);
+        await source.CopyToAsync(copy, token).ConfigureAwait(false);
+    }
+
+    [SupportedOSPlatform("macos")]
+    internal static async Task<string> VerifyAndExtractAsync(string workspace, string sha256, ReleaseVersion version,
+        Architecture architecture, CancellationToken token)
+    {
+        var archive = Path.Combine(workspace, StagedArchive);
+        using var stream = File.OpenRead(archive);
+        var actualHash = await SHA256.HashDataAsync(stream, token).ConfigureAwait(false);
+        if (!string.Equals(Convert.ToHexString(actualHash), sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("The downloaded archive no longer matches the verified checksum.");
+        }
+        stream.Position = 0;
+        var links = MacOSUpdateBundle.InspectArchive(stream, token);
+        var extraction = Path.Combine(workspace, "extracted");
+        Directory.CreateDirectory(extraction);
+        await RunAsync("/usr/bin/ditto", workspace, "Could not extract the macOS update ZIP.", token,
+            "-x", "-k", archive, extraction).ConfigureAwait(false);
+        if (Directory.EnumerateFileSystemEntries(extraction).Any(path => Path.GetFileName(path) is not (MacOSUpdateBundle.ArchiveBundleName or "__MACOSX")))
+        {
+            throw new InvalidDataException("The macOS ZIP extracted unexpected files beside the bundle.");
+        }
+        var appInZip = Path.Combine(extraction, MacOSUpdateBundle.ArchiveBundleName);
+        MacOSUpdateBundle.ValidateExtracted(appInZip, links, version, architecture, token);
+        await RunAsync("/usr/bin/codesign", workspace, "The extracted macOS bundle signature is invalid.", token,
+            "--verify", "--deep", "--strict", appInZip).ConfigureAwait(false);
+        return appInZip;
+    }
+
+    private static void CleanWorkspace(string workspace)
+    {
+        try { Directory.Delete(workspace, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Trace.WriteLine(ex.Message); }
     }
 
     private static async Task RequireOriginalBundleAsync(InstalledBundle bundle, CancellationToken token)

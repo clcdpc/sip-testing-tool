@@ -59,6 +59,8 @@ public sealed class MacOSUpdateIntegrationTests
             Assert.AreEqual(Preferences, File.ReadAllText(preferences));
             await fixture.VerifySignatureAsync();
             Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+            await RunAsync("/bin/bash", "-c", "exec \"$1\" lock <\"$2\"", "verify-lock",
+                Path.Combine(fixture.App, "Contents/MacOS/sip-update-files"), Path.Combine(fixture.Folder, ".sip-update.lock"));
         }
         finally { await fixture.QuitIfRunningAsync(); }
     }
@@ -144,6 +146,26 @@ public sealed class MacOSUpdateIntegrationTests
     }
 
     [TestMethod]
+    public async Task ExtractionUsesThePrivateArchiveWhenTheDownloadIsReplaced()
+    {
+        using var fixture = new Fixture();
+        var download = Path.Combine(fixture.Folder, "downloaded.zip");
+        File.Copy(fixture.Archive, download);
+        var hash = await HashAsync(download);
+        var workspace = Directory.CreateDirectory(Path.Combine(fixture.Folder, "private staging"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute).FullName;
+        await MacOSUpdateInstaller.CopyArchiveAsync(download, workspace, CancellationToken.None);
+        var otherFile = Path.Combine(fixture.Folder, "other download.zip");
+        File.WriteAllText(otherFile, "A different file at the original download path.");
+        File.Move(otherFile, download, overwrite: true);
+
+        var extracted = await MacOSUpdateInstaller.VerifyAndExtractAsync(workspace, hash, fixture.Version,
+            RuntimeInformation.ProcessArchitecture, CancellationToken.None);
+        StringAssert.StartsWith(FileVersionInfo.GetVersionInfo(Path.Combine(extracted, Assembly)).ProductVersion!, fixture.Version.Value);
+        await fixture.VerifySignatureAsync(extracted);
+    }
+
+    [TestMethod]
     public async Task MissingArchivesCancellationAndReadOnlyLocationsLeaveTheAppInPlace()
     {
         using var fixture = new Fixture();
@@ -221,7 +243,7 @@ public sealed class MacOSUpdateIntegrationTests
         {
             using var helper = await fixture.PrepareAsync(parent.Id);
             var workspace = Directory.GetDirectories(Path.GetDirectoryName(fixture.Installation.Path)!, ".sip-update-*").Single();
-            var staged = Path.Combine(workspace, "replacement", Path.GetFileName(fixture.App));
+            var staged = fixture.ReplacementAt(workspace);
             var verified = Path.Combine(fixture.Folder, "Moved verified update.app");
             Directory.Move(staged, verified);
             await fixture.UnpackAsync(fixture.Archive, staged);
@@ -295,9 +317,7 @@ public sealed class MacOSUpdateIntegrationTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task HelperRefusesAnActiveInstanceOrRestoresTheOldBundleAfterAFailedMove(bool anotherInstance)
+    public async Task HelperRefusesToExchangeBundlesWhileTheOriginalIsRunning()
     {
         using var fixture = new Fixture();
         await fixture.UnpackOldAsync();
@@ -305,31 +325,13 @@ public sealed class MacOSUpdateIntegrationTests
         using var parent = StartWaitingParent();
         try
         {
-            if (anotherInstance)
-            {
-                await RunAsync("/usr/bin/open", "-n", fixture.App);
-                using var running = await fixture.WaitForAppAsync();
-            }
+            await RunAsync("/usr/bin/open", "-n", fixture.App);
+            using var running = await fixture.WaitForAppAsync();
             using var helper = await fixture.PrepareAsync(parent.Id);
-            var workspace = Directory.GetDirectories(fixture.Folder, ".sip-update-*").Single();
-            var replacement = Path.Combine(workspace, "replacement");
-            if (!anotherInstance) { File.SetUnixFileMode(replacement, UnixFileMode.UserRead | UnixFileMode.UserExecute); }
-            try
-            {
-                await ExitWaitingParentAsync(parent);
-                var log = await fixture.ExpectHelperExitAsync(helper, 1);
-                StringAssert.Contains(log, anotherInstance ? "Another instance" : "Restored the previous application");
-                if (!anotherInstance)
-                {
-                    StringAssert.Contains(log, "Could not move the verified bundle into place");
-                    using var restored = await fixture.WaitForAppAsync();
-                }
-            }
-            finally
-            {
-                if (Directory.Exists(replacement)) { File.SetUnixFileMode(replacement, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-            }
-            Assert.IsTrue(File.Exists(Path.Combine(fixture.App, Obsolete)));
+            await ExitWaitingParentAsync(parent);
+            var log = await fixture.ExpectHelperExitAsync(helper, 1);
+            StringAssert.Contains(log, "Another instance");
+            Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
             await fixture.VerifySignatureAsync();
         }
         finally
@@ -337,6 +339,73 @@ public sealed class MacOSUpdateIntegrationTests
             parent.StandardInput.Close();
             await fixture.QuitIfRunningAsync();
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedAtomicExchangeLeavesTheSignedOriginalInPlace(bool unsupported)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        using var parent = StartWaitingParent();
+        var (workspace, startInfo) = await fixture.StageAsync(parent.Id);
+        var replacementDirectory = Path.GetDirectoryName(fixture.ReplacementAt(workspace))!;
+        if (!unsupported) { File.SetUnixFileMode(replacementDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute); }
+        try
+        {
+            // Simulate ENOTSUP independently of the test runner's filesystem.
+            using var helper = unsupported ? StartWithExchangeFixture(startInfo, command =>
+                "fail_exchange() { printf 'Operation not supported\\n' >&2; return 1; }\n" +
+                command.Replace("\"$files\" swap \"$app\" \"$replacement\"", "fail_exchange", StringComparison.Ordinal))
+                : Process.Start(startInfo)!;
+            await ExitWaitingParentAsync(parent);
+            var log = await fixture.ExpectHelperExitAsync(helper, 1);
+            StringAssert.Contains(log, unsupported ? "Operation not supported" : "renamex_np(RENAME_SWAP)");
+            StringAssert.Contains(log, "install the update manually");
+            Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
+            await fixture.VerifySignatureAsync();
+        }
+        finally
+        {
+            if (Directory.Exists(replacementDirectory))
+            {
+                File.SetUnixFileMode(replacementDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("missing", "staged application executable")]
+    [DataRow("permissions", "staged application executable")]
+    [DataRow("signature", "staged application signature is invalid")]
+    public async Task HelperRevalidatesTheStagedBundleBeforeExchange(string damage, string diagnostic)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        using var parent = StartWaitingParent();
+        using var helper = await fixture.PrepareAsync(parent.Id);
+        var workspace = Directory.GetDirectories(fixture.Folder, ".sip-update-*").Single();
+        var staged = fixture.ReplacementAt(workspace);
+        switch (damage)
+        {
+            case "missing":
+                File.Delete(Path.Combine(staged, Exe));
+                break;
+            case "permissions":
+                File.SetUnixFileMode(Path.Combine(staged, Exe), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                break;
+            case "signature":
+                using (var icon = File.OpenWrite(Path.Combine(staged, "Contents/Resources/app.icns"))) { icon.WriteByte(0xff); }
+                break;
+        }
+
+        await ExitWaitingParentAsync(parent);
+        var log = await fixture.ExpectHelperExitAsync(helper, 1);
+        StringAssert.Contains(log, diagnostic);
+        Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
+        await fixture.VerifySignatureAsync();
+        Assert.IsFalse(Directory.Exists(workspace));
     }
 
     [TestMethod]
@@ -352,14 +421,13 @@ public sealed class MacOSUpdateIntegrationTests
         using var parent = StartWaitingParent();
         try
         {
-            using var helper = await fixture.PrepareAsync(parent.Id);
-            var workspace = Directory.GetDirectories(Path.GetDirectoryName(fixture.Installation.Path)!, ".sip-update-*").Single();
-            var stagedApp = Path.Combine(workspace, "replacement", Path.GetFileName(fixture.App));
+            var (workspace, startInfo) = await fixture.StageAsync(parent.Id);
+            var stagedApp = fixture.ReplacementAt(workspace);
             var staged = Fixture.Identify(stagedApp);
-            var executable = Path.Combine(stagedApp, Exe);
-            // Fault the staged executable after verification so the native open request is rejected.
-            if (missingExecutable) { File.Delete(executable); }
-            else { File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+            // Only change the installed fixture after the native exchange, so real open rejects its launch.
+            using var helper = StartWithExchangeFixture(startInfo, command => command + (missingExecutable
+                ? "\n/bin/rm -- \"$app/$executable\" 9<&-"
+                : "\n/bin/chmod a-x \"$app/$executable\" 9<&-"));
 
             await ExitWaitingParentAsync(parent);
             var log = await fixture.ExpectHelperExitAsync(helper, 1);
@@ -367,11 +435,9 @@ public sealed class MacOSUpdateIntegrationTests
             if (missingExecutable)
             {
                 // With no executable to check, lsof cannot establish that the replacement is idle.
-                var backup = Path.Combine(workspace, "previous", Path.GetFileName(fixture.App));
-                StringAssert.Contains(log, "Previous application retained at: " + backup);
-                Assert.AreEqual(fixture.Installation.Identity, Fixture.Identify(backup).Identity);
-                await fixture.VerifySignatureAsync(backup);
-                Assert.IsFalse(Directory.Exists(stagedApp));
+                StringAssert.Contains(log, "Previous application retained at: " + stagedApp);
+                Assert.AreEqual(fixture.Installation.Identity, Fixture.Identify(stagedApp).Identity);
+                await fixture.VerifySignatureAsync(stagedApp);
                 Assert.IsFalse(File.Exists(Path.Combine(fixture.App, Exe)));
                 var (status, identity) = await CommandAsync("/usr/bin/stat", "-f", "%d:%i", fixture.App);
                 Assert.AreEqual(0, status, identity);
@@ -380,7 +446,6 @@ public sealed class MacOSUpdateIntegrationTests
             }
             else
             {
-                StringAssert.Contains(log, "Moved the failed update out of the installation path.");
                 StringAssert.Contains(log, "Restored the previous application.");
                 using var restored = await fixture.WaitForAppAsync();
                 Assert.AreEqual(fixture.Installation, Fixture.Identify(fixture.App));
@@ -395,6 +460,87 @@ public sealed class MacOSUpdateIntegrationTests
             parent.StandardInput.Close();
             await fixture.QuitIfRunningAsync();
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InterruptedExchangeKeepsAnAppInstalledAndReleasesTheLock(bool afterExchange)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        fixture.CreateTestPreferences();
+        using var parent = StartWaitingParent();
+        var (workspace, startInfo) = await fixture.StageAsync(parent.Id);
+        var stagedApp = fixture.ReplacementAt(workspace);
+        var stagedIdentity = Fixture.Identify(stagedApp).Identity;
+        const string pause = ": >\"$workspace/paused\"\nkill -STOP \"$$\"";
+        using var helper = StartWithExchangeFixture(startInfo, command => afterExchange ? $"{command}\n{pause}" : $"{pause}\n{command}");
+        try
+        {
+            await ExitWaitingParentAsync(parent);
+            var watch = Stopwatch.StartNew();
+            while (!File.Exists(Path.Combine(workspace, "paused")) && !helper.HasExited && watch.Elapsed < Deadline)
+            {
+                await Task.Delay(100);
+            }
+            Assert.IsTrue(File.Exists(Path.Combine(workspace, "paused")), File.ReadAllText(fixture.Log));
+
+            var installed = Fixture.Identify(fixture.App);
+            var retainedIdentity = afterExchange ? fixture.Installation.Identity : stagedIdentity;
+            Assert.AreEqual(afterExchange ? stagedIdentity : fixture.Installation.Identity, installed.Identity);
+            Assert.AreEqual(retainedIdentity, Fixture.Identify(stagedApp).Identity);
+
+            var lockFile = Path.Combine(fixture.Folder, ".sip-update.lock");
+            var (status, lockIdentity) = await CommandAsync("/usr/bin/stat", "-f", "%d:%i", lockFile);
+            Assert.AreEqual(0, status, lockIdentity);
+
+            using var competingParent = StartWaitingParent();
+            var competingLog = Path.Combine(fixture.Folder, "competing helper.log");
+            using var competing = await fixture.PrepareAsync(competingParent.Id, installed, competingLog);
+            await ExitWaitingParentAsync(competingParent);
+            var log = await fixture.ExpectHelperExitAsync(competing, 1, competingLog);
+            StringAssert.Contains(log, "Could not lock the update location");
+
+            helper.Kill();
+            await helper.WaitForExitAsync().WaitAsync(Deadline);
+            Assert.AreEqual(installed, Fixture.Identify(fixture.App));
+            Assert.AreEqual(retainedIdentity, Fixture.Identify(stagedApp).Identity);
+            await fixture.VerifySignatureAsync();
+            await fixture.VerifySignatureAsync(stagedApp);
+
+            using var retryParent = StartWaitingParent();
+            using var retry = await fixture.PrepareAsync(retryParent.Id, installed);
+            await ExitWaitingParentAsync(retryParent);
+            await fixture.ExpectHelperExitAsync(retry, 0);
+            using var updated = await fixture.WaitForAppAsync();
+            Assert.AreNotEqual(installed.Identity, Fixture.Identify(fixture.App).Identity);
+            Assert.AreEqual(retainedIdentity, Fixture.Identify(stagedApp).Identity);
+            CollectionAssert.AreEqual(new[] { workspace }, Directory.GetDirectories(Path.GetDirectoryName(workspace)!, ".sip-update-*"));
+            var (retryStatus, retryLockIdentity) = await CommandAsync("/usr/bin/stat", "-f", "%d:%i", lockFile);
+            Assert.AreEqual(0, retryStatus, retryLockIdentity);
+            Assert.AreEqual(lockIdentity, retryLockIdentity);
+        }
+        finally
+        {
+            if (!helper.HasExited)
+            {
+                helper.Kill();
+                await helper.WaitForExitAsync().WaitAsync(Deadline);
+            }
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    private static Process StartWithExchangeFixture(ProcessStartInfo startInfo, Func<string, string> substitute)
+    {
+        var script = startInfo.ArgumentList[0];
+        var lines = File.ReadAllLines(script);
+        const string swap = "\"$files\" swap \"$app\" \"$replacement\" || ";
+        var index = Enumerable.Range(0, lines.Length).Single(i => lines[i].StartsWith(swap, StringComparison.Ordinal));
+        lines[index] = substitute(lines[index]);
+        File.WriteAllLines(script, lines);
+        return Process.Start(startInfo)!;
     }
 
     private static Process StartWaitingParent() => Process.Start(new ProcessStartInfo("/bin/cat")
@@ -461,15 +607,22 @@ public sealed class MacOSUpdateIntegrationTests
             return path;
         }
 
-        internal async Task<Process> PrepareAsync(int pid) => await MacOSUpdateInstaller.PrepareAsync(Installation, Archive, await HashAsync(Archive),
-            Version, RuntimeInformation.ProcessArchitecture, pid, Log, CancellationToken.None);
+        internal async Task<Process> PrepareAsync(int pid, MacOSUpdateInstaller.InstalledBundle? installation = null, string? log = null) =>
+            await MacOSUpdateInstaller.PrepareAsync(installation ?? Installation, Archive, await HashAsync(Archive),
+                Version, RuntimeInformation.ProcessArchitecture, pid, log ?? Log, CancellationToken.None);
+
+        internal async Task<(string Workspace, ProcessStartInfo StartInfo)> StageAsync(int pid) =>
+            await MacOSUpdateInstaller.StageAsync(Installation, Archive, await HashAsync(Archive),
+                Version, RuntimeInformation.ProcessArchitecture, pid, Log, CancellationToken.None);
+
+        internal string ReplacementAt(string workspace) => Path.Combine(workspace, "replacement", Path.GetFileName(App));
 
         internal Task VerifySignatureAsync(string? app = null) => RunAsync("/usr/bin/codesign", "--verify", "--deep", "--strict", app ?? App);
 
-        internal async Task<string> ExpectHelperExitAsync(Process helper, int expected)
+        internal async Task<string> ExpectHelperExitAsync(Process helper, int expected, string? logPath = null)
         {
             await helper.WaitForExitAsync().WaitAsync(Deadline);
-            var log = File.ReadAllText(Log);
+            var log = File.ReadAllText(logPath ?? Log);
             Assert.AreEqual(expected, helper.ExitCode, log);
             return log;
         }
