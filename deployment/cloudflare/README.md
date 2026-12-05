@@ -37,7 +37,7 @@ The script runs the tests and dry run, signs in with restricted Cloudflare scope
 
 Before and after deployment and during `-VerifyOnly`, the script checks ClickOnce route isolation with HTTP 200 HEAD responses from `/setup.exe` and `/sip-testing-tool.application`. The Worker tests verify that the configured routes leave ClickOnce paths with IIS. The ClickOnce publishing process validates its manifests and packages.
 
-To replace a revoked or expiring token, update the secret in the dashboard and provision the same replacement on the PRTG probe. Run `pwsh -File ./Deploy.ps1 -VerifyOnly` and **Scan Now** in PRTG. Revoke the old token after the replacement works if it is still active. [PRTG setup and rotation](../prtg/README.md)
+For routine rotation, update the secret in the dashboard and provision the same replacement on the PRTG probe. Wait at least 10 minutes after replacing the secret for the release metadata cache to expire, then run `pwsh -File ./Deploy.ps1 -VerifyOnly` to verify the production downloads. Run **Scan Now** on the PRTG GitHub token health sensor. Revoke the previous token only after both checks succeed. Revoke a compromised token immediately. [PRTG setup and rotation](../prtg/README.md)
 
 [wrangler.toml](wrangler.toml) configures the three routes, disables workers.dev and version URLs, and provisions the SQLite-backed `ReleaseCooldown` Durable Object. Cloudflare applies the Durable Object configuration during `wrangler deploy`. [Durable Object class exports](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)
 

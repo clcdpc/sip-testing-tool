@@ -31,7 +31,7 @@ Use a Windows PRTG probe with Windows PowerShell 5.1 or PowerShell 7. The sensor
 
 **Expiration Status** is `0` (Up) above 30 days remaining, `1` (Warning) from 30 days down to just above 7 days, and `2` (Down) at 7 days or fewer. Keep the channel's limits enabled with upper warning `0` and upper error `1`. Successful authentication without an expiration header is Up with an unknown expiration date. Authentication and verification failures return a sensor error. The message includes the expiration date and days remaining when GitHub reports a valid expiration date. [PRTG channel limits and JSON output](https://manuals.paessler.com/custom_sensors.htm)
 
-To rotate the token, update the Cloudflare secret and repeat the masked provisioning command under the same probe account with the same file path. Run **Scan Now** and verify the production download before revoking the old credential if it is still active.
+For routine rotation, update the Cloudflare secret and repeat the masked provisioning command under the same probe account with the same file path. Run **Scan Now** on the GitHub token health sensor. Wait at least 10 minutes after replacing the secret for the release metadata cache to expire, then verify the production downloads by running `pwsh -File ./Deploy.ps1 -VerifyOnly` from `deployment/cloudflare`. Revoke the previous token only after both checks succeed. Revoke a compromised token immediately.
 
 ## Monitor the production download
 

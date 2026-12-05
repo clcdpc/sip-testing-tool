@@ -14,7 +14,7 @@ $site = 'https://siptool.clcohio.org'
 function Get-SiteResponse([string]$Path, [int]$ExpectedStatus = 0, [string]$Method = 'Head') {
     # PowerShell emits a nonterminating error alongside the first redirect response.
     $response = Invoke-WebRequest -Uri "$site$Path" -Method $Method -MaximumRedirection 0 -SkipHttpErrorCheck `
-        -TimeoutSec 10 -ErrorAction SilentlyContinue -ErrorVariable responseErrors
+        -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction SilentlyContinue -ErrorVariable responseErrors
     if (!$response -and $responseErrors) { throw $responseErrors[0] }
     if ($ExpectedStatus -and $response.StatusCode -ne $ExpectedStatus) {
         throw "$Path returned HTTP $($response.StatusCode). Expected HTTP $ExpectedStatus."
@@ -71,7 +71,7 @@ function Test-Production {
 }
 
 function Invoke-Wrangler {
-    & $npm exec -- wrangler @args
+    & $wrangler @args
 }
 
 function Get-CloudflareLogin {
@@ -94,7 +94,10 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $nodeVersion = [version]((& node --version).TrimStart('v'))
     if ($nodeVersion -lt [version]'22.12') { throw 'Wrangler 4.171.0 requires Node.js 22.12 or later.' }
-    & $npm ci --no-audit --no-fund
+    & $npm ci --include=dev --no-audit --no-fund
+    $wrangler = Join-Path $PSScriptRoot 'node_modules/.bin/wrangler'
+    if ($IsWindows) { $wrangler += '.cmd' }
+    if (!(Test-Path -LiteralPath $wrangler -PathType Leaf)) { throw "Wrangler executable not found at '$wrangler' after npm ci." }
     & $npm test
     Invoke-Wrangler deploy --dry-run
     if ($DryRun) { return }

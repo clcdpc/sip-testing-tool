@@ -3,6 +3,9 @@ $ErrorActionPreference = 'Stop'
 $LASTEXITCODE = 0
 
 $deployScript = Join-Path $PSScriptRoot '../Deploy.ps1'
+$wranglerPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'node_modules/.bin/wrangler'
+if ($IsWindows) { $wranglerPath += '.cmd' }
+$wranglerAvailable = $true
 $accountId = 'a' * 32
 $secretList = '[{"name":"GITHUB_TOKEN","type":"secret_text"}]'
 $failWrangler = $false
@@ -28,11 +31,12 @@ $overridePath = $null
 
 function Invoke-WebRequest {
     [CmdletBinding()]
-    param([uri]$Uri, $Method, $MaximumRedirection = -1, [switch]$SkipHttpErrorCheck, $TimeoutSec)
+    param([uri]$Uri, $Method, $MaximumRedirection = -1, [switch]$SkipHttpErrorCheck, $TimeoutSec, $OperationTimeoutSeconds)
 
     $path = $Uri.AbsolutePath
     $requests.Add("$Method $path")
-    if ($Uri.GetLeftPart([UriPartial]::Authority) -cne $expectedSite -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck) {
+    if ($Uri.GetLeftPart([UriPartial]::Authority) -cne $expectedSite -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck -or
+        $TimeoutSec -ne 10 -or $OperationTimeoutSeconds -ne 10) {
         throw 'Unexpected request options.'
     }
     if ($path -eq '/' -and $Method -eq 'Get') { return @{ StatusCode = 200; Content = $landingBody } }
@@ -51,15 +55,29 @@ function npm {
     $command = $args -join ' '
     $commands.Add($command)
     switch ($command) {
-        'ci --no-audit --no-fund' { }
+        'ci --include=dev --no-audit --no-fund' { }
         'test' { }
-        'exec wrangler deploy --dry-run' { }
-        'exec wrangler whoami --json' { '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $accountId + '"}]}' }
-        'exec wrangler secret list --format json' { $secretList }
-        'exec wrangler deploy' { if ($failWrangler) { pwsh -NoProfile -Command 'exit 1' } }
         default { throw "Unexpected npm command $command." }
     }
 }
+
+function Test-Path([string]$LiteralPath, [string]$PathType) {
+    if ($LiteralPath -cne $wranglerPath -or $PathType -ne 'Leaf') { throw "Unexpected executable check for '$LiteralPath'." }
+    return $wranglerAvailable
+}
+
+function Invoke-TestWrangler {
+    $command = $args -join ' '
+    $commands.Add("wrangler $command")
+    switch ($command) {
+        'deploy --dry-run' { }
+        'whoami --json' { '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $accountId + '"}]}' }
+        'secret list --format json' { $secretList }
+        'deploy' { if ($failWrangler) { pwsh -NoProfile -Command 'exit 1' } }
+        default { throw "Unexpected Wrangler command $command." }
+    }
+}
+Set-Alias -Name $wranglerPath -Value Invoke-TestWrangler
 
 function Assert-DeployFailure([hashtable]$Parameters, [string]$Expected) {
     $output = [Collections.Generic.List[string]]::new()
@@ -111,7 +129,7 @@ $requests.Clear()
 $deploy = @{ AccountId = $accountId }
 $message = Assert-DeployFailure $deploy 'The Worker is deployed. HTTP verification failed.'
 if (!$message.Contains('Expected HTTP 302.') -or !$message.Contains('Deploy.ps1 -VerifyOnly') -or
-    @($commands -ceq 'exec wrangler deploy').Count -ne 1 -or $clickOnce.BodyRead -or
+    @($commands -ceq 'wrangler deploy').Count -ne 1 -or $clickOnce.BodyRead -or
     @($requests -ceq 'Head /setup.exe').Count -ne 2 -or @($requests -ceq 'Head /sip-testing-tool.application').Count -ne 2) {
     throw 'Expected one successful deploy with ClickOnce HEAD checks before and after and guidance to retry verification.'
 }
@@ -120,13 +138,16 @@ $commands.Clear()
 $savedSecretList = $secretList
 $secretList = '[]'
 $null = Assert-DeployFailure $deploy 'Pre-deployment checks failed. Add the GITHUB_TOKEN secret'
-if ($commands.Contains('exec wrangler deploy')) { throw 'A missing secret must stop deployment.' }
+if ($commands.Contains('wrangler deploy')) { throw 'A missing secret must stop deployment.' }
 
 $secretList = $savedSecretList
 $requests.Clear()
 $failWrangler = $true
 $null = Assert-DeployFailure $deploy 'Wrangler deployment failed.'
 if ($requests.Count -ne 2) { throw 'Expected only the pre-deployment HEAD checks after a Wrangler failure.' }
+
+$wranglerAvailable = $false
+$null = Assert-DeployFailure @{ DryRun = $true } "Wrangler executable not found at '$wranglerPath' after npm ci."
 
 Write-Output 'Deployment script tests passed.'
 # The simulated native failure leaves a nonzero exit code even when the assertions pass.
