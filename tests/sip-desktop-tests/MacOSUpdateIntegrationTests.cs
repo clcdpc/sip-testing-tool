@@ -17,6 +17,7 @@ public sealed class MacOSUpdateIntegrationTests
 {
     private const string Exe = "Contents/MacOS/sip-testing-tool";
     private const string Assembly = "Contents/Resources/sip-testing-tool.dll";
+    private const string UpdateHelper = "Contents/MacOS/" + MacOSUpdateBundle.UpdateHelper;
     private const string Obsolete = "Contents/Resources/obsolete.txt";
     private const string Preferences = """{"checkUpdatesOnStartup":false,"connectOnStartup":false,"darkTheme":true}""";
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(45);
@@ -60,7 +61,7 @@ public sealed class MacOSUpdateIntegrationTests
             await fixture.VerifySignatureAsync();
             Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
             await RunAsync("/bin/bash", "-c", "exec \"$1\" lock <\"$2\"", "verify-lock",
-                Path.Combine(fixture.App, "Contents/MacOS/sip-update-files"), Path.Combine(fixture.Folder, ".sip-update.lock"));
+                Path.Combine(fixture.App, UpdateHelper), Path.Combine(fixture.Folder, ".sip-update.lock"));
         }
         finally { await fixture.QuitIfRunningAsync(); }
     }
@@ -105,6 +106,9 @@ public sealed class MacOSUpdateIntegrationTests
     [DataRow("architecture", "wrong architecture")]
     [DataRow("identifier", "bundle identifier")]
     [DataRow("signature", "bundle signature")]
+    [DataRow("missing-helper", "required file or symbolic link for sip-update-files")]
+    [DataRow("helper-permissions", "sip-update-files is missing its executable permission")]
+    [DataRow("helper-architecture", "sip-update-files has the wrong architecture")]
     [DataRow("checksum", "verified checksum")]
     [DataRow("corrupt", "Central Directory")]
     public async Task InvalidStagingLeavesTheSignedInstallationUntouched(string failure, string diagnostic)
@@ -118,20 +122,36 @@ public sealed class MacOSUpdateIntegrationTests
         if (failure == "version") { version = ReleaseVersion.Parse(version.NumericValue + "-beta.999"); }
         if (failure == "architecture") { architecture = architecture == Architecture.Arm64 ? Architecture.X64 : Architecture.Arm64; }
         if (failure == "corrupt") { File.WriteAllText(archive = badZip, "invalid ZIP"); }
-        if (failure is "identifier" or "signature")
+        if (failure is "identifier" or "signature" or "missing-helper" or "helper-permissions" or "helper-architecture")
         {
             var modified = Path.Combine(fixture.Folder, "modified archive contents");
             await RunAsync("/usr/bin/ditto", "-x", "-k", archive, modified);
             var app = Path.Combine(modified, MacOSUpdateBundle.ArchiveBundleName);
-            if (failure == "identifier")
+            var helper = Path.Combine(app, UpdateHelper);
+            switch (failure)
             {
-                var plist = Path.Combine(app, "Contents/Info.plist");
-                File.WriteAllText(plist, File.ReadAllText(plist).Replace("org.clcohio.siptestingtool", "org.example.incompatibleapp", StringComparison.Ordinal));
-            }
-            else
-            {
-                using var icon = File.OpenWrite(Path.Combine(app, "Contents/Resources/app.icns"));
-                icon.WriteByte(0xff);
+                case "identifier":
+                    var plist = Path.Combine(app, "Contents/Info.plist");
+                    File.WriteAllText(plist, File.ReadAllText(plist).Replace("org.clcohio.siptestingtool", "org.example.incompatibleapp", StringComparison.Ordinal));
+                    break;
+                case "signature":
+                    using (var icon = File.OpenWrite(Path.Combine(app, "Contents/Resources/app.icns"))) { icon.WriteByte(0xff); }
+                    break;
+                case "missing-helper":
+                    File.Delete(helper);
+                    await RunAsync("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app);
+                    await fixture.VerifySignatureAsync(app);
+                    break;
+                case "helper-permissions":
+                    File.SetUnixFileMode(helper, File.GetUnixFileMode(helper) & ~UnixFileMode.UserExecute);
+                    break;
+                case "helper-architecture":
+                    using (var binary = File.OpenWrite(helper))
+                    {
+                        binary.Position = 4;
+                        binary.WriteByte(architecture == Architecture.Arm64 ? (byte)0x07 : (byte)0x0c);
+                    }
+                    break;
             }
             await RunAsync("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, badZip);
             archive = badZip;
@@ -223,6 +243,50 @@ public sealed class MacOSUpdateIntegrationTests
             Assert.IsTrue(File.Exists(Path.Combine(movedApp, Obsolete)));
             await fixture.VerifySignatureAsync(movedApp);
             if (installAnotherCopy) { await fixture.VerifySignatureAsync(); }
+            Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
+        }
+        finally
+        {
+            parent.StandardInput.Close();
+            await fixture.QuitIfRunningAsync();
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InPlaceUpgradeInvalidatesTheOriginalBundleSnapshot(bool afterHandoff)
+    {
+        using var fixture = new Fixture();
+        await fixture.UnpackOldAsync();
+        fixture.CreateTestPreferences();
+        using var parent = StartWaitingParent();
+        using var helper = afterHandoff ? await fixture.PrepareAsync(parent.Id) : null;
+        const string guidance = "Reopen the intended installed app in Finder";
+        try
+        {
+            var newerApp = Path.Combine(fixture.Folder, "In-place upgrade.app");
+            await fixture.UnpackAsync(fixture.Archive, newerApp);
+            var contents = Path.Combine(fixture.App, "Contents");
+            Directory.Move(contents, Path.Combine(fixture.Folder, "Previous Contents"));
+            Directory.Move(Path.Combine(newerApp, "Contents"), contents);
+            var upgraded = Fixture.Identify(fixture.App);
+            Assert.AreEqual(fixture.Installation.Identity, upgraded.Identity);
+            Assert.AreNotEqual(fixture.Installation.AssemblyHash, upgraded.AssemblyHash);
+
+            if (helper is null)
+            {
+                var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.PrepareAsync(parent.Id));
+                StringAssert.Contains(error.Message, guidance);
+            }
+            else
+            {
+                await ExitWaitingParentAsync(parent);
+                StringAssert.Contains(await fixture.ExpectHelperExitAsync(helper, 1), guidance);
+            }
+
+            Assert.AreEqual(upgraded, Fixture.Identify(fixture.App));
+            await fixture.VerifySignatureAsync();
             Assert.IsEmpty(Directory.GetDirectories(fixture.Folder, ".sip-update-*"));
         }
         finally
@@ -378,6 +442,7 @@ public sealed class MacOSUpdateIntegrationTests
     [TestMethod]
     [DataRow("missing", "staged application executable")]
     [DataRow("permissions", "staged application executable")]
+    [DataRow("helper-permissions", "staged macOS update helper")]
     [DataRow("signature", "staged application signature is invalid")]
     public async Task HelperRevalidatesTheStagedBundleBeforeExchange(string damage, string diagnostic)
     {
@@ -394,6 +459,9 @@ public sealed class MacOSUpdateIntegrationTests
                 break;
             case "permissions":
                 File.SetUnixFileMode(Path.Combine(staged, Exe), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                break;
+            case "helper-permissions":
+                File.SetUnixFileMode(Path.Combine(staged, UpdateHelper), UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 break;
             case "signature":
                 using (var icon = File.OpenWrite(Path.Combine(staged, "Contents/Resources/app.icns"))) { icon.WriteByte(0xff); }

@@ -202,9 +202,11 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
-    public async Task HistoricalSidecarIsVerifiedWhenGitHubDigestIsUnavailable()
+    [DataRow("win-x64")]
+    [DataRow("linux-x64")]
+    public async Task HistoricalSidecarIsVerifiedWhenGitHubDigestIsUnavailable(string rid)
     {
-        using var fixture = new UpdateFixture(digest: null, sidecar: "valid");
+        using var fixture = new UpdateFixture(digest: null, sidecar: "valid", runtimeFolder: rid);
         using var updates = fixture.CreateService();
         await updates.CheckAndDownloadAsync();
         Assert.IsTrue(updates.IsReady);
@@ -217,11 +219,24 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow("osx-arm64")]
+    [DataRow("osx-x64")]
+    public async Task MacZipRequiresTheGitHubAssetDigest(string rid)
+    {
+        using var fixture = new UpdateFixture(digest: null, sidecar: "valid", runtimeFolder: rid);
+        using var updates = fixture.CreateService();
+        await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
+        Assert.IsFalse(updates.IsReady);
+        Assert.AreEqual(0, fixture.SidecarDownloadCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => updates.PrepareRestartAsync());
+    }
+
+    [TestMethod]
     [DataRow("invalid")]
     [DataRow("mismatch")]
     public async Task InvalidHistoricalSidecarNeverEnablesInstallation(string sidecar)
     {
-        using var fixture = new UpdateFixture(digest: null, sidecar: sidecar);
+        using var fixture = new UpdateFixture(digest: null, sidecar: sidecar, runtimeFolder: "win-x64");
         using var updates = fixture.CreateService();
         await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
         Assert.IsFalse(updates.IsReady);

@@ -14,6 +14,8 @@ internal static class MacOSUpdateBundle
 {
     internal const string ArchiveBundleName = "SIP Testing Tool.app";
     internal const string Executable = "sip-testing-tool";
+    internal const string AssemblyFile = Executable + ".dll";
+    internal const string UpdateHelper = "sip-update-files";
     private const string Identifier = "org.clcohio.siptestingtool";
     private static readonly string[] BundleDirectories = ["MacOS", "Resources", "Frameworks"];
     private static readonly UTF8Encoding ZipEncoding = new(false, true);
@@ -30,7 +32,7 @@ internal static class MacOSUpdateBundle
                 || app.LinkTarget != null || contents.LinkTarget != null || !BundleDirectories.Contains(directory.Name)
                 || !BundleDirectories.All(name => new DirectoryInfo(Path.Combine(contents.FullName, name)) is { Exists: true, LinkTarget: null })
                 || !IsRegularFile(Path.Combine(contents.FullName, "MacOS", Executable))
-                || !IsRegularFile(Path.Combine(contents.FullName, "Resources", Executable + ".dll"))
+                || !IsRegularFile(Path.Combine(contents.FullName, "Resources", AssemblyFile))
                 || (directory.Name != "MacOS" && new FileInfo(executablePath).LinkTarget != "../MacOS/" + Executable))
             {
                 return null;
@@ -168,7 +170,7 @@ internal static class MacOSUpdateBundle
             throw new InvalidDataException("The macOS bundle version does not match the selected release.");
         }
 
-        foreach (var binary in new[] { Executable, "createdump" })
+        foreach (var binary in new[] { Executable, "createdump", UpdateHelper })
         {
             var path = RequirePublishedFile(contents, "MacOS", binary);
             if ((File.GetUnixFileMode(path) & UnixFileMode.UserExecute) == 0)
@@ -186,7 +188,7 @@ internal static class MacOSUpdateBundle
             RequirePublishedFile(contents, "Resources", file);
         }
 
-        var assembly = RequirePublishedFile(contents, "Resources", Executable + ".dll");
+        var assembly = RequirePublishedFile(contents, "Resources", AssemblyFile);
         var informationalVersion = FileVersionInfo.GetVersionInfo(assembly).ProductVersion;
         // The SDK can append SourceRevisionId to the tag's existing build metadata.
         var withRevision = Regex.Escape(version.Value + (version.Value.Contains('+') ? "." : "+")) + "[0-9a-f]{40}(?:[0-9a-f]{24})?";
@@ -223,9 +225,10 @@ internal static class MacOSUpdateBundle
     private static string RequirePublishedFile(string contents, string physicalDirectory, string file)
     {
         var path = Path.Combine(contents, physicalDirectory, file);
+        // The update helper lives only in MacOS, outside the linked runtime layout.
         if (!IsRegularFile(path) || new FileInfo(path).Length == 0
-            || BundleDirectories.Any(name => name != physicalDirectory &&
-                new FileInfo(Path.Combine(contents, name, file)).LinkTarget != $"../{physicalDirectory}/{file}"))
+            || (file != UpdateHelper && BundleDirectories.Any(name => name != physicalDirectory &&
+                new FileInfo(Path.Combine(contents, name, file)).LinkTarget != $"../{physicalDirectory}/{file}")))
         {
             throw new InvalidDataException($"The macOS bundle is missing a required file or symbolic link for {file}.");
         }

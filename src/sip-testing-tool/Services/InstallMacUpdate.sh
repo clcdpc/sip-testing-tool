@@ -9,11 +9,13 @@ identity="$3"
 parent_pid="$4"
 log="$5"
 replacement_identity="$6"
+original_assembly_hash="$7"
 parent="${app%/*}"
 replacement="$workspace/replacement/${app##*/}"
 files="$workspace/sip-update-files"
 lock="$parent/.sip-update.lock"
 executable='Contents/MacOS/sip-testing-tool'
+update_helper='Contents/MacOS/sip-update-files'
 changed_guidance='The installed application is missing or has changed. Reopen the intended installed app in Finder and check for updates again.'
 lock_guidance='Could not lock the update location. Check its permissions and close other copies of the app.'
 retain_replacement=false
@@ -29,6 +31,13 @@ bundles_match() {
     # The suffix keeps command substitution from trimming newlines in the directory name.
     [[ "$(pwd -P && printf '.')" == "$parent"$'\n.' && "$(bundle_identity "$app")" == "$1" \
         && "$(bundle_identity "$replacement")" == "$2" ]]
+}
+
+original_assembly_matches() {
+    local assembly="$1/Contents/Resources/sip-testing-tool.dll" digest
+    [[ -f "$assembly" && ! -L "$assembly" ]] || return 1
+    digest=$(/usr/bin/shasum -a 256 <"$assembly" 9<&-) || return 1
+    [[ "${digest%% *}" == "$original_assembly_hash" ]]
 }
 
 bundle_idle() {
@@ -93,9 +102,11 @@ idle_guidance='Another instance is using the installed bundle, or the updater co
 bundle_idle "$app" 9<&- || fail "$idle_guidance"
 [[ -f "$replacement/$executable" && ! -L "$replacement/$executable" && -x "$replacement/$executable" ]] \
     || fail 'The staged application executable is missing or has lost execute permission.'
+[[ -f "$replacement/$update_helper" && ! -L "$replacement/$update_helper" && -x "$replacement/$update_helper" ]] \
+    || fail 'The staged macOS update helper is missing or has lost execute permission.'
 /usr/bin/codesign --verify --deep --strict "$replacement" 9<&- || fail 'The staged application signature is invalid.'
 bundle_idle "$app" 9<&- || fail "$idle_guidance"
-bundles_match "$identity" "$replacement_identity" || fail "$changed_guidance"
+bundles_match "$identity" "$replacement_identity" && original_assembly_matches "$app" || fail "$changed_guidance"
 
 # The short-lived swap process inherits the lock so a killed shell cannot unlock an in-flight exchange.
 "$files" swap "$app" "$replacement" || fail 'Could not exchange the bundles atomically. Use a writable local Applications folder on a volume that supports atomic exchange, or install the update manually.'
@@ -106,7 +117,8 @@ bundle_idle "$replacement" 9<&- || fail 'The previous application is still in us
 # Launch Services must never inherit the lock descriptor.
 if ! /usr/bin/open -n "$app" 9<&-; then
     if bundle_idle "$app" 9<&- && bundle_idle "$replacement" 9<&- && bundles_match "$replacement_identity" "$identity" \
-        && "$files" swap "$app" "$replacement" && bundles_match "$identity" "$replacement_identity"; then
+        && original_assembly_matches "$replacement" && "$files" swap "$app" "$replacement" \
+        && bundles_match "$identity" "$replacement_identity"; then
         retain_replacement=false
         printf 'Restored the previous application.\n'
         /usr/bin/open "$app" 9<&- || printf 'Open the restored app in Finder.\n' >&2

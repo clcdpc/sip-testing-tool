@@ -211,7 +211,7 @@ public sealed class UpdateService : IDisposable
             (manager, discovery) = createUpdater(sourceRepository);
             manager.EventSynchronizationContext = null;
             manager.RequireAssetChecksum = true;
-            manager.AssetExtensionFilter = isMacOS || OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
+            manager.AssetExtensionFilter = runtimeFolder.StartsWith("linux-", StringComparison.Ordinal) ? ".AppImage" : ".zip";
             if (!isMacOS)
             {
                 manager.InstallUpdateWindowsExeType = UpdatumWindowsExeType.SingleFileApp;
@@ -318,7 +318,17 @@ public sealed class UpdateService : IDisposable
         {
             var name = $"SIP-Testing-Tool_{runtimeFolder}_v{candidate.Version.Value}{updater.AssetExtensionFilter}";
             updater.AssetRegexPattern = (isMacOS ? "(?-i)" : "") + @"\A" + Regex.Escape(name) + @"\z";
-            if (updater.GetCompatibleReleaseAsset(candidate.Release) != null) { return (candidate.Release, true); }
+            var release = candidate.Release;
+            if (updater.GetCompatibleReleaseAsset(release) is not { } asset) { continue; }
+            if (isMacOS)
+            {
+                // Updatum requires GitHub's digest when the selected ZIP is the only asset.
+                release = new Release(release.Url, release.HtmlUrl, release.AssetsUrl, release.UploadUrl, release.Id,
+                    release.NodeId, release.TagName, release.TargetCommitish, release.Name, release.Body, release.Draft,
+                    release.Prerelease, release.CreatedAt, release.PublishedAt, release.Author, release.TarballUrl,
+                    release.ZipballUrl, [asset]);
+            }
+            return (release, true);
         }
         return (null, candidates.Count != 0);
     }

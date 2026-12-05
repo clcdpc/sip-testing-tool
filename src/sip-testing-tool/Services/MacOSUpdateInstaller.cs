@@ -17,7 +17,7 @@ internal static class MacOSUpdateInstaller
     private const string LocationGuidance = "Move the app in Finder to an Applications folder you can write to, reopen it, and try again, or install the update manually.";
     internal const string BundleGuidance = "The installed macOS app is missing, has changed, or could not be identified. Reopen the intended installed app in Finder and check for updates again.";
 
-    internal sealed record InstalledBundle(string Path, string Identity);
+    internal sealed record InstalledBundle(string Path, string Identity, string AssemblyHash);
 
     [SupportedOSPlatform("macos")]
     internal static InstalledBundle? CaptureInstalledBundle(string? executable)
@@ -31,7 +31,9 @@ internal static class MacOSUpdateInstaller
             var parent = PhysicalDirectoryAsync(Path.GetDirectoryName(app)!, timeout.Token).GetAwaiter().GetResult();
             app = Path.Combine(parent, Path.GetFileName(app));
             var identity = ReadIdentityAsync(app, timeout.Token).GetAwaiter().GetResult();
-            return Regex.IsMatch(identity, @"\A-?[0-9]+:[1-9][0-9]*\z") ? new(app, identity) : null;
+            if (!Regex.IsMatch(identity, @"\A-?[0-9]+:[1-9][0-9]*\z")) { return null; }
+            var assemblyHash = ReadAssemblyHashAsync(app, timeout.Token).GetAwaiter().GetResult();
+            return new(app, identity, assemblyHash);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception or OperationCanceledException)
         {
@@ -111,13 +113,12 @@ internal static class MacOSUpdateInstaller
             Directory.Move(appInZip, replacement);
 
             var replacementIdentity = await ReadIdentityAsync(replacement, token).ConfigureAwait(false);
-            const string updateFiles = "sip-update-files";
-            var installedHelper = Path.Combine(app, "Contents", "MacOS", updateFiles);
+            var installedHelper = Path.Combine(app, "Contents", "MacOS", MacOSUpdateBundle.UpdateHelper);
             if (new FileInfo(installedHelper) is not { Exists: true, LinkTarget: null })
             {
                 throw new InvalidDataException("The macOS update helper is missing. Install the update manually.");
             }
-            var stagedHelper = Path.Combine(workspace, updateFiles);
+            var stagedHelper = Path.Combine(workspace, MacOSUpdateBundle.UpdateHelper);
             File.Copy(installedHelper, stagedHelper);
             File.SetUnixFileMode(stagedHelper, PrivateDirectory);
             await RunAsync("/usr/bin/codesign", workspace, "The macOS update helper signature is invalid. Install the update manually.", token,
@@ -136,7 +137,7 @@ internal static class MacOSUpdateInstaller
                 await source.CopyToAsync(output, token).ConfigureAwait(false);
             }
             var info = Command("/bin/bash", parent, script, workspace, app, bundle.Identity, processId.ToString(CultureInfo.InvariantCulture),
-                log, replacementIdentity);
+                log, replacementIdentity, bundle.AssemblyHash);
             info.Environment.Remove("BASH_ENV");
             await RequireOriginalBundleAsync(bundle, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
@@ -200,7 +201,8 @@ internal static class MacOSUpdateInstaller
         {
             var parent = Path.GetDirectoryName(bundle.Path)!;
             if (await PhysicalDirectoryAsync(parent, token).ConfigureAwait(false) == parent
-                && await ReadIdentityAsync(bundle.Path, token).ConfigureAwait(false) == bundle.Identity) { return; }
+                && await ReadIdentityAsync(bundle.Path, token).ConfigureAwait(false) == bundle.Identity
+                && await ReadAssemblyHashAsync(bundle.Path, token).ConfigureAwait(false) == bundle.AssemblyHash) { return; }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
         {
@@ -217,6 +219,12 @@ internal static class MacOSUpdateInstaller
 
     private static async Task<string> ReadIdentityAsync(string app, CancellationToken token) =>
         (await RunAsync("/usr/bin/stat", "/", BundleGuidance, token, "-f", "%d:%i", app).ConfigureAwait(false)).Trim();
+
+    private static async Task<string> ReadAssemblyHashAsync(string app, CancellationToken token)
+    {
+        using var assembly = File.OpenRead(Path.Combine(app, "Contents", "Resources", MacOSUpdateBundle.AssemblyFile));
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(assembly, token).ConfigureAwait(false));
+    }
 
     private static ProcessStartInfo Command(string executable, string directory, params string[] arguments)
     {
