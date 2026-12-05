@@ -4,6 +4,10 @@
 **/obj/
 artifacts/
 deployment/cloudflare/.wrangler/
+deployment/cloudflare/node_modules/
+deployment/cloudflare/.dev.vars*
+deployment/cloudflare/.env*
+deployment/prtg/*.credential
 sip-testing-tool-macos/
 *.user
 *.suo

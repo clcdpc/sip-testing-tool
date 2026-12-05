@@ -16,14 +16,28 @@ Select **Route** when adding each pattern. Routes leave IIS as the origin for un
 
 Cloudflare matches the entire URL, including the query string. The exact routes for `/` and `/download` therefore send requests with query strings through normal IIS routing. The wildcard in `/download/*` covers `/download/` and deeper paths, with or without a query string. Use the platform paths as written, without a trailing slash. [Cloudflare route matching](https://developers.cloudflare.com/workers/configuration/routing/routes/#matching-behavior)
 
-## Manual deployment
+## Deploy the Worker
 
-Record the ClickOnce responses listed below, then deploy with Wrangler from `deployment/cloudflare`. Authenticate in the Cloudflare account that manages `clcohio.org`.
+Use PowerShell 7.4 or later and Node.js 22.12 or later. From `deployment/cloudflare`, run the credential-free tests and the Wrangler 4.171.0 dry run.
 
-```sh
-npx wrangler@4 login
-npx wrangler@4 deploy
+```powershell
+pwsh -File ./Deploy.ps1 -DryRun
 ```
+
+For the first authenticated deployment, generate a fine-grained personal access token named `sip-tool-download-worker`. Select your personal GitHub account as **Resource owner** and **Public repositories (read-only)** for repository access. Leave additional repository and account permissions empty. Select **No expiration** if your policy permits it, or use an allowed lifetime. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) · [GitHub token settings](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+
+1. In the Cloudflare account that manages `clcohio.org`, open **Workers & Pages → sip-tool-downloads → Settings → Variables and Secrets**. Add a variable of type **Secret**, name it `GITHUB_TOKEN`, and paste the token into the value field. Review and approve **Deploy** for this secret change. It deploys a new Worker version immediately. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/#via-the-dashboard)
+2. Run the command below. If prompted, select the Cloudflare account that manages `clcohio.org` or pass `-AccountId` on the command line. Confirm the account and type `DEPLOY` when prompted.
+
+```powershell
+pwsh -File ./Deploy.ps1
+```
+
+The script runs the tests and dry run, signs in with restricted Cloudflare scopes when needed, and checks for the encrypted secret by name. Use the same command for later updates. Wrangler reuses the existing secret.
+
+Before and after deployment and during `-VerifyOnly`, the script checks ClickOnce route isolation with HTTP 200 HEAD responses from `/setup.exe` and `/sip-testing-tool.application`. The Worker tests verify that the configured routes leave ClickOnce paths with IIS. The ClickOnce publishing process validates its manifests and packages.
+
+For routine rotation, update the secret in the dashboard and provision the same replacement on the PRTG probe. Wait at least 10 minutes after replacing the secret for the release metadata cache to expire, then run `pwsh -File ./Deploy.ps1 -VerifyOnly` to verify the production downloads. Run **Scan Now** on the PRTG GitHub token health sensor. Revoke the previous token only after both checks succeed. Revoke a compromised token immediately. [PRTG setup and rotation](../prtg/README.md)
 
 [wrangler.toml](wrangler.toml) configures the three routes, disables workers.dev and version URLs, and provisions the SQLite-backed `ReleaseCooldown` Durable Object. Cloudflare applies the Durable Object configuration during `wrangler deploy`. [Durable Object class exports](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)
 
@@ -31,18 +45,23 @@ In the Cloudflare dashboard, confirm the three routes under **Settings → Domai
 
 ### Verify after deployment
 
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks without deploying. The script verifies that each platform returns HTTP 302 to its exact GitHub asset for the stable tag shown on the landing page. It allows up to four download verification attempts, five seconds apart. If a platform returns HTTP 429 or 503 with `Retry-After`, the script stops and reports when to retry. If HTTP verification fails after Wrangler succeeds, the script reports that the Worker is deployed and gives the verification command.
+
+Complete these checks on production after deployment.
+
 - Open `https://siptool.clcohio.org/` and check the four options, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`.
-- Send a HEAD request with `curl -I` to each of `/download/windows`, `/download/linux`, `/download/mac-arm64` and `/download/mac-x64`. Expect HTTP 302, `Cache-Control: no-store`, and the corresponding versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
+- After the release metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each of `/download/windows`, `/download/linux`, `/download/mac-arm64` and `/download/mac-x64`. Expect HTTP 302, `Cache-Control: no-store`, and the corresponding versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
 - Check that `/download/latest` redirects to the GitHub latest-release page and that an unknown path under `/download/` returns 404.
-- Verify IIS still serves `/setup.exe`, `/sip-testing-tool.application` and a package file under `/Application%20Files/` referenced by the deployment manifest. Compare with their pre-deployment responses and check the deployment provider URL in the manifest.
+- Confirm IIS still serves `/setup.exe` and `/sip-testing-tool.application` with HTTP 200 from HEAD requests.
+- On the actual PRTG probe, use **Scan Now** and confirm both the GitHub token health sensor and the native HTTP v2 download sensor work. [PRTG setup](../prtg/README.md)
 
 ### Rollback
 
-Remove the three Worker routes from **Domains & Routes**. Requests resume normal IIS routing. Recheck the ClickOnce installer, manifest and referenced package file.
+Remove the three Worker routes from **Domains & Routes**. Requests resume normal IIS routing. Recheck the two ClickOnce HEAD URLs.
 
 ## Future releases
 
-Publish a stable GitHub release with the existing versioned names. The Worker discovers it through GitHub's public latest-release API and caches complete, validated metadata for about 10 minutes per Cloudflare data center. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+Publish a stable GitHub release with the existing versioned names. The Worker authenticates to GitHub's latest-release API and caches complete, validated metadata for about 10 minutes per Cloudflare data center. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 
 | Endpoint | Asset |
 | --- | --- |
@@ -53,7 +72,7 @@ Publish a stable GitHub release with the existing versioned names. The Worker di
 
 If GitHub metadata is unavailable, the landing page omits the version and continues to show its links. An unavailable package returns 503 with a GitHub Releases fallback and a retry interval.
 
-GitHub rate-limit responses set a deadline in the Durable Object for the requesting Cloudflare data center. The object keeps the later deadline when responses overlap. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+GitHub rate-limit responses set a deadline under an authenticated Durable Object name for the requesting Cloudflare data center. The object keeps the later deadline when responses overlap. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
 Requests already in flight or handled by another data center can still reach GitHub. If the Durable Object is unavailable, a rate-limited response still reports the wait supplied by GitHub or the 60-second fallback.
 
@@ -61,13 +80,13 @@ The same Worker serves future releases automatically. Update it if the GitHub re
 
 ## Local validation
 
-From this directory, run `npm test` with Node.js 22 or newer. Tests run the Worker and cooldown logic with mocked GitHub responses and storage. The GitHub Actions workflow runs these same tests on Worker changes.
+From this directory, run `npm test` with Node.js 22 or newer and `pwsh -File ./tests/Deploy.Tests.ps1` with PowerShell 7.4 or later. The Worker tests mock GitHub and storage. The deployment tests mock HTTP and Wrangler. GitHub Actions runs both suites and the credential-free Wrangler dry run.
 
-For a native runtime smoke test, start Wrangler locally in one terminal, then run the smoke test from a second terminal in this directory.
+For a credential-free runtime smoke test, use a checkout without local GitHub credentials. Run `npm ci` and start Wrangler in one terminal, then run `npm run test:runtime` in a second terminal in this directory.
 
 ```sh
-npx wrangler@4 dev --local --ip 127.0.0.1 --port 8787
-npm run test:runtime
+npm ci
+npm exec -- wrangler dev --local --ip 127.0.0.1 --port 8787
 ```
 
-The smoke test checks redirects and HTTP behavior without following redirects or requesting GitHub metadata. Dashboard editor previews have limited cache behavior. Verify the production routes on the hostname after deployment. [Cloudflare Cache API availability](https://developers.cloudflare.com/workers/runtime-apis/cache/#background)
+The smoke test confirms redirects, HEAD behavior, and the public landing page and platform responses when the secret is missing. Dashboard editor previews have limited cache behavior. Verify the production routes on the hostname after deployment. [Cloudflare Cache API availability](https://developers.cloudflare.com/workers/runtime-apis/cache/#background)

@@ -9,6 +9,7 @@ const METADATA_KEY = `${SITE}/download/.release-metadata`;
 const REPOSITORY = "https://github.com/clcdpc/sip-testing-tool";
 const RELEASES = `${REPOSITORY}/releases`;
 const LATEST_API = "https://api.github.com/repos/clcdpc/sip-testing-tool/releases/latest";
+const TEST_TOKEN = "fake-worker-test-token";
 const PACKAGES = [
     ["/download/windows", "win-x64", "zip", "Windows", "x64 · ZIP"],
     ["/download/linux", "linux-x64", "AppImage", "Linux", "x64 · AppImage"],
@@ -56,6 +57,7 @@ beforeEach(context => {
     globalThis.caches = { open: async () => cache };
     const objects = new Map();
     env = {
+        GITHUB_TOKEN: TEST_TOKEN,
         RELEASE_COOLDOWN: {
             getByName(colo) {
                 if (!objects.has(colo)) {
@@ -71,7 +73,7 @@ beforeEach(context => {
             },
         },
     };
-    cooldown = env.RELEASE_COOLDOWN.getByName("ORD");
+    cooldown = env.RELEASE_COOLDOWN.getByName("authenticated:ORD");
     globalThis.fetch = async (url, options) => {
         requests.push({ url, options });
         return github(url, options);
@@ -267,9 +269,15 @@ test("HEAD preserves GET status and headers without a response body", async () =
     assert.equal(error.body, null);
 });
 
-test("fetches GitHub's latest endpoint and shares a ten-minute cache across the landing page and all downloads", async () => {
-    await request("/");
-    for (const [path] of PACKAGES) await request(path);
+test("authenticates only to GitHub's latest API and caches metadata without credentials for ten minutes", async () => {
+    github = async () => Response.json({ ...release(), ignored: TEST_TOKEN }, { headers: { "X-Test": TEST_TOKEN } });
+    const landing = await request("/");
+    assert.ok(!(await landing.text()).includes(TEST_TOKEN));
+    for (const [path] of PACKAGES) {
+        const response = await request(path);
+        assert.equal(response.status, 302);
+        assert.ok(!JSON.stringify([...response.headers]).includes(TEST_TOKEN));
+    }
     assert.equal(requests.length, 1);
     const [{ url, options }] = requests;
     assert.equal(url, LATEST_API);
@@ -277,10 +285,72 @@ test("fetches GitHub's latest endpoint and shares a ten-minute cache across the 
     assert.equal(headers.get("Accept"), "application/vnd.github+json");
     assert.equal(headers.get("User-Agent"), "sip-tool-downloads");
     assert.equal(headers.get("X-GitHub-Api-Version"), "2026-03-10");
-    assert.equal(headers.has("Authorization"), false);
+    assert.equal(headers.get("Authorization"), `Bearer ${TEST_TOKEN}`);
     assert.equal(options.redirect, "manual");
     assert.equal(writes.length, 1);
     assert.equal(writes[0].cacheControl, "max-age=600");
+    const cached = entries.get(METADATA_KEY).response;
+    assert.ok(!(await cached.text()).includes(TEST_TOKEN));
+    assert.ok(!JSON.stringify([...cached.headers]).includes(TEST_TOKEN));
+});
+
+test("keeps the landing page and latest link available without a configured token", async () => {
+    delete env.GITHUB_TOKEN;
+    for (const token of [undefined, "", " \t"]) {
+        if (token !== undefined) env.GITHUB_TOKEN = token;
+        assertUnavailable(await request("/download/windows"), 60);
+        const landing = await request("/");
+        assert.equal(landing.status, 200);
+        const page = await landing.text();
+        assert.ok(page.includes(`href="${RELEASES}"`));
+        assert.ok(page.includes(`href="${REPOSITORY}"`));
+        assert.doesNotMatch(page, /Latest stable release/);
+        assertRedirect(await request("/download/latest"), `${RELEASES}/latest`);
+    }
+    assert.equal(requests.length, 0);
+});
+
+test("uses valid cached metadata until expiry when the token is missing or rejected", async () => {
+    const location = release().assets[0].browser_download_url;
+    assertRedirect(await request("/download/windows"), location);
+    delete env.GITHUB_TOKEN;
+    assertRedirect(await request("/download/windows"), location);
+    env.GITHUB_TOKEN = TEST_TOKEN;
+    github = async () => Response.json({ message: TEST_TOKEN }, { status: 401 });
+    assertRedirect(await request("/download/windows"), location);
+    assert.equal(requests.length, 1);
+
+    now += 600_000;
+    const response = await request("/download/windows");
+    assertUnavailable(response, 60);
+    assert.ok(!(await response.text()).includes(TEST_TOKEN));
+    assert.equal(requests.length, 2);
+    assert.equal(writes.length, 1);
+    assert.equal(cooldown.storage.size, 0);
+});
+
+test("does not follow an upstream redirect or send credentials to its destination", async () => {
+    github = async () => new Response(null, { status: 307, headers: { Location: `https://example.invalid/${TEST_TOKEN}` } });
+    const response = await request("/download/windows");
+    assertUnavailable(response, 60);
+    assert.ok(!(await response.text()).includes(TEST_TOKEN));
+    assert.deepEqual(requests.map(({ url }) => url), [LATEST_API]);
+    assert.equal(requests[0].options.redirect, "manual");
+});
+
+test("ignores the old anonymous cooldown and records authenticated rate limits without credentials", async () => {
+    const anonymous = env.RELEASE_COOLDOWN.getByName("ORD");
+    const previousDeadline = now + 3_600_000;
+    anonymous.storage.set("deadline", previousDeadline);
+    github = async () => new Response(TEST_TOKEN, { status: 429, headers: { "Retry-After": "120" } });
+
+    assertUnavailable(await request("/download/windows"), 120);
+    assertUnavailable(await request("/download/windows"), 120);
+    assert.equal(requests.length, 1);
+    assert.equal(new Headers(requests[0].options.headers).get("Authorization"), `Bearer ${TEST_TOKEN}`);
+    assert.deepEqual([...cooldown.storage], [["deadline", now + 120_000]]);
+    assert.deepEqual([...anonymous.storage], [["deadline", previousDeadline]]);
+    assert.equal(writes.length, 0);
 });
 
 test("refreshes an expired or corrupt cache entry", async () => {
@@ -555,6 +625,7 @@ test("configures only the intended routes and keeps ClickOnce requests on the or
     assert.doesNotMatch(config, /^route\s*=|custom_domain\s*=\s*true/m);
     assert.match(config, /^workers_dev = false$/m);
     assert.match(config, /^preview_urls = false$/m);
+    assert.match(config, /^\[secrets\]\r?\nrequired = \["GITHUB_TOKEN"\]$/m);
 
     const isRouted = path => routes.some(pattern => {
         const target = `siptool.clcohio.org${path}`;
