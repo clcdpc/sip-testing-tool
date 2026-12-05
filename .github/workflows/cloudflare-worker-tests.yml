@@ -34,6 +34,11 @@ jobs:
         shell: pwsh
         run: ./Deploy.ps1 -DryRun
 
+      - name: Run deployment script tests
+        working-directory: deployment/cloudflare
+        shell: pwsh
+        run: ./tests/Deploy.Tests.ps1
+
   prtg:
     runs-on: windows-2025
     timeout-minutes: 5

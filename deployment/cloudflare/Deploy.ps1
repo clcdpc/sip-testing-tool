@@ -11,12 +11,12 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 $site = 'https://siptool.clcohio.org'
 
-function Get-SiteResponse([string]$Path, [int]$ExpectedStatus, [string]$Method = 'Head') {
+function Get-SiteResponse([string]$Path, [int]$ExpectedStatus = 0, [string]$Method = 'Head') {
     # PowerShell emits a nonterminating error alongside the first redirect response.
     $response = Invoke-WebRequest -Uri "$site$Path" -Method $Method -MaximumRedirection 0 -SkipHttpErrorCheck `
         -TimeoutSec 10 -ErrorAction SilentlyContinue -ErrorVariable responseErrors
     if (!$response -and $responseErrors) { throw $responseErrors[0] }
-    if ($response.StatusCode -ne $ExpectedStatus) {
+    if ($ExpectedStatus -and $response.StatusCode -ne $ExpectedStatus) {
         throw "$Path returned HTTP $($response.StatusCode). Expected HTTP $ExpectedStatus."
     }
     return $response
@@ -24,36 +24,46 @@ function Get-SiteResponse([string]$Path, [int]$ExpectedStatus, [string]$Method =
 
 function Test-ClickOnceOrigin {
     $null = Get-SiteResponse '/setup.exe' 200
-    $deployment = ([xml](Get-SiteResponse '/sip-testing-tool.application' 200 Get).Content).DocumentElement
-    $manifestPath = ([string]$deployment.dependency.dependentAssembly.codebase).Replace('\', '/')
-    if ($deployment.deployment.deploymentProvider.codebase -cne "$site/sip-testing-tool.application" -or
-        $deployment.deployment.mapFileExtensions -cne 'true' -or
-        $manifestPath -cnotmatch '^Application(?: |%20)Files/sip-testing-tool_[0-9]+(?:_[0-9]+){3}/[A-Za-z0-9_.-]+\.manifest$') {
-        throw 'Unexpected ClickOnce deployment provider or application manifest path.'
-    }
-    $application = ([xml](Get-SiteResponse "/$manifestPath" 200 Get).Content).DocumentElement
-    $launcher = $application.entryPoint.commandLine.file
-    if ($launcher -cnotmatch '^[A-Za-z0-9_.-]+\.exe$') { throw 'Unexpected ClickOnce launcher path.' }
-    $null = Get-SiteResponse ('/' + ($manifestPath -replace '[^/]+$', "$launcher.deploy")) 200
-    Write-Host 'Verified the ClickOnce installer, manifests and launcher package.'
+    $null = Get-SiteResponse '/sip-testing-tool.application' 200
+    Write-Host 'Verified HTTP 200 from the ClickOnce installer and deployment manifest.'
 }
 
 function Test-Production {
     Test-ClickOnceOrigin
+    $stableTag = 'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
+    $assets = [ordered]@{
+        'windows' = 'win-x64_{0}.zip'
+        'linux' = 'linux-x64_{0}.AppImage'
+        'mac-arm64' = 'osx-arm64_{0}.zip'
+        'mac-x64' = 'osx-x64_{0}.zip'
+    }
     for ($attempt = 1; $attempt -le 4; $attempt++) {
+        $retryAfter = $null
         try {
             $landing = Get-SiteResponse '/' 200 Get
-            if (!$landing.Content.Contains('Latest stable release')) { throw 'The landing page has no stable release version.' }
-            foreach ($platform in @('windows', 'linux', 'mac-arm64', 'mac-x64')) {
-                $download = Get-SiteResponse "/download/$platform" 302
-                if (@($download.Headers['Location'])[0] -cnotlike 'https://github.com/clcdpc/sip-testing-tool/releases/download/*') {
-                    throw "The $platform download did not redirect to a SIP Testing Tool release asset."
+            $tag = if ($landing.Content -cmatch "Latest stable release <strong>($stableTag)</strong>") { $Matches[1] }
+            $failure = if (!$tag) { 'The landing page has no stable release version.' }
+            foreach ($platform in $assets.Keys) {
+                $path = "/download/$platform"
+                $download = Get-SiteResponse $path
+                if ($download.StatusCode -in 429, 503 -and
+                    [Net.Http.Headers.RetryConditionHeaderValue]::TryParse(($download.Headers['Retry-After'] -join ', '), [ref]$retryAfter)) {
+                    $when = if ($retryAfter.Date) { "at $($retryAfter.Date.ToString('R'))" } else { "in $($retryAfter.Delta.TotalSeconds) seconds" }
+                    throw "$path returned HTTP $($download.StatusCode) with Retry-After. Retry $when."
+                }
+                $asset = 'SIP-Testing-Tool_' + ($assets[$platform] -f $tag)
+                $expected = "https://github.com/clcdpc/sip-testing-tool/releases/download/$tag/$asset"
+                if ($download.StatusCode -ne 302) {
+                    $failure = "$path returned HTTP $($download.StatusCode). Expected HTTP 302."
+                } elseif ($tag -and (($download.Headers['Location'] -join ', ') -replace '%2b', '+') -cne $expected) {
+                    $failure = "$path did not redirect to $asset in GitHub release $tag."
                 }
             }
+            if ($failure) { throw $failure }
             Write-Host 'Verified the landing page and the four GitHub asset redirects.'
             return
         } catch {
-            if ($attempt -eq 4) { throw }
+            if ($retryAfter -or $attempt -eq 4) { throw }
             Write-Warning "$($_.Exception.Message) Retrying in five seconds."
             Start-Sleep -Seconds 5
         }
@@ -71,13 +81,15 @@ function Get-CloudflareLogin {
 }
 
 if ($DryRun -and $VerifyOnly) { throw 'Choose either DryRun or VerifyOnly.' }
+$verifyAgain = "Run 'pwsh -File ./Deploy.ps1 -VerifyOnly' to retry verification without redeploying."
 if ($VerifyOnly) {
-    Test-Production
+    try { Test-Production } catch { throw "HTTP verification failed. $($_.Exception.Message) $verifyAgain" }
     return
 }
 
 $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
 $savedAccountId = $env:CLOUDFLARE_ACCOUNT_ID
+$failure = 'Pre-deployment checks failed'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $nodeVersion = [version]((& node --version).TrimStart('v'))
@@ -116,9 +128,13 @@ try {
         return
     }
     # A noninteractive Wrangler deploy cannot fall back to a default-scope login.
+    $failure = 'Wrangler deployment failed'
     Invoke-Wrangler deploy | ForEach-Object { Write-Host $_ }
-    Test-Production
+} catch {
+    throw "$failure. $($_.Exception.Message)"
 } finally {
     $env:CLOUDFLARE_ACCOUNT_ID = $savedAccountId
     Pop-Location
 }
+
+try { Test-Production } catch { throw "The Worker is deployed. HTTP verification failed. $($_.Exception.Message) $verifyAgain" }

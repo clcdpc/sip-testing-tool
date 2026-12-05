@@ -33,7 +33,9 @@ For the first authenticated deployment, generate a fine-grained personal access 
 pwsh -File ./Deploy.ps1
 ```
 
-The script runs the tests and dry run, signs in with restricted Cloudflare scopes when needed, checks for the encrypted secret by name, and verifies ClickOnce before and after deployment. It retries the post-deployment download checks up to four attempts. Use the same command for later updates. Wrangler reuses the existing secret.
+The script runs the tests and dry run, signs in with restricted Cloudflare scopes when needed, and checks for the encrypted secret by name. Use the same command for later updates. Wrangler reuses the existing secret.
+
+Before and after deployment and during `-VerifyOnly`, the script checks ClickOnce route isolation with HTTP 200 HEAD responses from `/setup.exe` and `/sip-testing-tool.application`. The Worker tests verify that the configured routes leave ClickOnce paths with IIS. The ClickOnce publishing process validates its manifests and packages.
 
 To replace a revoked or expiring token, update the secret in the dashboard and provision the same replacement on the PRTG probe. Run `pwsh -File ./Deploy.ps1 -VerifyOnly` and **Scan Now** in PRTG. Revoke the old token after the replacement works if it is still active. [PRTG setup and rotation](../prtg/README.md)
 
@@ -43,14 +45,19 @@ In the Cloudflare dashboard, confirm the three routes under **Settings → Domai
 
 ### Verify after deployment
 
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks without deploying. The script verifies that each platform returns HTTP 302 to its exact GitHub asset for the stable tag shown on the landing page. It allows up to four download verification attempts, five seconds apart. If a platform returns HTTP 429 or 503 with `Retry-After`, the script stops and reports when to retry. If HTTP verification fails after Wrangler succeeds, the script reports that the Worker is deployed and gives the verification command.
+
+Complete these checks on production after deployment.
+
 - Open `https://siptool.clcohio.org/` and check the four options, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`.
-- Send a HEAD request with `curl -I` to each of `/download/windows`, `/download/linux`, `/download/mac-arm64` and `/download/mac-x64`. Expect HTTP 302, `Cache-Control: no-store`, and the corresponding versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
+- After the release metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each of `/download/windows`, `/download/linux`, `/download/mac-arm64` and `/download/mac-x64`. Expect HTTP 302, `Cache-Control: no-store`, and the corresponding versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
 - Check that `/download/latest` redirects to the GitHub latest-release page and that an unknown path under `/download/` returns 404.
-- Verify IIS still serves `/setup.exe`, `/sip-testing-tool.application` and a package file under `/Application%20Files/` referenced by the deployment manifest. Compare with their pre-deployment responses and check the deployment provider URL in the manifest.
+- Confirm IIS still serves `/setup.exe` and `/sip-testing-tool.application` with HTTP 200 from HEAD requests.
+- On the actual PRTG probe, use **Scan Now** and confirm both the GitHub token health sensor and the native HTTP v2 download sensor work. [PRTG setup](../prtg/README.md)
 
 ### Rollback
 
-Remove the three Worker routes from **Domains & Routes**. Requests resume normal IIS routing. Recheck the ClickOnce installer, manifest and referenced package file.
+Remove the three Worker routes from **Domains & Routes**. Requests resume normal IIS routing. Recheck the two ClickOnce HEAD URLs.
 
 ## Future releases
 
@@ -73,7 +80,7 @@ The same Worker serves future releases automatically. Update it if the GitHub re
 
 ## Local validation
 
-From this directory, run `npm test` with Node.js 22 or newer. The tests use fake credentials, mocked GitHub responses and mocked storage. The GitHub Actions workflow runs the tests and the credential-free Wrangler dry run.
+From this directory, run `npm test` with Node.js 22 or newer and `pwsh -File ./tests/Deploy.Tests.ps1` with PowerShell 7.4 or later. The Worker tests mock GitHub and storage. The deployment tests mock HTTP and Wrangler. GitHub Actions runs both suites and the credential-free Wrangler dry run.
 
 For a credential-free runtime smoke test, use a checkout without local GitHub credentials. Run `npm ci` and start Wrangler in one terminal, then run `npm run test:runtime` in a second terminal in this directory.
 

@@ -1,0 +1,131 @@
+#Requires -Version 7.4
+$ErrorActionPreference = 'Stop'
+$LASTEXITCODE = 0
+
+$deployScript = Join-Path $PSScriptRoot '../Deploy.ps1'
+$accountId = 'a' * 32
+$secretList = '[{"name":"GITHUB_TOKEN","type":"secret_text"}]'
+$failWrangler = $false
+$expectedSite = 'https://siptool.clcohio.org'
+$release = 'https://github.com/clcdpc/sip-testing-tool/releases/download/v3.0.2%2Bbuild.7'
+$tag = 'v3.0.2+build.7'
+$landingBody = "Latest stable release <strong>$tag</strong>"
+$locations = @{
+    '/download/windows' = "$release/SIP-Testing-Tool_win-x64_$tag.zip"
+    '/download/linux' = "$release/SIP-Testing-Tool_linux-x64_$tag.AppImage"
+    '/download/mac-arm64' = "$release/SIP-Testing-Tool_osx-arm64_v3.0.2%2bbuild.7.zip"
+    '/download/mac-x64' = "$release/SIP-Testing-Tool_osx-x64_$tag.zip"
+}
+$requests = [Collections.Generic.List[string]]::new()
+$commands = [Collections.Generic.List[string]]::new()
+$sleeps = [Collections.Generic.List[int]]::new()
+$clickOnce = [pscustomobject]@{ StatusCode = 200; BodyRead = $false }
+$clickOnce | Add-Member ScriptProperty Content {
+    $this.BodyRead = $true
+    'unread ClickOnce body'
+}
+$overridePath = $null
+
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([uri]$Uri, $Method, $MaximumRedirection = -1, [switch]$SkipHttpErrorCheck, $TimeoutSec)
+
+    $path = $Uri.AbsolutePath
+    $requests.Add("$Method $path")
+    if ($Uri.GetLeftPart([UriPartial]::Authority) -cne $expectedSite -or $MaximumRedirection -ne 0 -or !$SkipHttpErrorCheck) {
+        throw 'Unexpected request options.'
+    }
+    if ($path -eq '/' -and $Method -eq 'Get') { return @{ StatusCode = 200; Content = $landingBody } }
+    if ($Method -ne 'Head') { throw "Expected HEAD for $path." }
+    if ($path -in '/setup.exe', '/sip-testing-tool.application') { return $clickOnce }
+    if ($path -eq $overridePath) { return $overrideResponse }
+    if (!$locations.ContainsKey($path)) { throw "Unexpected path $path." }
+    return @{ StatusCode = 302; Headers = @{ Location = @($locations[$path]) } }
+}
+
+function node { 'v24.0.0' }
+function Read-Host { 'DEPLOY' }
+function Start-Sleep([int]$Seconds) { $sleeps.Add($Seconds) }
+function npm.cmd { npm @args }
+function npm {
+    $command = $args -join ' '
+    $commands.Add($command)
+    switch ($command) {
+        'ci --no-audit --no-fund' { }
+        'test' { }
+        'exec wrangler deploy --dry-run' { }
+        'exec wrangler whoami --json' { '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $accountId + '"}]}' }
+        'exec wrangler secret list --format json' { $secretList }
+        'exec wrangler deploy' { if ($failWrangler) { pwsh -NoProfile -Command 'exit 1' } }
+        default { throw "Unexpected npm command $command." }
+    }
+}
+
+function Assert-DeployFailure([hashtable]$Parameters, [string]$Expected) {
+    $output = [Collections.Generic.List[string]]::new()
+    $message = try { & $deployScript @Parameters *>&1 | ForEach-Object { $output.Add([string]$_) } }
+               catch { $_.Exception.Message }
+    if (!$message -or !$message.Contains($Expected) -or $output.Contains('Verified the landing page and the four GitHub asset redirects.')) {
+        throw "Expected failure containing '$Expected'. Received '$message'."
+    }
+    return $message
+}
+
+& $deployScript -VerifyOnly *> $null
+if ($requests.Count -ne 7 -or $clickOnce.BodyRead -or $commands.Count -or $sleeps.Count) {
+    throw 'VerifyOnly should check ClickOnce with HEAD and verify all four redirects without running Wrangler.'
+}
+
+$verifyOnly = @{ VerifyOnly = $true }
+$overridePath = '/download/windows'
+foreach ($location in @(
+    $locations['/download/linux']
+    ($locations[$overridePath] -replace '/v3\.0\.2%2Bbuild\.7/', '/v3.0.3/')
+    ($locations[$overridePath] -replace '/clcdpc/', '/another-owner/')
+)) {
+    $sleeps.Clear()
+    $overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($location) } }
+    $null = Assert-DeployFailure $verifyOnly "$overridePath did not redirect to SIP-Testing-Tool_win-x64_$tag.zip"
+    if (($sleeps -join ',') -ne '5,5,5') { throw 'Expected the bounded propagation retries.' }
+}
+
+$landingBody = 'Downloads are available on GitHub Releases.'
+$overridePath = '/download/mac-arm64'
+$retryDate = [DateTime]::UtcNow.AddMinutes(2).ToString('R')
+foreach ($case in @(
+    @{ Status = 503; Header = '120'; When = 'in 120 seconds' }
+    @{ Status = 429; Header = $retryDate; When = "at $retryDate" }
+)) {
+    $requests.Clear()
+    $sleeps.Clear()
+    $overrideResponse = @{ StatusCode = $case.Status; Headers = @{ 'Retry-After' = @($case.Header) } }
+    $message = Assert-DeployFailure $verifyOnly "$overridePath returned HTTP $($case.Status) with Retry-After. Retry $($case.When)."
+    if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne 6 -or $sleeps.Count) {
+        throw 'Expected a rate limit to stop verification and report how to retry.'
+    }
+}
+
+$landingBody = "Latest stable release <strong>$tag</strong>"
+$overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @($locations[$overridePath]) } }
+$requests.Clear()
+$deploy = @{ AccountId = $accountId }
+$message = Assert-DeployFailure $deploy 'The Worker is deployed. HTTP verification failed.'
+if (!$message.Contains('Expected HTTP 302.') -or !$message.Contains('Deploy.ps1 -VerifyOnly') -or
+    @($commands -ceq 'exec wrangler deploy').Count -ne 1 -or $clickOnce.BodyRead -or
+    @($requests -ceq 'Head /setup.exe').Count -ne 2 -or @($requests -ceq 'Head /sip-testing-tool.application').Count -ne 2) {
+    throw 'Expected one successful deploy with ClickOnce HEAD checks before and after and guidance to retry verification.'
+}
+
+$commands.Clear()
+$savedSecretList = $secretList
+$secretList = '[]'
+$null = Assert-DeployFailure $deploy 'Pre-deployment checks failed. Add the GITHUB_TOKEN secret'
+if ($commands.Contains('exec wrangler deploy')) { throw 'A missing secret must stop deployment.' }
+
+$secretList = $savedSecretList
+$requests.Clear()
+$failWrangler = $true
+$null = Assert-DeployFailure $deploy 'Wrangler deployment failed.'
+if ($requests.Count -ne 2) { throw 'Expected only the pre-deployment HEAD checks after a Wrangler failure.' }
+
+Write-Output 'Deployment script tests passed.'
