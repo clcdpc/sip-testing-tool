@@ -102,6 +102,10 @@ jobs:
       - name: Statically verify the package and embedded version
         run: ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
 
+      - name: Exercise native macOS bundle updates and recovery
+        if: runner.os == 'macOS'
+        run: ./build/TestMacUpdate.ps1 -RuntimeIdentifier $env:RELEASE_RID
+
       - name: Verify Linux startup with the bundled .NET runtime
         if: runner.os == 'Linux'
         shell: bash

@@ -13,5 +13,8 @@ public static class Program
     }
 
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont().LogToTrace();
+        => BuildAvaloniaApp(static () => new App());
+
+    internal static AppBuilder BuildAvaloniaApp(Func<App> createApp)
+        => AppBuilder.Configure(createApp).UsePlatformDetect().WithInterFont().LogToTrace();
 }

@@ -22,6 +22,8 @@ public sealed class UpdateService : IDisposable
     private readonly Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>> installUpdate;
     private readonly TimeProvider timeProvider;
     private readonly bool supportsUpdates;
+    private readonly string runtimeFolder;
+    private readonly bool isMacOS;
     private readonly ReleaseVersion currentVersion;
     private readonly object sync = new();
     // Applying preferences and handing off to the installer are mutually exclusive.
@@ -41,18 +43,35 @@ public sealed class UpdateService : IDisposable
     internal bool IsClickOnce { get; }
     internal bool CanCheckOnStartup => !IsClickOnce && supportsUpdates && !IsDevelopment;
     private bool IsDevelopment => currentVersion.DisplayValue == "0.0.0-dev";
-    public UpdateService() : this(url => (new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version), GitHubReleaseDiscovery.Client),
-        RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
-        ((OperatingSystem.IsWindows() && EntryApplication.PackagingType == ApplicationPackagingType.DotNetSingleFile)
-         || (OperatingSystem.IsLinux() && EntryApplication.PackagingType == ApplicationPackagingType.LinuxAppImage)), isClickOnce: IsClickOnceDeployment) { }
+    public UpdateService() : this(url => (new UpdatumManager(url, typeof(UpdateService).Assembly.GetName().Version), GitHubReleaseDiscovery.Client)) { }
+
+    internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater)
+        : this(OperatingSystem.IsMacOS() ? MacOSUpdateInstaller.CaptureInstalledBundle(Environment.ProcessPath) : null, createUpdater) { }
+
+    private UpdateService(MacOSUpdateInstaller.InstalledBundle? macBundle,
+        Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater) : this(createUpdater,
+        SupportsDistribution(RuntimeFolder, RuntimeFolder is "win-x64" or "linux-x64" ? EntryApplication.PackagingType : default,
+            macBundle is not null),
+        installUpdate: macBundle is null ? null : (_, asset, token) => MacOSUpdateInstaller.InstallAsync(macBundle, asset, token),
+        isClickOnce: IsClickOnceDeployment) { }
+
+    internal static bool SupportsDistribution(string runtimeFolder, ApplicationPackagingType packaging, bool hasMacBundle) => runtimeFolder switch
+    {
+        "win-x64" => packaging == ApplicationPackagingType.DotNetSingleFile,
+        "linux-x64" => packaging == ApplicationPackagingType.LinuxAppImage,
+        "osx-arm64" or "osx-x64" => hasMacBundle,
+        _ => false
+    };
 
     internal UpdateService(Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater, bool supportsUpdates, string? currentVersion = null,
         Func<UpdatumManager, UpdatumDownloadedAsset, CancellationToken, Task<bool>>? installUpdate = null, TimeProvider? timeProvider = null,
-        bool isClickOnce = false)
+        bool isClickOnce = false, string? runtimeFolder = null)
     {
         this.createUpdater = createUpdater;
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.supportsUpdates = supportsUpdates;
+        this.runtimeFolder = runtimeFolder ?? RuntimeFolder;
+        isMacOS = this.runtimeFolder.StartsWith("osx-", StringComparison.Ordinal);
         IsClickOnce = isClickOnce;
         this.installUpdate = installUpdate ?? ((manager, asset, token) =>
             manager.InstallUpdateAsync(asset, forceTerminate: false, runArguments: null, token));
@@ -74,8 +93,13 @@ public sealed class UpdateService : IDisposable
 
     internal sealed record UpdateState(string Status, bool IsReady = false, bool IsBusy = false);
     public bool IsReady => State.IsReady;
-    public static string RuntimeFolder => (OperatingSystem.IsWindows() ? "win" : "linux")
-        + "-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+    public static string RuntimeFolder => GetRuntimeFolder(
+        OperatingSystem.IsWindows() ? OSPlatform.Windows : OperatingSystem.IsLinux() ? OSPlatform.Linux :
+        OperatingSystem.IsMacOS() ? OSPlatform.OSX : OSPlatform.Create("unsupported"), RuntimeInformation.ProcessArchitecture);
+
+    internal static string GetRuntimeFolder(OSPlatform platform, Architecture architecture)
+        => (platform == OSPlatform.Windows ? "win" : platform == OSPlatform.Linux ? "linux" : platform == OSPlatform.OSX ? "osx" : "unsupported")
+            + "-" + architecture.ToString().ToLowerInvariant();
 
     internal static bool IsClickOnceDeployment => DetectClickOnce(
         Environment.GetEnvironmentVariable("ClickOnce_IsNetworkDeployed"),
@@ -158,7 +182,8 @@ public sealed class UpdateService : IDisposable
             staged = null;
             sourceRepository = repository;
             unavailable = IsDevelopment ? "Updates are disabled for development builds."
-                : !supportsUpdates ? "Updates are available in the portable Windows EXE and Linux AppImage."
+                : !supportsUpdates && isMacOS ? MacOSUpdateInstaller.BundleGuidance
+                : !supportsUpdates ? "Updates require the portable Windows EXE, Linux AppImage, or macOS app bundle."
                 : null;
             if (unavailable != null)
             {
@@ -186,15 +211,18 @@ public sealed class UpdateService : IDisposable
             (manager, discovery) = createUpdater(sourceRepository);
             manager.EventSynchronizationContext = null;
             manager.RequireAssetChecksum = true;
-            manager.AssetExtensionFilter = OperatingSystem.IsWindows() ? ".zip" : ".AppImage";
-            manager.InstallUpdateWindowsExeType = UpdatumWindowsExeType.SingleFileApp;
-            manager.InstallUpdateSingleFileExecutableNameStrategy = UpdatumSingleFileExecutableNameStrategy.CustomName;
-            // Updatum appends the downloaded extension and treats braces as version placeholders.
-            manager.InstallUpdateSingleFileExecutableName = Path.GetFileNameWithoutExtension(EntryApplication.ExecutablePath)
-                ?.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
-            manager.InstallUpdateInjectCustomScript = CreateExitWaitScript(Environment.ProcessId, OperatingSystem.IsWindows());
+            manager.AssetExtensionFilter = runtimeFolder.StartsWith("linux-", StringComparison.Ordinal) ? ".AppImage" : ".zip";
+            if (!isMacOS)
+            {
+                manager.InstallUpdateWindowsExeType = UpdatumWindowsExeType.SingleFileApp;
+                manager.InstallUpdateSingleFileExecutableNameStrategy = UpdatumSingleFileExecutableNameStrategy.CustomName;
+                // Updatum appends the downloaded extension and treats braces as version placeholders.
+                manager.InstallUpdateSingleFileExecutableName = Path.GetFileNameWithoutExtension(EntryApplication.ExecutablePath)
+                    ?.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
+                manager.InstallUpdateInjectCustomScript = CreateExitWaitScript(Environment.ProcessId, OperatingSystem.IsWindows());
+            }
             var releases = await GitHubReleaseDiscovery.GetAllAsync(discovery, sourceRepository, check.Token).ConfigureAwait(false);
-            var release = SelectRelease(manager, releases);
+            var (release, hasNewerRelease) = SelectRelease(manager, releases);
             if (release != null)
             {
                 lock (sync)
@@ -212,7 +240,9 @@ public sealed class UpdateService : IDisposable
                 }
             }
 
-            var result = release is null ? "You have the latest version." : ReadyMessage;
+            var result = release != null ? ReadyMessage : hasNewerRelease
+                ? "A newer release has no compatible update for this installation."
+                : "You have the latest version.";
             lock (sync)
             {
                 CheckIsCurrent(check);
@@ -270,7 +300,7 @@ public sealed class UpdateService : IDisposable
         obsolete?.Manager.Dispose();
     }
 
-    private Release? SelectRelease(UpdatumManager updater, IEnumerable<Release> releases)
+    private (Release? Release, bool HasNewerRelease) SelectRelease(UpdatumManager updater, IEnumerable<Release> releases)
     {
         var candidates = new List<(Release Release, ReleaseVersion Version)>();
         foreach (var release in releases)
@@ -286,11 +316,21 @@ public sealed class UpdateService : IDisposable
         }
         foreach (var candidate in candidates.OrderByDescending(candidate => candidate.Version))
         {
-            var name = $"SIP-Testing-Tool_{RuntimeFolder}_v{candidate.Version.Value}{updater.AssetExtensionFilter}";
-            updater.AssetRegexPattern = @"\A" + Regex.Escape(name) + @"\z";
-            if (updater.GetCompatibleReleaseAsset(candidate.Release) != null) { return candidate.Release; }
+            var name = $"SIP-Testing-Tool_{runtimeFolder}_v{candidate.Version.Value}{updater.AssetExtensionFilter}";
+            updater.AssetRegexPattern = (isMacOS ? "(?-i)" : "") + @"\A" + Regex.Escape(name) + @"\z";
+            var release = candidate.Release;
+            if (updater.GetCompatibleReleaseAsset(release) is not { } asset) { continue; }
+            if (isMacOS)
+            {
+                // Updatum requires GitHub's digest when the selected ZIP is the only asset.
+                release = new Release(release.Url, release.HtmlUrl, release.AssetsUrl, release.UploadUrl, release.Id,
+                    release.NodeId, release.TagName, release.TargetCommitish, release.Name, release.Body, release.Draft,
+                    release.Prerelease, release.CreatedAt, release.PublishedAt, release.Author, release.TarballUrl,
+                    release.ZipballUrl, [asset]);
+            }
+            return (release, true);
         }
-        return null;
+        return (null, candidates.Count != 0);
     }
 
     public Task PrepareRestartAsync() => PrepareRestartAsync(null);
@@ -344,7 +384,7 @@ public sealed class UpdateService : IDisposable
                     {
                         restored = !handedOff && !invalid;
                         if (restored) { staged = ready; }
-                        state = new(restored ? ReadyMessage : "", IsReady: restored);
+                        state = new(isMacOS && !handedOff ? "Could not prepare the update." : restored ? ReadyMessage : "", IsReady: restored);
                     }
                 }
                 if (!restored)

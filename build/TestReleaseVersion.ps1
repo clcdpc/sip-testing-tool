@@ -315,14 +315,16 @@ try {
     if (-not $IsMacOS) {
         foreach ($rid in @('osx-arm64', 'osx-x64')) {
             foreach ($version in @('0.0.0-dev', '3.0.0', '3.0.0-beta.5', '3.0.0-beta.10+build.001')) {
-                foreach ($scenario in @('valid', 'wrong-cpu', 'missing-runtime', 'wrong-bundle-version', 'wrong-application-version')) {
+                foreach ($scenario in @('valid', 'wrong-cpu', 'missing-helper', 'wrong-helper-cpu', 'missing-runtime', 'wrong-bundle-version', 'wrong-application-version')) {
                     $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName "$rid/$version/$scenario")).FullName
                     $asset = Join-Path $output "SIP-Testing-Tool_${rid}_v$version.zip"
                     $cpu = if (($rid -eq 'osx-arm64') -xor ($scenario -eq 'wrong-cpu')) { 0x0c } else { 0x07 }
+                    $helperCpu = if (($rid -eq 'osx-arm64') -xor ($scenario -eq 'wrong-helper-cpu')) { 0x0c } else { 0x07 }
                     $bundleVersion = if ($scenario -eq 'wrong-bundle-version') { '9.9.9' } else { ($version -split '[-+]', 2)[0] }
                     $files = @{
                         'Info.plist' = (Get-Content -LiteralPath (Join-Path $repository 'src/sip-testing-tool/Properties/macOS/Info.plist') -Raw).Replace('__APP_VERSION__', $bundleVersion)
                         'MacOS/sip-testing-tool' = [byte[]]@(0xcf, 0xfa, 0xed, 0xfe, $cpu, 0, 0, 1)
+                        'MacOS/sip-update-files' = [byte[]]@(0xcf, 0xfa, 0xed, 0xfe, $helperCpu, 0, 0, 1)
                         'Resources/app.icns' = 'icon fixture'
                         'Resources/sip-testing-tool.dll' = [IO.File]::ReadAllBytes($assemblies[$version])
                         'Resources/System.Private.CoreLib.dll' = 'runtime fixture'
@@ -333,6 +335,7 @@ try {
                         '_CodeSignature/CodeResources' = 'signature fixture'
                     }
                     if ($scenario -eq 'missing-runtime') { $files.Remove('Resources/System.Private.CoreLib.dll') }
+                    if ($scenario -eq 'missing-helper') { $files.Remove('MacOS/sip-update-files') }
                     if ($scenario -eq 'wrong-application-version') {
                         $different = if ($version -eq '0.0.0-dev') { '3.0.0' } else { '0.0.0-dev' }
                         $files['Resources/sip-testing-tool.dll'] = [IO.File]::ReadAllBytes($assemblies[$different])
