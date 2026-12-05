@@ -703,11 +703,13 @@ public sealed class MacOSUpdateIntegrationTests
         private async Task<int?> FindAppPidAsync()
         {
             if (!File.Exists(Path.Combine(App, Exe))) { return null; }
-            var (exit, output) = await CommandAsync("/usr/sbin/lsof", "-nP", "-w", "-a", "-d", "txt", "-F", "p", "--", Path.Combine(App, Exe));
+            var (exit, output) = await CommandAsync("/usr/sbin/lsof", "-nP", "-w", "-a", "-c", $"/^{MacOSUpdateBundle.Executable}$/",
+                "-d", "txt", "-F", "p", "--", Path.Combine(App, Exe));
             if (exit == 1 && output.Length == 0) { return null; }
             Assert.AreEqual(0, exit, output);
-            var pid = output.Split('\n').Single(field => field.StartsWith('p'));
-            return int.Parse(pid[1..], CultureInfo.InvariantCulture);
+            var pids = output.Split('\n').Where(field => field.StartsWith('p')).Distinct().ToArray();
+            Assert.HasCount(1, pids, output);
+            return int.Parse(pids[0][1..], CultureInfo.InvariantCulture);
         }
 
         internal async Task<Process> WaitForAppAsync()
