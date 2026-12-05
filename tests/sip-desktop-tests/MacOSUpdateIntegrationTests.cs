@@ -474,17 +474,22 @@ public sealed class MacOSUpdateIntegrationTests
         var (workspace, startInfo) = await fixture.StageAsync(parent.Id);
         var stagedApp = fixture.ReplacementAt(workspace);
         var stagedIdentity = Fixture.Identify(stagedApp).Identity;
-        const string pause = ": >\"$workspace/paused\"\nkill -STOP \"$$\"";
+        const string pause = """
+            : >"$workspace/paused"
+            for ((seconds=0; seconds<120; seconds++)); do /bin/sleep 1 9<&-; done
+            fail 'Test checkpoint timed out.'
+            """;
         using var helper = StartWithExchangeFixture(startInfo, command => afterExchange ? $"{command}\n{pause}" : $"{pause}\n{command}");
         try
         {
             await ExitWaitingParentAsync(parent);
+            var checkpoint = Path.Combine(workspace, "paused");
             var watch = Stopwatch.StartNew();
-            while (!File.Exists(Path.Combine(workspace, "paused")) && !helper.HasExited && watch.Elapsed < Deadline)
+            while (!File.Exists(checkpoint) && !helper.HasExited && watch.Elapsed < Deadline)
             {
                 await Task.Delay(100);
             }
-            Assert.IsTrue(File.Exists(Path.Combine(workspace, "paused")), File.ReadAllText(fixture.Log));
+            Assert.IsTrue(File.Exists(checkpoint), File.ReadAllText(fixture.Log));
 
             var installed = Fixture.Identify(fixture.App);
             var retainedIdentity = afterExchange ? fixture.Installation.Identity : stagedIdentity;
