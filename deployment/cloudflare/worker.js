@@ -99,9 +99,9 @@ export class ReleaseCooldown {
     }
 }
 
-async function cooldownDeadline(namespace, colo, proposed = 0) {
+async function cooldownDeadline(namespace, name, proposed = 0) {
     try {
-        const stub = namespace.getByName(colo);
+        const stub = namespace.getByName(name);
         const response = await stub.fetch("https://release-cooldown/", {
             method: "POST",
             body: JSON.stringify(proposed),
@@ -123,9 +123,13 @@ async function latestRelease(request, env, context) {
         // A cache failure is a miss.
     }
 
-    const colo = request.cf?.colo ?? "local";
+    const token = env.GITHUB_TOKEN?.trim();
+    if (!token) return {};
+
+    // Anonymous rate limits belong to the previous Durable Object names.
+    const cooldownName = `authenticated:${request.cf?.colo ?? "local"}`;
     const cooldown = env.RELEASE_COOLDOWN;
-    const cooldownUntil = await cooldownDeadline(cooldown, colo);
+    const cooldownUntil = await cooldownDeadline(cooldown, cooldownName);
     if (cooldownUntil) return { cooldownUntil };
 
     let release;
@@ -133,6 +137,7 @@ async function latestRelease(request, env, context) {
         const upstream = await fetch(RELEASE_API_URL, {
             headers: {
                 Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
                 "User-Agent": "sip-tool-downloads",
                 "X-GitHub-Api-Version": "2026-03-10",
             },
@@ -141,7 +146,7 @@ async function latestRelease(request, env, context) {
             signal: AbortSignal.timeout(UPSTREAM_TIMEOUT),
         });
         const deadline = await rateLimitDeadline(upstream);
-        if (deadline) return { cooldownUntil: await cooldownDeadline(cooldown, colo, deadline) };
+        if (deadline) return { cooldownUntil: await cooldownDeadline(cooldown, cooldownName, deadline) };
         release = await readRelease(upstream);
     } catch {
         return {};

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("local Workers runtime handles redirects, HEAD and an unknown path", async () => {
-    const origin = "http://127.0.0.1:8787";
-    const request = (path, method = "GET") => fetch(`${origin}${path}`, {
-        method,
-        redirect: "manual",
-        signal: AbortSignal.timeout(3000),
-    });
+const origin = "http://127.0.0.1:8787";
+const request = (path, method = "GET") => fetch(`${origin}${path}`, {
+    method,
+    redirect: "manual",
+    signal: AbortSignal.timeout(3000),
+});
 
+test("local Workers runtime handles redirects, HEAD and an unknown path", async () => {
     const alias = await request("/download/index.html");
     assert.equal(alias.status, 302);
     // Wrangler's local proxy can rewrite redirects to the configured hostname.
@@ -21,4 +21,18 @@ test("local Workers runtime handles redirects, HEAD and an unknown path", async 
     assert.equal(latest.body, null);
 
     assert.equal((await request("/download/unknown")).status, 404);
+});
+
+test("local Workers runtime handles an unconfigured GitHub secret", async () => {
+    const platform = await request("/download/windows", "HEAD");
+    assert.equal(platform.status, 503);
+    assert.equal(platform.headers.get("Retry-After"), "60");
+    assert.equal(platform.headers.get("Location"), null);
+
+    const landing = await request("/");
+    assert.equal(landing.status, 200);
+    const page = await landing.text();
+    assert.match(page, /GitHub release notes/);
+    assert.match(page, /Source repository/);
+    assert.doesNotMatch(page, /Latest stable release/);
 });
