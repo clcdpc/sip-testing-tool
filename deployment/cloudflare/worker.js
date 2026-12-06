@@ -189,11 +189,12 @@ function downloadRecommendation(headers) {
     if ((architecture && architecture !== '""' && architecture !== '"x86"' && architecture !== '"arm"') ||
         (bitness && bitness !== '""' && bitness !== '"64"')) return {};
     if (/\b(?:arm(?:v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
-    if (architecture === '"x86"' && /\b(?:aarch64|arm64)\b/i.test(agent)) return {};
+    const arm64Agent = /\b(?:aarch64|arm64)\b/i.test(agent);
+    if (architecture === '"x86"' && arm64Agent) return {};
     const packageArchitecture = { '"x86"': "x64", '"arm"': "ARM64" }[architecture];
     return {
         platform,
-        architecture: packageArchitecture,
+        architecture: packageArchitecture ?? (arm64Agent ? "ARM64" : undefined),
         architectureConfirmed: Boolean(packageArchitecture) && bitness === '"64"',
         needsArchitecture: architecture === null || bitness === null,
     };
@@ -203,8 +204,8 @@ function landingPage(release, { platform, architecture, architectureConfirmed })
     const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
     const recommended = available.filter(download =>
-        download.platform === platform && (isMac || release || architectureConfirmed) &&
-        (!architecture || download.architecture === architecture));
+        download.platform === platform && (!architecture || download.architecture === architecture) &&
+        (release ? assetLocation(release, download) : isMac || architectureConfirmed));
     const title = recommended.length ? `Download for ${platform}` : "";
     const note = isMac
         ? "Choose the chip or processor listed in About This Mac."
