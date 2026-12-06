@@ -27,7 +27,7 @@ Use PowerShell 7.4 or later and Node.js 22.12 or later. Run the following comman
    pwsh -File ./Deploy.ps1
    ```
 
-3. Enter the token at Wrangler's masked prompt when `GITHUB_TOKEN` is missing. Saving the secret can deploy a Worker version immediately. The script then deploys the Worker code. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/#via-wrangler)
+3. Enter the token at Wrangler's masked prompt when `GITHUB_TOKEN` is missing. Saving the secret can deploy a Worker version immediately. For a new Worker, accept Wrangler's creation prompt. The script checks that the new Worker has the secret before deploying the code. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/#via-wrangler)
 
 For subsequent deployments, the same command reuses the stored secret.
 
@@ -57,7 +57,7 @@ For routine rotation, provision the same replacement separately on the PRTG prob
 
 ### Verify after deployment
 
-Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks without deploying. The script verifies that each platform returns HTTP 302 to its exact GitHub asset for the stable tag shown on the landing page. It allows up to four download verification attempts, five seconds apart. If a platform returns HTTP 429 or 503 with `Retry-After`, the script stops and reports when to retry. If HTTP verification fails after Wrangler succeeds, the script reports that the Worker is deployed and gives the verification command.
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks without deploying. The script verifies that each platform returns HTTP 302 to its exact GitHub asset for the stable tag shown on the landing page. It allows up to four download verification attempts, five seconds apart. If the landing page or a platform returns HTTP 429 or 503 with a valid `Retry-After` header, the script stops and reports when to retry. If HTTP verification fails after Wrangler succeeds, the script reports that the Worker is deployed and gives the verification command.
 
 Complete these checks on production after deployment.
 

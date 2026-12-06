@@ -12,11 +12,17 @@ $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 $site = 'https://siptool.clcohio.org'
 
-function Get-SiteResponse([string]$Path, [int]$ExpectedStatus = 0, [string]$Method = 'Head') {
+function Get-SiteResponse([string]$Path, [int]$ExpectedStatus = 0, [string]$Method = 'Head', [ref]$RetryAfter) {
     # PowerShell emits a nonterminating error alongside the first redirect response.
     $response = Invoke-WebRequest -Uri "$site$Path" -Method $Method -MaximumRedirection 0 -SkipHttpErrorCheck `
         -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction SilentlyContinue -ErrorVariable responseErrors
     if (!$response -and $responseErrors) { throw $responseErrors[0] }
+    if ($RetryAfter -and $response.StatusCode -in 429, 503 -and
+        [Net.Http.Headers.RetryConditionHeaderValue]::TryParse(($response.Headers['Retry-After'] -join ', '), $RetryAfter)) {
+        $retry = $RetryAfter.Value
+        $when = if ($retry.Date) { "at $($retry.Date.ToString('R'))" } else { "in $($retry.Delta.TotalSeconds) seconds" }
+        throw "$Path returned HTTP $($response.StatusCode) with Retry-After. Retry $when."
+    }
     if ($ExpectedStatus -and $response.StatusCode -ne $ExpectedStatus) {
         throw "$Path returned HTTP $($response.StatusCode). Expected HTTP $ExpectedStatus."
     }
@@ -41,17 +47,12 @@ function Test-Production {
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         $retryAfter = $null
         try {
-            $landing = Get-SiteResponse '/' 200 Get
+            $landing = Get-SiteResponse '/' 200 Get -RetryAfter ([ref]$retryAfter)
             $tag = if ($landing.Content -cmatch "Latest stable release <strong>($stableTag)</strong>") { $Matches[1] }
             $failure = if (!$tag) { 'The landing page has no stable release version.' }
             foreach ($platform in $assets.Keys) {
                 $path = "/download/$platform"
-                $download = Get-SiteResponse $path
-                if ($download.StatusCode -in 429, 503 -and
-                    [Net.Http.Headers.RetryConditionHeaderValue]::TryParse(($download.Headers['Retry-After'] -join ', '), [ref]$retryAfter)) {
-                    $when = if ($retryAfter.Date) { "at $($retryAfter.Date.ToString('R'))" } else { "in $($retryAfter.Delta.TotalSeconds) seconds" }
-                    throw "$path returned HTTP $($download.StatusCode) with Retry-After. Retry $when."
-                }
+                $download = Get-SiteResponse $path -RetryAfter ([ref]$retryAfter)
                 $asset = 'SIP-Testing-Tool_' + ($assets[$platform] -f $tag)
                 $expected = "https://github.com/clcdpc/sip-testing-tool/releases/download/$tag/$asset"
                 if ($download.StatusCode -ne 302) {
@@ -79,6 +80,24 @@ function Get-CloudflareLogin {
     $PSNativeCommandUseErrorActionPreference = $false
     $identity = Invoke-Wrangler whoami --json 2>$null | Out-String
     if ($LASTEXITCODE -eq 0) { $identity | ConvertFrom-Json }
+}
+
+function Get-GitHubTokenStatus {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = Invoke-Wrangler secret list --format json 2>&1
+    $exitCode = $LASTEXITCODE
+    $stderr = $output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }
+    if ($exitCode -ne 0) {
+        $diagnostic = ($stderr -join "`n") -replace '\x1b\[[0-9;]*m'
+        # Wrangler 4.171.0 reports a missing Worker as a named CLI error.
+        if ($exitCode -eq 1 -and $diagnostic -cmatch '(?m)^(?:X|✘) \[ERROR\] Worker "sip-tool-downloads" not found\.$') {
+            return $null
+        }
+        throw "Wrangler secret list failed with exit code: $exitCode. $($diagnostic.Trim())"
+    }
+    foreach ($line in $stderr) { $Host.UI.WriteErrorLine([string]$line) }
+    $secrets = $output | Where-Object { $_ -is [string] } | Out-String | ConvertFrom-Json
+    return [bool]($secrets | Where-Object { $_.name -ceq 'GITHUB_TOKEN' -and $_.type -ceq 'secret_text' })
 }
 
 if ($DryRun -and $VerifyOnly) { throw 'Choose either DryRun or VerifyOnly.' }
@@ -123,8 +142,7 @@ try {
     if (!$account) { throw 'Choose a Cloudflare account ID available to the current Wrangler login.' }
     $env:CLOUDFLARE_ACCOUNT_ID = $account.id
 
-    $secrets = Invoke-Wrangler secret list --format json | Out-String | ConvertFrom-Json
-    $hasSecret = $secrets | Where-Object { $_.name -ceq 'GITHUB_TOKEN' -and $_.type -ceq 'secret_text' }
+    $hasSecret = Get-GitHubTokenStatus
     $provisionToken = !$hasSecret -or $RotateToken
     Test-ClickOnceOrigin
 
@@ -148,6 +166,10 @@ try {
             Invoke-Wrangler secret put GITHUB_TOKEN
         } finally {
             $env:WRANGLER_LOG_SANITIZE = $savedLogSanitize
+        }
+        # Declining Wrangler's draft creation prompt exits successfully.
+        if ($null -eq $hasSecret -and !(Get-GitHubTokenStatus)) {
+            throw 'GITHUB_TOKEN is missing after Wrangler secret put.'
         }
         $secretStatus = 'GITHUB_TOKEN was saved. '
     }

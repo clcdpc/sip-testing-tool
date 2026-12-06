@@ -6,6 +6,8 @@ if ($IsWindows) { $wranglerPath += '.cmd' }
 $wranglerAvailable = $true
 $testAccountId = 'a' * 32
 $secretList = '[{"name":"GITHUB_TOKEN","type":"secret_text"}]'
+$secretListError = $null
+$secretListAfterPut = $null
 $deploymentAnswer = 'DEPLOY'
 $secretExitCode = 0
 $failWrangler = $false
@@ -40,7 +42,10 @@ function Invoke-WebRequest {
         $TimeoutSec -ne 10 -or $OperationTimeoutSeconds -ne 10) {
         throw 'Unexpected request options.'
     }
-    if ($path -eq '/' -and $Method -eq 'Get') { return @{ StatusCode = 200; Content = $landingBody } }
+    if ($path -eq '/' -and $Method -eq 'Get') {
+        if ($path -eq $overridePath) { return $overrideResponse }
+        return @{ StatusCode = 200; Content = $landingBody }
+    }
     if ($Method -ne 'Head') { throw "Expected HEAD for $path." }
     if ($path -in '/setup.exe', '/sip-testing-tool.application') { return $clickOnce }
     if ($path -eq $overridePath) { return $overrideResponse }
@@ -83,9 +88,20 @@ function Invoke-TestWrangler {
             $global:LASTEXITCODE = 0
             '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $testAccountId + '"}]}'
         }
-        'secret list --format json' { $secretList }
+        'secret list --format json' {
+            $global:LASTEXITCODE = 0
+            if ($secretListAfterPut -and $commands.Contains('wrangler secret put GITHUB_TOKEN')) {
+                $secretListAfterPut
+            } elseif ($secretListError) {
+                $global:LASTEXITCODE = 1
+                Write-Error $secretListError -ErrorAction Continue
+            } else {
+                $secretList
+            }
+        }
         'secret put GITHUB_TOKEN' {
             if ($env:WRANGLER_LOG_SANITIZE -cne 'true') { throw 'Expected Wrangler log sanitization during secret entry.' }
+            $global:LASTEXITCODE = 0
             if ($secretExitCode) { pwsh -NoProfile -Command "exit $secretExitCode" }
         }
         'deploy' { if ($failWrangler) { pwsh -NoProfile -Command 'exit 1' } }
@@ -123,22 +139,34 @@ foreach ($location in @(
 }
 
 $landingBody = 'Downloads are available on GitHub Releases.'
-$overridePath = '/download/mac-arm64'
 $retryDate = [DateTime]::UtcNow.AddMinutes(2).ToString('R')
-foreach ($case in @(
-    @{ Status = 503; Header = '120'; When = 'in 120 seconds' }
-    @{ Status = 429; Header = $retryDate; When = "at $retryDate" }
-)) {
-    $requests.Clear()
-    $sleeps.Clear()
-    $overrideResponse = @{ StatusCode = $case.Status; Headers = @{ 'Retry-After' = @($case.Header) } }
-    $message = Assert-DeployFailure $verifyOnly "$overridePath returned HTTP $($case.Status) with Retry-After. Retry $($case.When)."
-    if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne 6 -or $sleeps.Count) {
-        throw 'Expected a rate limit to stop verification and report how to retry.'
+foreach ($overridePath in '/', '/download/mac-arm64') {
+    $requestCount = if ($overridePath -eq '/') { 3 } else { 6 }
+    foreach ($case in @(
+        @{ Status = 503; Header = '120'; When = 'in 120 seconds' }
+        @{ Status = 429; Header = $retryDate; When = "at $retryDate" }
+    )) {
+        $requests.Clear()
+        $sleeps.Clear()
+        $overrideResponse = @{ StatusCode = $case.Status; Headers = @{ 'Retry-After' = @($case.Header) } }
+        $message = Assert-DeployFailure $verifyOnly "$overridePath returned HTTP $($case.Status) with Retry-After. Retry $($case.When)."
+        if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne $requestCount -or $sleeps.Count) {
+            throw "Expected a rate limit on $overridePath to stop verification and report how to retry."
+        }
     }
 }
 
+$overridePath = '/'
+$overrideResponse = @{ StatusCode = 503; Headers = @{ 'Retry-After' = @('invalid') } }
+$requests.Clear()
+$sleeps.Clear()
+$message = Assert-DeployFailure $verifyOnly '/ returned HTTP 503. Expected HTTP 200.'
+if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne 6 -or ($sleeps -join ',') -ne '5,5,5') {
+    throw 'Expected bounded retries when the landing page has no usable Retry-After.'
+}
+
 $landingBody = "Latest stable release <strong>$tag</strong>"
+$overridePath = '/download/mac-arm64'
 $overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @($locations[$overridePath]) } }
 $requests.Clear()
 $deploy = @{ AccountId = $testAccountId }
@@ -163,20 +191,26 @@ if (!$message.Contains('Deploy.ps1 -VerifyOnly')) { throw 'Expected guidance to 
 
 $overridePath = $null
 $savedSecretList = $secretList
-$beforeConfirmation = 'ci --include=dev --no-audit --no-fund|test|wrangler deploy --dry-run|wrangler whoami --json|wrangler secret list --format json'
+$listSecrets = 'wrangler secret list --format json'
+$beforeConfirmation = "ci --include=dev --no-audit --no-fund|test|wrangler deploy --dry-run|wrangler whoami --json|$listSecrets"
 $secretPut = 'wrangler secret put GITHUB_TOKEN'
+$workerNotFound = "`e[31mX [ERROR]`e[0m `e[1mWorker `"sip-tool-downloads`" not found.`e[0m"
 foreach ($case in @(
     @{ Secrets = '[]'; Parameters = $deploy; Action = 'create the required' }
     @{ Secrets = $savedSecretList; Parameters = $rotate; Action = 'replace the existing' }
     @{ Secrets = '[]'; Parameters = $rotate; Action = 'create the required' }
+    @{ ListError = $workerNotFound; Parameters = $deploy; Action = 'create the required' }
 )) {
     $secretList = $case.Secrets
+    $secretListError = $case.ListError
+    $secretListAfterPut = if ($secretListError) { $savedSecretList }
+    $provisioningCommands = if ($secretListError) { "$secretPut|$listSecrets" } else { $secretPut }
     $commands.Clear()
     $requests.Clear()
     $prompts.Clear()
     $parameters = $case.Parameters
     $output = & $deployScript @parameters *>&1
-    if (($commands -join '|') -cne "$beforeConfirmation|confirm|$secretPut|wrangler deploy" -or
+    if (($commands -join '|') -cne "$beforeConfirmation|confirm|$provisioningCommands|wrangler deploy" -or
         $prompts[0] -cnotlike "Type DEPLOY* and $($case.Action) GITHUB_TOKEN secret" -or
         ($output -join ' ') -cnotlike '*Saving it can deploy a Worker version immediately.*' -or $requests.Count -ne 9) {
         throw "Expected to $($case.Action) secret after DEPLOY and then deploy and verify the Worker."
@@ -191,6 +225,28 @@ foreach ($case in @(
         throw 'Cancelling deployment must stop before any secret or Worker changes.'
     }
 }
+
+$secretListError = $workerNotFound
+foreach ($secretListAfterPut in $null, '[]') {
+    $commands.Clear()
+    $requests.Clear()
+    $message = Assert-DeployFailure $deploy 'GITHUB_TOKEN provisioning failed or was cancelled. GITHUB_TOKEN is missing after Wrangler secret put.'
+    if (($commands -join '|') -cne "$beforeConfirmation|confirm|$secretPut|$listSecrets" -or $requests.Count -ne 2) {
+        throw 'A successful secret put exit without the required secret must stop deployment.'
+    }
+}
+$secretListAfterPut = $null
+
+foreach ($secretListError in 'X [ERROR] Authentication error [code: 10000]', 'X [ERROR] Permission denied.',
+    'X [ERROR] fetch failed', 'X [ERROR] Worker "another-worker" not found.') {
+    $commands.Clear()
+    $requests.Clear()
+    $message = Assert-DeployFailure $deploy 'Pre-deployment checks failed. Wrangler secret list failed'
+    if (!$message.Contains($secretListError) -or ($commands -join '|') -cne $beforeConfirmation -or $requests.Count) {
+        throw 'Secret list failures must stop before confirmation and report the diagnostic.'
+    }
+}
+$secretListError = $null
 
 $secretList = '[]'
 foreach ($secretExitCode in 1, 130) {
