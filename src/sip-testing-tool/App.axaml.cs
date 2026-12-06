@@ -12,10 +12,15 @@ namespace Clc.Sip.Desktop;
 public partial class App : Application
 {
     private readonly UpdateService? updates;
+    private readonly SettingsStore? settings;
 
     public App() { }
 
-    internal App(UpdateService updates) => this.updates = updates;
+    internal App(UpdateService updates, SettingsStore? settings = null)
+    {
+        this.updates = updates;
+        this.settings = settings;
+    }
 
     public override void Initialize()
     {
@@ -30,7 +35,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var model = new MainWindowViewModel(updates: updates);
+            var model = new MainWindowViewModel(settingsStore: settings, updates: updates);
             model.RestartRequested += () => desktop.Shutdown();
             desktop.MainWindow = new MainWindow { DataContext = model };
             desktop.MainWindow.Opened += async (_, _) => await model.InitializeAsync();

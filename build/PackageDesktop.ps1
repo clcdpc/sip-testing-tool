@@ -1,31 +1,35 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')][string]$RuntimeIdentifier,
+    [Parameter(Mandatory)][string]$RuntimeIdentifier,
     [Parameter(Mandatory)][string]$PublishDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$Version
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseArchitecture.ps1')
 $null = Get-DesktopReleaseVersion -Version $Version
+if ($RuntimeIdentifier -cnotin $DesktopReleaseExtensions.Keys) { throw "Unsupported desktop runtime identifier: $RuntimeIdentifier" }
 $publishPath = (Resolve-Path -LiteralPath $PublishDirectory).Path
-$application = if ($RuntimeIdentifier -eq 'win-x64') { 'sip-testing-tool.exe' } else { 'sip-testing-tool.dll' }
+$windowsZip = $RuntimeIdentifier -like 'win-*'
+$application = if ($windowsZip) { 'sip-testing-tool.exe' } else { 'sip-testing-tool.dll' }
 Assert-DesktopApplicationVersion -ApplicationPath (Join-Path $publishPath $application) -Version $Version
 $outputPath = [IO.Path]::GetFullPath($OutputDirectory)
 if ($outputPath.TrimEnd([IO.Path]::DirectorySeparatorChar) -eq $publishPath.TrimEnd([IO.Path]::DirectorySeparatorChar)) {
     throw 'Keep the package destination separate from the publish directory.'
 }
-if ($RuntimeIdentifier -eq 'win-x64') {
+if ($windowsZip) {
     foreach ($runtimeFile in @('System.Private.CoreLib.dll', 'coreclr.dll', 'libcoreclr.so', 'hostfxr.dll', 'libhostfxr.so')) {
         if (Test-Path -LiteralPath (Join-Path $publishPath $runtimeFile)) { throw "Bundled .NET runtime: $runtimeFile" }
     }
 }
 [IO.Directory]::CreateDirectory($outputPath) | Out-Null
 $baseName = "SIP-Testing-Tool_${RuntimeIdentifier}_v$Version"
-if ($RuntimeIdentifier -eq 'win-x64') {
+if ($windowsZip) {
     $files = @(Get-ChildItem -LiteralPath $publishPath -Recurse -File)
     if ($files.Count -ne 1 -or $files[0].Name -cne 'sip-testing-tool.exe') {
         throw 'The Windows publish directory must contain exactly the single-file sip-testing-tool.exe.'
     }
+    Assert-WindowsAppHostArchitecture -Path $files[0].FullName -RuntimeIdentifier $RuntimeIdentifier
     $asset = Join-Path $outputPath "$baseName.zip"
     $temporaryAsset = Join-Path $outputPath (".package-" + [Guid]::NewGuid().ToString('N') + '.zip')
     try {
@@ -65,12 +69,12 @@ if ($RuntimeIdentifier -eq 'win-x64') {
         $scratch.Delete($true)
     }
 } else {
-    & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory $publishPath
+    & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory $publishPath -RuntimeIdentifier $RuntimeIdentifier
     if (-not $IsLinux) { throw 'AppImage packaging requires Linux.' }
     $asset = Join-Path $outputPath "$baseName.AppImage"
-    $temporaryAsset = Join-Path $outputPath (".package-" + [Guid]::NewGuid().ToString('N') + '.AppImage')
+    $temporaryAsset = Join-Path $outputPath (".package-$RuntimeIdentifier-" + [Guid]::NewGuid().ToString('N') + '.AppImage')
     try {
-        & bash (Join-Path $PSScriptRoot 'PackageAppImage.sh') $publishPath $temporaryAsset $Version
+        & bash (Join-Path $PSScriptRoot 'PackageAppImage.sh') $publishPath $temporaryAsset $Version $RuntimeIdentifier
         if ($LASTEXITCODE -ne 0) { throw 'AppImage packaging failed.' }
         [IO.File]::Move($temporaryAsset, $asset, $true)
     } finally { [IO.File]::Delete($temporaryAsset) }

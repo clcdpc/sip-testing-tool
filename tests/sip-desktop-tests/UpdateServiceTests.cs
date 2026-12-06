@@ -84,8 +84,12 @@ public sealed class UpdateServiceTests
 
     [TestMethod]
     [DataRow("windows", Architecture.X64, "win-x64", ApplicationPackagingType.DotNetSingleFile, false, true)]
+    [DataRow("windows", Architecture.Arm64, "win-arm64", ApplicationPackagingType.DotNetSingleFile, false, true)]
+    [DataRow("windows", Architecture.Arm64, "win-arm64", ApplicationPackagingType.None, false, false)]
     [DataRow("linux", Architecture.X64, "linux-x64", ApplicationPackagingType.LinuxAppImage, false, true)]
-    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.LinuxAppImage, false, false)]
+    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.LinuxAppImage, false, true)]
+    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.None, false, false)]
+    [DataRow("linux", Architecture.Arm, "linux-arm", ApplicationPackagingType.LinuxAppImage, false, false)]
     [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, true, true)]
     [DataRow("osx", Architecture.X64, "osx-x64", ApplicationPackagingType.None, true, true)]
     [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, false, false)]
@@ -158,9 +162,29 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow("win-arm64", "win-x64", ".zip")]
+    [DataRow("win-x64", "win-arm64", ".zip")]
+    [DataRow("linux-arm64", "linux-x64", ".AppImage")]
+    [DataRow("linux-x64", "linux-arm64", ".AppImage")]
+    public async Task PortableUpdateSelectsTheMatchingProcessArchitecture(string rid, string otherRid, string extension)
+    {
+        using var fixture = new UpdateFixture(runtimeFolder: rid, releases:
+        [
+            new("3.0.2", Rid: otherRid),
+            new("3.0.1", OtherRid: otherRid)
+        ]);
+        using var updates = fixture.CreateService();
+        await updates.CheckAndDownloadAsync();
+        Assert.AreEqual($"/SIP-Testing-Tool_{rid}_v3.0.1{extension}", fixture.DownloadUri!.AbsolutePath);
+        Assert.IsTrue(updates.IsReady && fixture.Download!.IsChecksumVerified);
+    }
+
+    [TestMethod]
+    [DataRow("win-arm64", "win-x64")]
+    [DataRow("linux-arm64", "linux-x64")]
     [DataRow("osx-arm64", "osx-x64")]
     [DataRow("osx-x64", "osx-arm64")]
-    public async Task MacDoesNotFallBackToTheOtherArchitecture(string rid, string otherRid)
+    public async Task UpdaterDoesNotFallBackToTheOtherArchitecture(string rid, string otherRid)
     {
         using var fixture = new UpdateFixture(runtimeFolder: rid, releases: [new("99.0.0", Rid: otherRid)]);
         using var updates = fixture.CreateService();
@@ -612,7 +636,7 @@ public sealed class UpdateServiceTests
 
     // Exercise the released Updatum client, with GitHub and download transport replaced locally.
     internal sealed record ReleaseSpec(string Version, bool Draft = false, bool Prerelease = false,
-        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null, int PublishedDay = 1);
+        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null, int PublishedDay = 1, string? OtherRid = null);
 
     internal sealed class PhaseGate
     {
@@ -701,6 +725,10 @@ public sealed class UpdateServiceTests
                 + (runtimeFolder.StartsWith("linux-", StringComparison.Ordinal) ? ".AppImage" : ".zip");
             var tag = release.Tag ?? "v" + release.Version;
             var assets = new List<object> { Asset(name, id, payload.Length) };
+            if (release.OtherRid is { } otherRid)
+            {
+                assets.Insert(0, Asset(name.Replace($"_{runtimeFolder}_", $"_{otherRid}_", StringComparison.Ordinal), id + 2000, payload.Length));
+            }
             if (sidecar != null) { assets.Add(Asset(name + ".sha256", id + 1000, 80)); }
             return new
             {

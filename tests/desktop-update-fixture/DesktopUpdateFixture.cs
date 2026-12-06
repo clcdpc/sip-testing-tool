@@ -4,20 +4,43 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia;
+using Avalonia.Threading;
 using Clc.Sip.Desktop.Services;
 using Clc.Sip.Desktop.ViewModels;
 using Octokit;
 using Octokit.Internal;
+using StageKit.Runtime;
 using StageKit.Updatum;
 
 namespace Clc.Sip.Desktop.Tests;
 
-// Compiled into the old native test fixture only.
-internal static class MacOSUpdateFixture
+// Compiled only into native update fixtures.
+internal static class DesktopUpdateFixture
 {
     [STAThread]
     public static void Main(string[] args)
     {
+        var relaunch = Environment.GetEnvironmentVariable("SIP_PORTABLE_UPDATE_REPORT");
+        var settings = relaunch is null ? null : new SettingsStore(Path.ChangeExtension(relaunch, ".settings.json"));
+        if (relaunch is not null && ReleaseVersion.Current.DisplayValue == "0.0.0-dev")
+        {
+            using var relaunched = new UpdateService();
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            var opened = false;
+            var relaunchExit = Program.BuildAvaloniaApp(() => new App(relaunched, settings)).StartWithClassicDesktopLifetime([], desktop =>
+            {
+                desktop.Startup += (_, _) => desktop.MainWindow!.Opened += (_, _) =>
+                {
+                    opened = true;
+                    Dispatcher.UIThread.Post(() => desktop.Shutdown());
+                };
+            });
+            if (!opened || relaunchExit != 0) { throw new InvalidOperationException("The updated application did not open its window."); }
+            File.WriteAllText(relaunch + ".tmp", $"{Environment.ProcessId}:{UpdateService.RuntimeFolder}:{ReleaseVersion.Current.DisplayValue}:{EntryApplication.PackagingType}");
+            File.Move(relaunch + ".tmp", relaunch);
+            return;
+        }
+
         if (args.Length != 2)
         {
             Program.Main(args);
@@ -32,7 +55,7 @@ internal static class MacOSUpdateFixture
         using var metadata = new HttpClientAdapter(() => transport);
         using var updates = new UpdateService(repository =>
         {
-            var client = new GitHubClient(new Connection(new ProductHeaderValue("SipMacUpdateFixture"), metadata));
+            var client = new GitHubClient(new Connection(new ProductHeaderValue("SipDesktopUpdateFixture"), metadata));
             var parts = new Uri(repository).AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var constructor = typeof(UpdatumManager).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic,
                 null, [typeof(string), typeof(string), typeof(GitHubClient)], null)!;
@@ -42,7 +65,7 @@ internal static class MacOSUpdateFixture
         });
 
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        var exit = Program.BuildAvaloniaApp(() => new App(updates)).StartWithClassicDesktopLifetime([], desktop =>
+        var exit = Program.BuildAvaloniaApp(() => new App(updates, settings)).StartWithClassicDesktopLifetime([], desktop =>
         {
             desktop.Startup += (_, _) => desktop.MainWindow!.Opened += async (_, _) =>
             {

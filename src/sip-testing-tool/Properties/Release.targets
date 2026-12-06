@@ -84,15 +84,15 @@
   <Target Name="StageDesktopPublish" BeforeTargets="PrepareForPublish" DependsOnTargets="ResolveReleasePublishPaths" Condition="'$(CreateDesktopPackage)' == 'true'">
     <Error Condition="'$(ReleaseOutputDir)' == '$(ReleaseStagingDir)'" Text="The release destination must be different from the application staging folder." />
     <Error Condition="'$(Configuration)' != 'Release'" Text="Desktop releases must use Release configuration." />
-    <Error Condition="'$(RuntimeIdentifier)' == 'win-x64' and '$(SelfContained)' != 'false'" Text="Windows releases must exclude the .NET runtime (SelfContained=false)." />
-    <Error Condition="'$(RuntimeIdentifier)' == 'linux-x64' and ('$(SelfContained)' != 'true' or '$(UseAppHost)' != 'true' or '$(PublishSingleFile)' != 'false' or '$(PublishTrimmed)' != 'false' or '$(PublishReadyToRun)' != 'false' or '$(PublishAot)' == 'true')" Text="Linux releases must include the .NET runtime and native apphost, without single-file publishing, trimming, ReadyToRun or Native AOT." />
-    <Error Condition="'$(RuntimeIdentifier)' != 'win-x64' and '$(RuntimeIdentifier)' != 'linux-x64'" Text="Choose Windows-Zip or Linux-AppImage." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^(win|linux)-(x64|arm64)$'))" Text="Choose a Windows ZIP or Linux AppImage publish profile for x64 or ARM64." />
+    <Error Condition="$(RuntimeIdentifier.StartsWith('win-')) and ('$(SelfContained)' != 'false' or '$(PublishSingleFile)' != 'true' or '$(IncludeNativeLibrariesForSelfExtract)' != 'true' or '$(PublishTrimmed)' != 'false' or '$(PublishReadyToRun)' != 'false' or '$(PublishAot)' == 'true')" Text="Windows releases must use framework-dependent single-file publishing with native library extraction, without trimming, ReadyToRun or Native AOT." />
+    <Error Condition="$(RuntimeIdentifier.StartsWith('linux-')) and ('$(SelfContained)' != 'true' or '$(UseAppHost)' != 'true' or '$(PublishSingleFile)' != 'false' or '$(PublishTrimmed)' != 'false' or '$(PublishReadyToRun)' != 'false' or '$(PublishAot)' == 'true')" Text="Linux releases must include the .NET runtime and native apphost, without single-file publishing, trimming, ReadyToRun or Native AOT." />
     <PropertyGroup>
       <PublishDir>$(ReleaseStagingDir)</PublishDir>
     </PropertyGroup>
   </Target>
-  <Target Name="CheckAppImagePackagingPrerequisites" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(CreateDesktopPackage)' == 'true' and '$(RuntimeIdentifier)' == 'linux-x64'">
-    <Exec Command="bash &quot;$(SipRepositoryDirectory)build/PackageAppImage.sh&quot; --check-prerequisites" />
+  <Target Name="CheckAppImagePackagingPrerequisites" BeforeTargets="PrepareForBuild;PrepareForPublish" Condition="'$(CreateDesktopPackage)' == 'true' and $(RuntimeIdentifier.StartsWith('linux-'))">
+    <Exec Command="bash &quot;$(SipRepositoryDirectory)build/PackageAppImage.sh&quot; --check-prerequisites &quot;$(RuntimeIdentifier)&quot;" />
   </Target>
   <Target Name="PackageDesktopRelease" AfterTargets="Publish" DependsOnTargets="ResolveReleasePublishPaths" Condition="'$(CreateDesktopPackage)' == 'true'">
     <!-- Appending a dot keeps a trailing Windows slash from escaping a closing quote. -->

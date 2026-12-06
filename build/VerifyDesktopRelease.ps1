@@ -2,17 +2,19 @@
 [CmdletBinding(DefaultParameterSetName = 'Package')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Package')][string]$Directory,
-    [Parameter(Mandatory, ParameterSetName = 'Package')][ValidateSet('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')][string]$RuntimeIdentifier,
+    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$RuntimeIdentifier,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory, ParameterSetName = 'Application')][string]$ApplicationPath
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+. (Join-Path $PSScriptRoot 'ReleaseArchitecture.ps1')
 $null = Get-DesktopReleaseVersion -Version $Version
 if ($PSCmdlet.ParameterSetName -eq 'Application') {
     Assert-DesktopApplicationVersion -ApplicationPath $ApplicationPath -Version $Version
     return
 }
+if ($RuntimeIdentifier -cnotin $DesktopReleaseExtensions.Keys) { throw "Unsupported desktop runtime identifier: $RuntimeIdentifier" }
 
 function Assert-ArchiveApplication {
     param([IO.Compression.ZipArchiveEntry]$Entry, [switch]$WindowsExecutable)
@@ -21,17 +23,7 @@ function Assert-ArchiveApplication {
     try {
         [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $path)
         if ($WindowsExecutable) {
-            Add-Type -AssemblyName System.Reflection.Metadata
-            $stream = [IO.File]::OpenRead($path)
-            try {
-                $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
-                try {
-                    if ($null -eq $pe.PEHeaders.PEHeader -or
-                        $pe.PEHeaders.CoffHeader.Machine -ne [System.Reflection.PortableExecutable.Machine]::Amd64) {
-                        throw 'The Windows ZIP must contain a Windows x64 PE executable.'
-                    }
-                } finally { $pe.Dispose() }
-            } finally { $stream.Dispose() }
+            Assert-WindowsAppHostArchitecture -Path $path -RuntimeIdentifier $RuntimeIdentifier
         }
         # Windows reads the native apphost's version resource before upload.
         if (-not $WindowsExecutable -or $IsWindows) {
@@ -43,7 +35,7 @@ function Assert-ArchiveApplication {
     }
 }
 
-$extension = if ($RuntimeIdentifier -eq 'linux-x64') { 'AppImage' } else { 'zip' }
+$extension = $DesktopReleaseExtensions[$RuntimeIdentifier]
 $name = "SIP-Testing-Tool_${RuntimeIdentifier}_v$Version.$extension"
 $files = @(Get-ChildItem -LiteralPath $Directory -Force)
 if ($files.Count -ne 1 -or $files[0].Name -cne $name -or $files[0].PSIsContainer -or
@@ -52,7 +44,7 @@ if ($files.Count -ne 1 -or $files[0].Name -cne $name -or $files[0].PSIsContainer
 }
 $asset = [IO.Path]::GetFullPath((Join-Path $Directory $name))
 if ((Get-Item -LiteralPath $asset).Length -eq 0) { throw 'The release download is empty.' }
-if ($RuntimeIdentifier -eq 'win-x64') {
+if ($RuntimeIdentifier -like 'win-*') {
     $zip = [IO.Compression.ZipFile]::OpenRead($asset)
     try {
         if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'sip-testing-tool.exe' -or $zip.Entries[0].Length -eq 0) {
@@ -123,10 +115,9 @@ if ($RuntimeIdentifier -eq 'win-x64') {
     try {
         $header = [byte[]]::new(64)
         $stream.ReadExactly($header)
-        if ($header[0] -ne 0x7f -or [Text.Encoding]::ASCII.GetString($header, 1, 3) -cne 'ELF' -or
-            $header[4] -ne 2 -or $header[5] -ne 1 -or [BitConverter]::ToUInt16($header, 18) -ne 62 -or
-            $header[8] -ne 0x41 -or $header[9] -ne 0x49 -or $header[10] -ne 2) {
-            throw 'The Linux download is not a type 2 x64 AppImage.'
+        Assert-LinuxElfArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name 'AppImage runtime'
+        if ($header[8] -ne 0x41 -or $header[9] -ne 0x49 -or $header[10] -ne 2) {
+            throw 'The Linux download is not a type 2 AppImage.'
         }
         # The pinned type 2 runtime starts SquashFS after the ELF section table or last section.
         $table = [BitConverter]::ToUInt64($header, 40)
@@ -167,7 +158,7 @@ if ($RuntimeIdentifier -eq 'win-x64') {
                     if ($LASTEXITCODE -ne 0) { throw "Expected a regular AppImage file: $path" }
                 }
             }
-            & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory (Join-Path $appDir 'usr/bin') -RejectSymbolicLinks
+            & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory (Join-Path $appDir 'usr/bin') -RuntimeIdentifier $RuntimeIdentifier -RejectSymbolicLinks
             foreach ($executable in @('AppRun', 'usr/bin/sip-testing-tool')) {
                 $mode = [IO.File]::GetUnixFileMode((Join-Path $appDir $executable))
                 if (($mode -band [IO.UnixFileMode]::UserExecute) -eq 0) {

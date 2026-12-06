@@ -61,7 +61,7 @@ function Assert-InvalidPackageFiles {
     $package = @(Get-ChildItem -LiteralPath $ValidDirectory -File)
     if ($package.Count -ne 1 -or $package[0].Extension -eq '.sha256') { throw 'Packaging must produce exactly one package without a sidecar.' }
     $scenarios = @('missing', 'empty', 'malformed', 'wrong-name', 'extra-sidecar', 'extra-hidden-file')
-    if ($RuntimeIdentifier -eq 'win-x64') { $scenarios += 'invalid-windows-exe' }
+    if ($RuntimeIdentifier -like 'win-*') { $scenarios += 'invalid-windows-exe' }
     foreach ($scenario in $scenarios) {
         $output = [IO.Directory]::CreateDirectory("$ValidDirectory-invalid-$scenario").FullName
         $asset = Join-Path $output $package[0].Name
@@ -93,7 +93,7 @@ function Assert-InvalidPackageFiles {
         if (-not $rejected) { throw "Accepted invalid $RuntimeIdentifier package: $scenario" }
     }
 }
-foreach ($profile in @('Windows-Zip', 'Linux-AppImage', 'macOS-arm64', 'macOS-x64')) {
+foreach ($profile in @('Windows-Zip', 'Windows-ARM64-Zip', 'Linux-AppImage', 'Linux-ARM64-AppImage', 'macOS-arm64', 'macOS-x64')) {
     $properties = Get-ProjectVersionProperties -Properties @('-p:Version=3.0.0-beta.5+build.001', "-p:PublishProfile=$profile")
     if ($properties.Version -cne '3.0.0-beta.5+build.001' -or $properties.InformationalVersion -cne $properties.Version) {
         throw "The $profile profile must retain the explicitly supplied application version."
@@ -105,6 +105,7 @@ foreach ($profile in @('Windows-Zip', 'Linux-AppImage', 'macOS-arm64', 'macOS-x6
 $scratch = [IO.Directory]::CreateTempSubdirectory('sip-release-tests-')
 try {
     $assemblies = @{}
+    $armAssemblies = @{}
     foreach ($version in $versions) {
         $releaseVersion = Get-DesktopReleaseVersion -Version "v$version" -Tag
         $properties = Get-ProjectVersionProperties -Properties @("-p:Version=$($releaseVersion.Version)")
@@ -122,15 +123,35 @@ try {
             Add-Type -TypeDefinition $source -OutputAssembly $assembly -CompilerOptions '/platform:x64'
             $assemblies[$version] = $assembly
             & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -ApplicationPath $assembly -Version $version
+            if ($includeRevision) {
+                $armAssembly = Join-Path $scratch.FullName "$version-arm64.dll"
+                Add-Type -TypeDefinition ($source.Replace('class Fixture', 'class ArmFixture')) -OutputAssembly $armAssembly -CompilerOptions '/platform:arm64'
+                $armAssemblies[$version] = $armAssembly
+            }
         }
     }
     $publish = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName 'publish')).FullName
-    foreach ($version in $versions) {
-        [IO.File]::Copy($assemblies[$version], (Join-Path $publish 'sip-testing-tool.exe'), $true)
-        $output = Join-Path $scratch.FullName $version
-        & (Join-Path $PSScriptRoot 'PackageDesktop.ps1') -RuntimeIdentifier win-x64 -PublishDirectory $publish -OutputDirectory $output -Version $version
-        & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier win-x64 -Version $version
-        Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier win-x64 -Version $version
+    foreach ($rid in @('win-x64', 'win-arm64')) {
+        $nativeAssemblies = if ($rid -eq 'win-arm64') { $armAssemblies } else { $assemblies }
+        foreach ($version in $versions) {
+            [IO.File]::Copy($nativeAssemblies[$version], (Join-Path $publish 'sip-testing-tool.exe'), $true)
+            $output = Join-Path $scratch.FullName "$rid/$version"
+            & (Join-Path $PSScriptRoot 'PackageDesktop.ps1') -RuntimeIdentifier $rid -PublishDirectory $publish -OutputDirectory $output -Version $version
+            & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier $rid -Version $version
+            Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier $rid -Version $version
+        }
+        $wrongRid = if ($rid -eq 'win-arm64') { 'win-x64' } else { 'win-arm64' }
+        $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName "$rid/wrong-architecture")).FullName
+        [IO.File]::Copy((Join-Path $scratch.FullName "$rid/3.0.0/SIP-Testing-Tool_${rid}_v3.0.0.zip"),
+            (Join-Path $output "SIP-Testing-Tool_${wrongRid}_v3.0.0.zip"))
+        $rejected = $false
+        try {
+            & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier $wrongRid -Version '3.0.0'
+        } catch {
+            if ($_.Exception.Message -notlike "*native $wrongRid PE*") { throw }
+            $rejected = $true
+        }
+        if (-not $rejected) { throw "Windows ZIP verification accepted $rid as $wrongRid." }
     }
     if ($IsWindows) {
         $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName 'wrong-windows-payload')).FullName
@@ -160,12 +181,15 @@ try {
     $linuxFiles = @{
         'sip-testing-tool' = $apphost
         'sip-testing-tool.dll' = [IO.File]::ReadAllBytes($assemblies['0.0.0-dev'])
-        'sip-testing-tool.deps.json' = '{}'
+        'sip-testing-tool.deps.json' = '{"runtimeTarget":{"name":".NETCoreApp,Version=v10.0/linux-x64"}}'
         'sip-testing-tool.runtimeconfig.json' = $linuxConfig
         'System.Private.CoreLib.dll' = 'runtime fixture'
-        'libcoreclr.so' = 'runtime fixture'
-        'libhostfxr.so' = 'runtime fixture'
-        'libhostpolicy.so' = 'runtime fixture'
+        'libcoreclr.so' = $apphost
+        'libclrjit.so' = $apphost
+        'libhostfxr.so' = $apphost
+        'libhostpolicy.so' = $apphost
+        'libSkiaSharp.so' = $apphost
+        'libHarfBuzzSharp.so' = $apphost
     }
     function Restore-LinuxPublishFixture {
         foreach ($file in $linuxFiles.GetEnumerator()) {
@@ -187,7 +211,7 @@ try {
         }
         $rejected = $false
         try {
-            & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory $linuxPublish
+            & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory $linuxPublish -RuntimeIdentifier linux-x64
         } catch {
             if ($scenario -eq 'valid') { throw }
             $rejected = $true
@@ -286,6 +310,36 @@ try {
             if ($scenario -eq 'linked-runtime') { [IO.File]::Delete($library) }
             if ($metadataDirectory) { [IO.Directory]::Delete($metadataDirectory) }
         }
+        # Change the AppImage runtime and its payload independently.
+        $apphost[18] = 183
+        $linuxFiles['sip-testing-tool.deps.json'] = $linuxFiles['sip-testing-tool.deps.json'].Replace('linux-x64', 'linux-arm64')
+        Restore-LinuxPublishFixture
+        $armOutput = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName 'linux-arm64')).FullName
+        $armAsset = Join-Path $armOutput 'SIP-Testing-Tool_linux-arm64_v0.0.0-dev.AppImage'
+        [IO.File]::WriteAllText($launcherPath, $launcher + [char]10)
+        $desktop = (Get-Content -LiteralPath $desktopPath -Raw).Replace("X-AppImage-Version=$version", 'X-AppImage-Version=0.0.0-dev')
+        [IO.File]::WriteAllText($desktopPath, $desktop)
+        foreach ($wrongArchitecture in @('', 'AppImage runtime', 'sip-testing-tool', 'libcoreclr.so', 'libSkiaSharp.so')) {
+            Copy-Item -Path "$linuxPublish/*" -Destination $appBin -Force
+            & chmod +x (Join-Path $appBin 'sip-testing-tool')
+            $prefix[18] = if ($wrongArchitecture -eq 'AppImage runtime') { 62 } else { 183 }
+            if ($wrongArchitecture -and $wrongArchitecture -ne 'AppImage runtime') {
+                $wrongHeader = [byte[]]$apphost.Clone()
+                $wrongHeader[18] = 62
+                [IO.File]::WriteAllBytes((Join-Path $appBin $wrongArchitecture), $wrongHeader)
+            }
+            & mksquashfs $appDir $squash -noappend -no-progress -processors 1 > $null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not build the ARM64 AppImage fixture payload.' }
+            [IO.File]::WriteAllBytes($armAsset, $prefix + [IO.File]::ReadAllBytes($squash))
+            $rejected = $false
+            try {
+                & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $armOutput -RuntimeIdentifier linux-arm64 -Version '0.0.0-dev'
+            } catch {
+                if (!$wrongArchitecture -or $_.Exception.Message -notlike "*native linux-arm64 ELF architecture: $wrongArchitecture") { throw }
+                $rejected = $true
+            }
+            if ($wrongArchitecture -and !$rejected) { throw "Accepted x64 $wrongArchitecture in a Linux ARM64 package." }
+        }
         & bash (Join-Path $PSScriptRoot 'TestAppImagePackaging.sh')
         if ($LASTEXITCODE -ne 0) { throw 'AppImage packaging prerequisite and cache tests failed.' }
     }
@@ -293,7 +347,7 @@ try {
     # before invoking platform-specific packaging tools or writing a download.
     [IO.File]::Copy($assemblies['3.0.0-beta.5'], (Join-Path $publish 'sip-testing-tool.exe'), $true)
     [IO.File]::Copy($assemblies['3.0.0-beta.5'], (Join-Path $publish 'sip-testing-tool.dll'), $true)
-    foreach ($rid in @('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')) {
+    foreach ($rid in $DesktopReleaseExtensions.Keys) {
         $rejected = $false
         try {
             & (Join-Path $PSScriptRoot 'PackageDesktop.ps1') -RuntimeIdentifier $rid -PublishDirectory $publish -OutputDirectory (Join-Path $scratch.FullName "mismatch-$rid") -Version '3.0.0-beta.6'

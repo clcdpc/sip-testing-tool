@@ -37,6 +37,8 @@ For routine rotation, run `pwsh -File ./Deploy.ps1 -RotateToken` from `deploymen
 
 Add a separate **HTTP v2** sensor for `https://siptool.clcohio.org/download/windows`. Set **Request Method** to `HEAD` and **Maximum Number of Redirects** to `0`. Run **Scan Now** and confirm the **Response Code** channel reads `302`. If the channel offers numeric limits, enable them and set both error limits to `302` so that other codes trigger an error. Verify alert behavior on your PRTG build because its default HTTP status lookup can classify redirects as Warning. [HTTP v2 settings](https://manuals.paessler.com/http_v2_sensor.htm) · [PRTG channel limits](https://manuals.paessler.com/channel_settings.htm)
 
+After the landing page advertises the ARM64 packages, use the same HTTP v2 settings to monitor either ARM64 download separately. [Windows ARM64 download](https://siptool.clcohio.org/download/windows-arm64) · [Linux ARM64 download](https://siptool.clcohio.org/download/linux-arm64)
+
 ## Local tests
 
 From the repository root on Windows, run `pwsh -File ./deployment/prtg/tests/GitHubTokenHealth.Tests.ps1`. The same test script runs in Windows PowerShell 5.1. It uses a temporary DPAPI file with a fake token and mocked GitHub responses.
