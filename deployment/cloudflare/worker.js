@@ -189,18 +189,27 @@ function downloadRecommendation(headers) {
     if ((architecture && architecture !== '""' && architecture !== '"x86"' && architecture !== '"arm"') ||
         (bitness && bitness !== '""' && bitness !== '"64"')) return {};
     if (/\b(?:arm(?:v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
-    if (architecture === '"x86"' && /\b(?:aarch64|arm64)\b/i.test(agent)) return {};
-    if (bitness === '"64"' && (architecture === '"x86"' || architecture === '"arm"')) {
-        return { platform, architecture: architecture === '"arm"' ? "ARM64" : "x64" };
-    }
-    return { needsArchitecture: architecture === null || bitness === null };
+    const arm64Agent = /\b(?:aarch64|arm64)\b/i.test(agent);
+    if (architecture === '"x86"' && arm64Agent) return {};
+    const packageArchitecture = { '"x86"': "x64", '"arm"': "ARM64" }[architecture];
+    return {
+        platform,
+        architecture: packageArchitecture ?? (arm64Agent ? "ARM64" : undefined),
+        architectureConfirmed: Boolean(packageArchitecture) && bitness === '"64"',
+        needsArchitecture: architecture === null || bitness === null,
+    };
 }
 
-function landingPage(release, { platform, architecture }) {
+function landingPage(release, { platform, architecture, architectureConfirmed }) {
     const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
-    const recommended = available.filter(download => download.platform === platform && (isMac || download.architecture === architecture));
+    const recommended = available.filter(download =>
+        download.platform === platform && (!architecture || download.architecture === architecture) &&
+        (release ? assetLocation(release, download) : isMac || architectureConfirmed));
     const title = recommended.length ? `Download for ${platform}` : "";
+    const note = isMac
+        ? "Choose the chip or processor listed in About This Mac."
+        : "Choose the package that matches your system architecture.";
     const version = release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : "";
     return `<!doctype html>
 <html lang="en">
@@ -271,12 +280,12 @@ function landingPage(release, { platform, architecture }) {
             <ul role="list">
                 ${recommended.map(({ path, architecture, format }) => `<li>
                     <a class="recommended-download" href="${path}">
-                        <strong>${isMac ? architecture : title}</strong>
-                        <span class="detail">${isMac ? format : `${architecture} · ${format}`}</span>
+                        <strong>${architectureConfirmed ? title : architecture}</strong>
+                        <span class="detail">${architectureConfirmed ? `${architecture} · ${format}` : format}</span>
                     </a>
                 </li>`).join("\n                ")}
             </ul>
-            ${isMac ? `<p class="detail recommendation-note">Choose the chip or processor listed in About This Mac.</p>` : ""}
+            ${recommended.length > 1 ? `<p class="detail recommendation-note">${note}</p>` : ""}
         </section>` : ""}
         <section aria-labelledby="downloads">
             <div class="section-heading">
