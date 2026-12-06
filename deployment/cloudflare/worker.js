@@ -8,14 +8,15 @@ const CACHE_KEY = `${SITE_URL}/download/.release-metadata`;
 const CACHE_TTL = 600;
 const DEFAULT_RETRY_AFTER = 60;
 const UPSTREAM_TIMEOUT = 3000;
+const ARCHITECTURE_HINTS = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
 
 // The stable subset of build/ReleaseVersion.ps1, including optional SemVer build metadata.
 const STABLE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const DOWNLOADS = [
-    { path: "/download/windows", platform: "Windows", detail: "x64 · ZIP", rid: "win-x64", extension: "zip" },
-    { path: "/download/linux", platform: "Linux", detail: "x64 · AppImage", rid: "linux-x64", extension: "AppImage" },
-    { path: "/download/mac-arm64", platform: "macOS", detail: "Apple Silicon · ZIP", rid: "osx-arm64", extension: "zip" },
-    { path: "/download/mac-x64", platform: "macOS", detail: "Intel · ZIP", rid: "osx-x64", extension: "zip" },
+    { path: "/download/windows", platform: "Windows", architecture: "x64", format: "ZIP", rid: "win-x64", extension: "zip" },
+    { path: "/download/linux", platform: "Linux", architecture: "x64", format: "AppImage", rid: "linux-x64", extension: "AppImage" },
+    { path: "/download/mac-arm64", platform: "macOS", architecture: "Apple Silicon", format: "ZIP", rid: "osx-arm64", extension: "zip" },
+    { path: "/download/mac-x64", platform: "macOS", architecture: "Intel", format: "ZIP", rid: "osx-x64", extension: "zip" },
 ];
 
 async function readRelease(response) {
@@ -163,7 +164,32 @@ async function latestRelease(request, env, context) {
     return { release };
 }
 
-function landingPage(release) {
+function downloadRecommendation(headers) {
+    const agent = headers.get("User-Agent") ?? "";
+    // Mobile browsers can report desktop tokens such as Linux or Macintosh.
+    if (headers.get("Sec-CH-UA-Mobile") === "?1" ||
+        /\b(?:Android|iPhone|iPad|iPod|Mobile|Windows Phone|CrOS)\b/i.test(agent)) return {};
+
+    const os = /\b(Windows NT|Macintosh|Linux)\b/i.exec(agent)?.[1].toLowerCase();
+    const platform = { "windows nt": "Windows", macintosh: "macOS", linux: "Linux" }[os];
+    const platformHint = headers.get("Sec-CH-UA-Platform");
+    if (!platform || (platformHint && platformHint !== `"${platform}"`)) return {};
+    if (platform === "macOS") return { platform };
+
+    const architecture = headers.get("Sec-CH-UA-Arch");
+    const bitness = headers.get("Sec-CH-UA-Bitness");
+    if ((architecture && architecture !== '""' && architecture !== '"x86"') ||
+        (bitness && bitness !== '""' && bitness !== '"64"')) return {};
+    if (/\b(?:aarch64|arm(?:64|v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
+    if (architecture === '"x86"' && bitness === '"64"') return { platform };
+    return { needsArchitecture: architecture === null || bitness === null };
+}
+
+function landingPage(release, platform) {
+    const recommended = DOWNLOADS.filter(download => download.platform === platform);
+    const title = recommended.length ? `Download for ${recommended[0].platform}` : "";
+    const isMac = platform === "macOS";
+    const version = release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : "";
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -205,7 +231,14 @@ function landingPage(release) {
             border: 1px solid var(--border); border-radius: .5rem; text-decoration: none;
         }
         .download:hover { background: var(--hover); border-color: var(--accent); }
-        .download:hover strong { text-decoration: underline; }
+        .download:hover strong, .recommended-download:hover strong { text-decoration: underline; }
+        .recommended-download { display: block; text-align: center; text-decoration: none; }
+        .recommended-download strong {
+            display: block; padding: .65rem 1rem; border-radius: .5rem;
+            background: var(--accent); color: var(--background);
+        }
+        .recommended-download .detail { margin-top: .25rem; }
+        .recommendation-note { margin-top: .5rem; }
         .detail { display: block; font-size: .94rem; color: var(--muted); }
         .arrow { color: var(--accent); font-size: 1.4rem; }
         nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-top: 1.5rem; }
@@ -218,15 +251,30 @@ function landingPage(release) {
             <h1>SIP Testing Tool</h1>
             <p class="description">A cross-platform utility for testing SIP2 connections and commands.</p>
         </header>
-        <section aria-labelledby="downloads">
+        ${recommended.length ? `<section aria-labelledby="recommended">
             <div class="section-heading">
-                <h2 id="downloads">Downloads</h2>
-                ${release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : ""}
+                <h2 id="recommended">${title}</h2>
+                ${version}
             </div>
             <ul role="list">
-                ${DOWNLOADS.map(({ path, platform, detail }) => `<li>
+                ${recommended.map(({ path, architecture, format }) => `<li>
+                    <a class="recommended-download" href="${path}">
+                        <strong>${isMac ? architecture : title}</strong>
+                        <span class="detail">${isMac ? format : `${architecture} · ${format}`}</span>
+                    </a>
+                </li>`).join("\n                ")}
+            </ul>
+            ${isMac ? `<p class="detail recommendation-note">Choose the chip or processor listed in About This Mac.</p>` : ""}
+        </section>` : ""}
+        <section aria-labelledby="downloads">
+            <div class="section-heading">
+                <h2 id="downloads">${recommended.length ? "All downloads" : "Downloads"}</h2>
+                ${recommended.length ? "" : version}
+            </div>
+            <ul role="list">
+                ${DOWNLOADS.map(({ path, platform, architecture, format }) => `<li>
                     <a class="download" href="${path}">
-                        <span><strong>${platform}</strong><span class="detail">${detail}</span></span>
+                        <span><strong>${platform}</strong><span class="detail">${architecture} · ${format}</span></span>
                         <span class="arrow" aria-hidden="true">↓</span>
                     </a>
                 </li>`).join("\n                ")}
@@ -260,8 +308,12 @@ export default {
             return respond(null, 302, { Location: `${SITE_URL}/` });
         }
         if (pathname === "/") {
+            const { platform, needsArchitecture } = downloadRecommendation(request.headers);
             const { release } = await latestRelease(request, env, context);
-            return respond(landingPage(release), 200, {
+            return respond(landingPage(release, platform), 200, {
+                "Accept-CH": ARCHITECTURE_HINTS,
+                ...(needsArchitecture && { "Critical-CH": ARCHITECTURE_HINTS }),
+                "Vary": `User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, ${ARCHITECTURE_HINTS}`,
                 "Content-Type": "text/html; charset=utf-8",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
