@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'deployment/cloudflare/**'
+      - 'deployment/prtg/**'
       - 'tests/release-version-cases.json'
       - '.github/workflows/cloudflare-worker-tests.yml'
   workflow_dispatch:
@@ -28,6 +29,29 @@ jobs:
           node --check worker.js
           python3 -c 'import tomllib; tomllib.loads(open("wrangler.toml", encoding="utf-8").read())'
 
-      - name: Run Worker tests
+      - name: Run Worker tests and credential-free Wrangler dry run
         working-directory: deployment/cloudflare
-        run: npm test
+        shell: pwsh
+        run: ./Deploy.ps1 -DryRun
+
+      - name: Run deployment script tests
+        working-directory: deployment/cloudflare
+        shell: pwsh
+        run: ./tests/Deploy.Tests.ps1
+
+  prtg:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run sensor tests on Windows PowerShell 5.1
+        shell: powershell
+        run: ./deployment/prtg/tests/GitHubTokenHealth.Tests.ps1
+
+      - name: Run sensor tests on PowerShell 7
+        shell: pwsh
+        run: ./deployment/prtg/tests/GitHubTokenHealth.Tests.ps1

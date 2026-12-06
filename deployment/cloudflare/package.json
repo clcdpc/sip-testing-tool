@@ -4,5 +4,8 @@
   "scripts": {
     "test": "node --test tests/worker.test.js",
     "test:runtime": "node --test tests/runtime.smoke.js"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.0"
   }
 }
