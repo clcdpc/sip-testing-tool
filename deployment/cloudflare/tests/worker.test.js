@@ -17,19 +17,25 @@ const FIREFOX_WINDOWS_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.
 const FIREFOX_LINUX_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0";
 const MAC_AGENT = chromeAgent("Macintosh; Intel Mac OS X 10_15_7");
 const X64_HINTS = { "Sec-CH-UA-Arch": '"x86"', "Sec-CH-UA-Bitness": '"64"' };
+const ARM64_HINTS = { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' };
 const PACKAGES = [
     ["/download/windows", "win-x64", "zip", "Windows", "x64 · ZIP"],
     ["/download/linux", "linux-x64", "AppImage", "Linux", "x64 · AppImage"],
     ["/download/mac-arm64", "osx-arm64", "zip", "macOS", "Apple Silicon · ZIP"],
     ["/download/mac-x64", "osx-x64", "zip", "macOS", "Intel · ZIP"],
 ];
+const ARM64_PACKAGES = [
+    ["/download/windows-arm64", "win-arm64", "zip", "Windows", "ARM64 · ZIP"],
+    ["/download/linux-arm64", "linux-arm64", "AppImage", "Linux", "ARM64 · AppImage"],
+];
+const ALL_PACKAGES = [PACKAGES[0], ARM64_PACKAGES[0], PACKAGES[1], ARM64_PACKAGES[1], ...PACKAGES.slice(2)];
 
-function release(tag = "v3.0.2") {
+function release(tag = "v3.0.2", packages = PACKAGES) {
     return {
         tag_name: tag,
         draft: false,
         prerelease: false,
-        assets: PACKAGES.map(([, rid, extension]) => {
+        assets: packages.map(([, rid, extension]) => {
             const name = `SIP-Testing-Tool_${rid}_${tag}.${extension}`;
             return {
                 name,
@@ -116,9 +122,9 @@ function assertUnavailable(response, retryAfter, message) {
     assert.equal(response.headers.get("Location"), null, message);
 }
 
-function assertDownloadCards(page, message) {
+function assertDownloadCards(page, message, packages = PACKAGES) {
     const paths = [...page.matchAll(/<a class="download" href="([^"]+)">/g)].map(([, path]) => path);
-    assert.deepEqual(paths, PACKAGES.map(([path]) => path), message);
+    assert.deepEqual(paths, packages.map(([path]) => path), message);
 }
 
 test("renders the latest stable version and four permanent links on the landing page", async () => {
@@ -139,9 +145,16 @@ test("renders the latest stable version and four permanent links on the landing 
     assert.ok(page.includes(`href="${RELEASES}">GitHub release notes`));
     assert.ok(page.includes(`href="${REPOSITORY}">Source repository`));
     assert.doesNotMatch(page, /ClickOnce|setup\.exe|\.application\b|application files|<script|releases\/download\//i);
+    assertDownloadCards(page);
+    for (const [path] of ARM64_PACKAGES) {
+        const unavailable = await request(path);
+        assert.equal(unavailable.status, 503);
+        assert.equal(unavailable.headers.get("Location"), null);
+    }
+    assert.equal(requests.length, 1);
 });
 
-test("requests missing architecture hints and shows the grid while x64 is unconfirmed", async () => {
+test("requests missing architecture hints and shows the grid while architecture is unconfirmed", async () => {
     const cases = [
         ["missing hints", {}, true],
         ["architecture only", { "Sec-CH-UA-Arch": '"x86"' }, true],
@@ -154,6 +167,8 @@ test("requests missing architecture hints and shows the grid while x64 is unconf
         ["Chromium on Linux", { "User-Agent": CHROMIUM_LINUX_AGENT, "Sec-CH-UA-Platform": '"Linux"' }],
         ["Firefox on Windows", { "User-Agent": FIREFOX_WINDOWS_AGENT }],
         ["Firefox on Linux", { "User-Agent": FIREFOX_LINUX_AGENT }],
+        ["Firefox on Windows ARM64", { "User-Agent": FIREFOX_WINDOWS_AGENT.replace("Win64; x64", "ARM64") }],
+        ["Firefox on Linux ARM64", { "User-Agent": FIREFOX_LINUX_AGENT.replace("x86_64", "aarch64") }],
     ];
     for (const [browser, headers] of browsers) {
         for (const [name, hints, missing] of cases) {
@@ -161,7 +176,8 @@ test("requests missing architecture hints and shows the grid while x64 is unconf
             const response = await request("/", "GET", "ORD", { ...headers, ...hints });
             assert.equal(response.status, 200, label);
             assert.equal(response.headers.get("Accept-CH"), architectureHeaders, label);
-            assert.equal(response.headers.get("Critical-CH"), missing ? architectureHeaders : null, label);
+            const contradictory = browser.endsWith("ARM64") && hints["Sec-CH-UA-Arch"] === '"x86"';
+            assert.equal(response.headers.get("Critical-CH"), missing && !contradictory ? architectureHeaders : null, label);
             assert.equal(response.headers.get("Vary"),
                 `User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, ${architectureHeaders}`, label);
             assert.equal(response.headers.get("Cache-Control"), "no-store", label);
@@ -204,6 +220,7 @@ test("recommends the matching desktop packages and keeps all download cards", as
 });
 
 test("omits the recommendation for unsupported platforms and architectures or an unknown user agent", async () => {
+    github = async () => Response.json(release("v3.0.3", ALL_PACKAGES));
     const cases = [
         ["Android tablet", chromeAgent("Linux; Android 10; K")],
         ["iOS", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Version/18.6 Mobile/15E148 Safari/604.1"],
@@ -211,10 +228,11 @@ test("omits the recommendation for unsupported platforms and architectures or an
         ["ChromeOS", chromeAgent("X11; CrOS x86_64 14541.0.0")],
         ["ChromeOS platform hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Platform": '"Chrome OS"' }],
         ["mobile hint", MAC_AGENT, { "Sec-CH-UA-Mobile": "?1" }],
-        ["Windows ARM64", FIREFOX_WINDOWS_AGENT.replace("Win64; x64", "ARM64")],
-        ["Windows ARM64 hints", WINDOWS_AGENT, { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' }],
-        ["Linux ARM64", FIREFOX_LINUX_AGENT.replace("x86_64", "aarch64")],
-        ["Linux ARM64 hints", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' }],
+        ["Windows ARM64 with contradictory hints", FIREFOX_WINDOWS_AGENT.replace("Win64; x64", "ARM64"), X64_HINTS],
+        ["Linux ARM64 with contradictory hints", FIREFOX_LINUX_AGENT.replace("x86_64", "aarch64"), X64_HINTS],
+        ["Linux ARM32", CHROMIUM_LINUX_AGENT.replace("x86_64", "armv7l"), ARM64_HINTS],
+        ["Windows ARM32 hint", WINDOWS_AGENT, { ...ARM64_HINTS, "Sec-CH-UA-Bitness": '"32"' }],
+        ["Linux unsupported architecture hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Arch": '"riscv"' }],
         ["Linux 32-bit", FIREFOX_LINUX_AGENT.replace("x86_64", "i686")],
         ["Linux 32-bit hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Bitness": '"32"' }],
         ["missing user agent"],
@@ -227,7 +245,69 @@ test("omits the recommendation for unsupported platforms and architectures or an
         const page = await response.text();
         assert.doesNotMatch(page, /aria-labelledby="recommended"|class="recommended-download"/, name);
         assert.match(page, /<\/header>\s*<section aria-labelledby="downloads">\s*<div class="section-heading">\s*<h2 id="downloads">Downloads<\/h2>/, name);
-        assertDownloadCards(page, name);
+        assertDownloadCards(page, name, ALL_PACKAGES);
+    }
+});
+
+test("serves all six stable downloads and recommends the matching package after the cached four-package release expires", async () => {
+    const tag = "v3.0.3+build.1";
+    const metadata = release(tag, ALL_PACKAGES);
+    await request("/");
+    github = async () => Response.json(metadata);
+    assertUnavailable(await request("/download/windows-arm64"), 60);
+    assert.equal(requests.length, 1);
+    now += 600_000;
+    const cases = [
+        [WINDOWS_AGENT, ARM64_HINTS, ["/download/windows-arm64"]],
+        [CHROMIUM_LINUX_AGENT, ARM64_HINTS, ["/download/linux-arm64"]],
+        [CHROMIUM_LINUX_AGENT.replace("x86_64", "aarch64"), ARM64_HINTS, ["/download/linux-arm64"]],
+        [WINDOWS_AGENT, X64_HINTS, ["/download/windows"]],
+        [CHROMIUM_LINUX_AGENT, X64_HINTS, ["/download/linux"]],
+        [MAC_AGENT, ARM64_HINTS, ["/download/mac-arm64", "/download/mac-x64"]],
+        [FIREFOX_WINDOWS_AGENT, {}, []],
+        [CHROMIUM_LINUX_AGENT, {}, []],
+    ];
+    for (const [agent, hints, recommended] of cases) {
+        const page = await (await request("/", "GET", "ORD", { "User-Agent": agent, ...hints })).text();
+        assert.ok(page.includes(`Latest stable release <strong>${tag}</strong>`));
+        const links = [...page.matchAll(/<a class="recommended-download" href="([^"]+)">/g)].map(([, path]) => path);
+        assert.deepEqual(links, recommended);
+        assertDownloadCards(page, agent, ALL_PACKAGES);
+        for (const [, , , platform, detail] of ARM64_PACKAGES) {
+            assert.ok(page.includes(`<strong>${platform}</strong><span class="detail">${detail}</span>`));
+        }
+    }
+    for (const [index, [path]] of ALL_PACKAGES.entries()) {
+        const response = await request(path, "HEAD");
+        assertRedirect(response, metadata.assets[index].browser_download_url);
+        assert.equal(response.body, null);
+    }
+    assert.equal(requests.length, 2);
+});
+
+test("missing, malformed, duplicate and invalid ARM64 assets leave other downloads available and cached", async () => {
+    const variants = [
+        assets => assets.splice(1, 1),
+        assets => { delete assets[1].state; },
+        assets => { assets[1].browser_download_url = {}; },
+        assets => { assets[1].browser_download_url = assets[0].browser_download_url; },
+        assets => { assets[1] = null; },
+        assets => assets.push({ ...assets[1], state: null }),
+    ];
+    for (const change of variants) {
+        entries.clear();
+        requests.length = 0;
+        const metadata = release("v3.0.3", ALL_PACKAGES);
+        change(metadata.assets);
+        github = async () => Response.json(metadata);
+        const page = await (await request("/", "GET", "ORD", { "User-Agent": WINDOWS_AGENT, ...ARM64_HINTS })).text();
+        assert.doesNotMatch(page, /class="recommended-download"/);
+        assertDownloadCards(page, "only the confirmed ARM64 download is listed", ALL_PACKAGES.filter(item => item !== ARM64_PACKAGES[0]));
+        assertUnavailable(await request("/download/windows-arm64"), 60);
+        for (const [path, rid] of [...PACKAGES, ARM64_PACKAGES[1]]) {
+            assertRedirect(await request(path), metadata.assets.find(asset => asset?.name.includes(`_${rid}_`)).browser_download_url);
+        }
+        assert.equal(requests.length, 1);
     }
 });
 

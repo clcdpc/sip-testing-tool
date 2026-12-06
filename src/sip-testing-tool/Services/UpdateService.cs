@@ -50,15 +50,15 @@ public sealed class UpdateService : IDisposable
 
     private UpdateService(MacOSUpdateInstaller.InstalledBundle? macBundle,
         Func<string, (UpdatumManager Manager, HttpClient Discovery)> createUpdater) : this(createUpdater,
-        SupportsDistribution(RuntimeFolder, RuntimeFolder is "win-x64" or "linux-x64" ? EntryApplication.PackagingType : default,
+        SupportsDistribution(RuntimeFolder, RuntimeFolder is "win-x64" or "win-arm64" or "linux-x64" or "linux-arm64" ? EntryApplication.PackagingType : default,
             macBundle is not null),
         installUpdate: macBundle is null ? null : (_, asset, token) => MacOSUpdateInstaller.InstallAsync(macBundle, asset, token),
         isClickOnce: IsClickOnceDeployment) { }
 
     internal static bool SupportsDistribution(string runtimeFolder, ApplicationPackagingType packaging, bool hasMacBundle) => runtimeFolder switch
     {
-        "win-x64" => packaging == ApplicationPackagingType.DotNetSingleFile,
-        "linux-x64" => packaging == ApplicationPackagingType.LinuxAppImage,
+        "win-x64" or "win-arm64" => packaging == ApplicationPackagingType.DotNetSingleFile,
+        "linux-x64" or "linux-arm64" => packaging == ApplicationPackagingType.LinuxAppImage,
         "osx-arm64" or "osx-x64" => hasMacBundle,
         _ => false
     };

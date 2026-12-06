@@ -54,9 +54,15 @@ jobs:
           - runner: windows-2025
             rid: win-x64
             profile: Windows-Zip
+          - runner: windows-11-arm
+            rid: win-arm64
+            profile: Windows-ARM64-Zip
           - runner: ubuntu-22.04
             rid: linux-x64
             profile: Linux-AppImage
+          - runner: ubuntu-22.04-arm
+            rid: linux-arm64
+            profile: Linux-ARM64-AppImage
           - runner: macos-15
             rid: osx-arm64
             profile: macOS-arm64
@@ -83,6 +89,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: ga
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
       - name: Select the installed SDK
         env:
@@ -95,6 +102,10 @@ jobs:
               allowPrerelease = $false
             }
           } | ConvertTo-Json | Set-Content -LiteralPath 'global.json'
+          $info = dotnet --info | Out-String
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch "(?m)^\s*RID:\s+$env:RELEASE_RID\s*$") {
+            throw "Expected the native $env:RELEASE_RID .NET SDK. $info"
+          }
 
       - name: Install Linux test and packaging dependencies
         if: runner.os == 'Linux'
@@ -138,7 +149,11 @@ jobs:
       - name: Verify Linux startup with the bundled .NET runtime
         if: runner.os == 'Linux'
         shell: bash
-        run: xvfb-run --auto-servernum bash build/TestAppImage.sh "artifacts/avalonia/releases/linux-x64/SIP-Testing-Tool_linux-x64_v${RELEASE_VERSION}.AppImage"
+        run: xvfb-run --auto-servernum bash build/TestAppImage.sh "artifacts/avalonia/releases/${RELEASE_RID}/SIP-Testing-Tool_${RELEASE_RID}_v${RELEASE_VERSION}.AppImage"
+
+      - name: Verify Windows ARM64 ZIP startup
+        if: matrix.rid == 'win-arm64'
+        run: ./build/TestWindowsZip.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -Version $env:RELEASE_VERSION
 
       - name: Save release package as a workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -185,12 +200,13 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_ASSETS: ${{ runner.temp }}/desktop-release
         run: |
-          $rids = @('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')
+          . ./build/ReleaseVersion.ps1
+          $rids = $DesktopReleaseExtensions.Keys
           $expected = @($rids | ForEach-Object { "desktop-$_" })
           $packages = @(Get-ChildItem -LiteralPath $env:RELEASE_ASSETS -Force)
           if ($packages.Count -ne $expected.Count -or
               @($packages | Where-Object { -not $_.PSIsContainer -or $_.Name -cnotin $expected -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0) {
-            throw 'Expected exactly the four desktop workflow packages.'
+            throw "Expected exactly $($expected.Count) desktop workflow packages."
           }
           foreach ($rid in $rids) {
             ./build/VerifyDesktopRelease.ps1 -Directory (Join-Path $env:RELEASE_ASSETS "desktop-$rid") -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION

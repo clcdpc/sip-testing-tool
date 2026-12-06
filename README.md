@@ -12,7 +12,7 @@ Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first pro
 
 | Project | Purpose |
 | --- | --- |
-| `src/sip-testing-tool` | Avalonia desktop app with updates for portable Windows x64, Linux x64 AppImage and both macOS architectures. |
+| `src/sip-testing-tool` | Avalonia desktop app with updates for portable Windows x64 and ARM64, Linux x64 and ARM64 AppImages, and both macOS architectures. |
 | `src/sip-core` | Shared SIP client used by the desktop app and console. |
 | `src/sip-console` | JSON command runner that emits PRTG XML. |
 | `src/sip-mock-server` | [Standalone SIP2 mock server](src/sip-mock-server/README.md) with Standard and Polaris profiles, fictional records generated on demand, and optional strict authentication. |
@@ -153,35 +153,39 @@ With `CheckChecksum` enabled (the default), the client verifies the checksum aga
 
 ## Desktop publishing and updates
 
-Select **Windows-Zip** in Visual Studio's Publish page for the Windows release. The finished ZIP contains one `sip-testing-tool.exe`; extract it to a writable folder and run it. **Windows-SingleFile** publishes the same update-capable EXE directly when a ZIP is unnecessary.
+Select **Windows-Zip** for x64 or **Windows-ARM64-Zip** for ARM64 in Visual Studio's Publish page. The finished ZIP contains one `sip-testing-tool.exe`. Extract it to a writable folder and run it. **Windows-SingleFile** publishes the x64 EXE directly.
 
 | Profile | Finished output | Run |
 | --- | --- | --- |
 | `Windows-Zip` | `artifacts/avalonia/releases/win-x64` | Extract `SIP-Testing-Tool_win-x64_v<version>.zip` and run its EXE |
+| `Windows-ARM64-Zip` | `artifacts/avalonia/releases/win-arm64` | Extract `SIP-Testing-Tool_win-arm64_v<version>.zip` and run its EXE |
 | `Linux-AppImage` | `artifacts/avalonia/releases/linux-x64` | `SIP-Testing-Tool_linux-x64_v<version>.AppImage` |
+| `Linux-ARM64-AppImage` | `artifacts/avalonia/releases/linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` |
 | `Windows-SingleFile` | `artifacts/avalonia/publish/win-x64-single-file` | The EXE directly |
 | `macOS-arm64` / `macOS-x64` | `artifacts/avalonia/publish/osx-<architecture>` | Use the Mac build instructions below for an app bundle |
 
-**The Linux AppImage includes .NET 10; no separate .NET installation is required.** Download the Linux x64 AppImage from [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases), keep it in a writable location, make it executable, and run it (replace `<version>` with the downloaded version):
+**Both Linux AppImages include .NET 10.** Download the AppImage for your architecture, keep it in a writable location, make it executable, and run it. Use `linux-x64` or `linux-arm64` for `<rid>`. [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases)
 
 ```sh
-chmod +x SIP-Testing-Tool_linux-x64_v<version>.AppImage
-./SIP-Testing-Tool_linux-x64_v<version>.AppImage
+chmod +x SIP-Testing-Tool_<rid>_v<version>.AppImage
+./SIP-Testing-Tool_<rid>_v<version>.AppImage
 ```
 
 The AppImage still requires compatible Linux desktop/system libraries, including glibc, and normal AppImage execution support. Its native launcher supports extraction mode (`APPIMAGE_EXTRACT_AND_RUN=1`) on systems without FUSE.
 
-The .NET runtime is excluded from the Windows releases. Install the [x64 .NET 10 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) on Windows; the Windows Desktop Runtime or SDK also satisfies this requirement. Avalonia's native graphics/text libraries are included; the Windows single-file bundle extracts them into .NET's temporary cache at startup.
+The Windows ZIPs require the .NET 10 Runtime for the executable's architecture. Install **Arm64** for the Windows ARM64 ZIP and **x64** for the Windows x64 ZIP. The matching Windows Desktop Runtime or SDK also satisfies this requirement. The executable includes Avalonia's native graphics and text libraries and extracts them into .NET's temporary cache on startup. [Download .NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 
 Visual Studio's folder link opens the finished output shown above. Profile paths stay relative to the application project because Visual Studio also reads profiles as XML streams without their file location. `PublishPaths.props` supplies the repository root for internal staging. Choosing another destination in Visual Studio, or passing `-p:PublishDir=...`, sends the finished ZIP/AppImage there. Raw files for packaging stay under `artifacts/avalonia/staging/<runtime>`. Packaging requires PowerShell 7 (`pwsh`).
 
-Linux AppImage packaging requires the .NET 10 SDK, PowerShell 7, Bash, GNU coreutils, `curl` and `file`. On Ubuntu, Bash and coreutils are part of the base system. Install the remaining OS packages with `sudo apt-get install curl file`. Packaging checks its commands before staging the publish output. It caches the pinned appimagetool and AppImage runtime under `artifacts/tools/appimage`, verifies SHA-256 on each reuse and automatically replaces invalid entries after a verified download.
+Linux AppImage packaging requires a Linux host that matches the target architecture, the .NET 10 SDK, PowerShell 7, Bash, GNU coreutils, `curl` and `file`. On Ubuntu, install the extra OS packages with `sudo apt-get install curl file`. Packaging checks its commands and the host architecture before staging. It caches the pinned appimagetool and AppImage runtime under `artifacts/tools/appimage/x86_64` or `artifacts/tools/appimage/aarch64`. Each reuse verifies SHA-256 and replaces invalid entries after a verified download.
 
 Equivalent commands from the repository root:
 
 ```text
 dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-Zip
+dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-ARM64-Zip
 dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Linux-AppImage
+dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Linux-ARM64-AppImage
 dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-SingleFile
 ```
 
@@ -196,6 +200,8 @@ The app uses StageKit.Updatum to select compatible assets and download verified 
 Available updates download in the background and require a verified SHA-256 digest before installation. GitHub provides this digest in its Releases API. Windows and Linux also accept matching `.sha256` sidecars from historical releases. The updater verifies the download again before installation. **Restart to update** is available when the download is ready and no SIP operation or update check is running. Preferences are saved before starting the helper. Closing normally without choosing restart discards the temporary download. [GitHub Releases asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
 
 On Windows and Linux, Updatum uses a temporary backup while replacing the existing EXE or AppImage and retaining its filename. A failed file swap restores the previous file. Updatum 0.4.1 may show its temporary Windows command window during restart. Only Windows ClickOnce builds have a publisher signature.
+
+Updates follow the running executable's architecture. An x64 executable on Windows ARM64 still receives x64 updates. ARM64 installations need a matching asset, so older four-package releases cannot supply an ARM64 update.
 
 ### Updates on macOS
 
@@ -232,13 +238,22 @@ For manual installation and upgrade tests, use a clean Windows VM and a staging 
 
 ### GitHub release builds
 
-The **Desktop release** GitHub Actions workflow packages the Avalonia app when a `vMAJOR.MINOR.PATCH` tag, optionally followed by a prerelease identifier, is pushed. **The triggering Git tag is the sole release-version authority.** The workflow validates it once through `build/ReleaseVersion.ps1`, removes the leading `v`, and passes the resulting version explicitly as `-p:Version` to builds, tests and publishing on all four platforms. For example, `v3.0.0-beta.6` embeds `3.0.0-beta.6` in the application without changing any project file. Alpha, beta and release-candidate identifiers follow semantic version syntax; numeric identifiers cannot have leading zeroes (`beta.1`, not `beta.01`). Build metadata is also accepted and retained, but changing only metadata does not create a newer update. SDK-added source revision metadata remains valid SemVer and does not affect version precedence or the title.
+The **Desktop release** GitHub Actions workflow packages the Avalonia app when a `vMAJOR.MINOR.PATCH` tag, optionally followed by a prerelease identifier, is pushed. **The triggering Git tag is the sole release-version authority.** The workflow validates it through `build/ReleaseVersion.ps1`, removes the leading `v`, and passes the version as `-p:Version` to all six builds. For example, `v3.0.0-beta.6` embeds `3.0.0-beta.6` in the application. Numeric prerelease identifiers cannot have leading zeroes. Build metadata and SDK-added source revision metadata are retained in the release version and have no effect on update precedence or the title.
 
-The workflow builds Windows x64 on `windows-2025`, Linux x64 on `ubuntu-22.04`, macOS Apple Silicon on `macos-15` and macOS Intel on `macos-15-intel`. All four jobs have `contents: read` and run the Avalonia tests, shared protocol/console tests and publish-profile checks. Before upload they check embedded versions and package contents, including Windows EXE version resources and the extracted macOS signature on the corresponding platforms. The Linux job also starts the packaged application under Xvfb with system .NET discovery disabled and confirms that it loads the bundled CoreCLR and host policy libraries. Mac bundles use the same packaging script as the standalone Mac build below. Their two bundle version fields use only `MAJOR.MINOR.PATCH`, and the managed assembly and asset filename retain the full version. Updatum selects assets named `SIP-Testing-Tool_<rid>_v<version>` with `.zip` for Windows and macOS or `.AppImage` for Linux.
+| Runtime identifier | Release asset | Native runner |
+| --- | --- | --- |
+| `win-x64` | `SIP-Testing-Tool_win-x64_v<version>.zip` | `windows-2025` |
+| `win-arm64` | `SIP-Testing-Tool_win-arm64_v<version>.zip` | `windows-11-arm` |
+| `linux-x64` | `SIP-Testing-Tool_linux-x64_v<version>.AppImage` | `ubuntu-22.04` |
+| `linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` | `ubuntu-22.04-arm` |
+| `osx-x64` | `SIP-Testing-Tool_osx-x64_v<version>.zip` | `macos-15-intel` |
+| `osx-arm64` | `SIP-Testing-Tool_osx-arm64_v<version>.zip` | `macos-15` |
 
-After all four builds succeed, the publication job checks workflow artifact digests and uses tooling from the tagged commit to verify the package names, ZIP contents and AppImage payload as data. It uses Ubuntu's `unsquashfs` to inspect the AppImage runtime files, launcher and desktop metadata without starting it. Only this job has `contents: write`, and only its publication step receives `GH_TOKEN`.
+Release builds have `contents: read` and run the Avalonia and shared protocol suites. Before upload they check the embedded versions and package contents, start both AppImages under Xvfb using the bundled .NET runtime, and launch the Windows ARM64 EXE from its ZIP. Mac bundles use the standalone Mac packaging script. Their bundle version fields use `MAJOR.MINOR.PATCH` while the application and archive retain the full version.
 
-`build/PublishDesktopRelease.ps1` creates or reuses a **draft** GitHub Release and uploads exactly four assets (the Windows ZIP, Linux AppImage and two macOS ZIPs). New releases contain no checksum sidecars. The script hashes each package before upload, and `build/VerifyGitHubRelease.ps1` compares each local hash with the authenticated GitHub Releases API's SHA-256 digest for the matching asset ID. The workflow publishes automatically after all four digests match and the draft contains exactly the expected assets. A retry clears stale draft assets, including old sidecars. Prereleases set GitHub's **Pre-release** flag and are excluded from **Latest**.
+After all six builds succeed, the publication job checks workflow artifact digests, names, ZIP contents and AppImage payload architecture. Ubuntu's `unsquashfs` inspects the AppImages without starting them. Only the publication job has `contents: write`, and only its publication step receives `GH_TOKEN`.
+
+`build/PublishDesktopRelease.ps1` creates or reuses a **draft** GitHub Release and uploads exactly the six packages. `build/VerifyGitHubRelease.ps1` compares each package's local SHA-256 with GitHub's digest for the uploaded asset ID. Publication requires the complete draft asset set and all six matching digests. A retry clears stale draft assets, including old sidecars. Prereleases receive GitHub's **Pre-release** flag and are excluded from **Latest**.
 
 Follow the [macOS installation and update instructions](#updates-on-macos) for the first install and later in-app updates. macOS Gatekeeper can block the first launch of an ad-hoc signed download. If you trust the release, approve it in **System Settings → Privacy & Security → Open Anyway** after attempting to open it. [Apple's instructions](https://support.apple.com/en-us/102445)
 
@@ -253,7 +268,7 @@ git push origin v3.0.0-beta.6
 
 Use a new tag after merging this versioning change; do not move or reuse `v3.0.0-beta.5`, which points to the failed release workflow's original commit.
 
-After publication, check all four downloads, including launch and two-version in-app updates on Windows, Linux, Apple Silicon and Intel. For a beta update test on Windows or Linux, run an older published prerelease EXE or AppImage, choose **Updates → Check for updates**, then **Restart to update**. The restarted title should show the new tag's version. On Mac, follow the [interactive macOS verification procedure](#interactive-macos-update-verification). The updater offers published prereleases to prerelease builds and uses the packages directly from the configured GitHub repository. The initial beta.1 tag used the earlier workflow and retains its manual draft-publication step.
+Follow the ARM64 rollout checklist for the first six-package stable release. For a two-version beta update test on Windows or Linux, run an older prerelease for the same architecture, choose **Updates → Check for updates**, then **Restart to update**. Confirm the restarted title shows the newer version. On Mac, follow the interactive verification procedure. [ARM64 rollout checklist](deployment/cloudflare/README.md#first-arm64-release) · [Interactive macOS verification](#interactive-macos-update-verification)
 
 #### Interactive macOS update verification
 
@@ -303,11 +318,13 @@ dotnet build src/sip-testing-tool.sln --configuration Release --no-restore
 dotnet test src/sip-testing-tool.sln --configuration Release --no-build --no-restore
 ```
 
-Run `dotnet msbuild build/VerifyPublishPaths.proj` to check all six desktop publish profiles, including Visual Studio's XML-stream reader that has no profile file location. This checks their output destinations without building, signing or packaging a release.
+Run `dotnet msbuild build/VerifyPublishPaths.proj` to check desktop publish profiles and architecture-specific staging, including how Visual Studio resolves destinations when it reads the profile as an XML stream.
 
 Run `pwsh -File build/TestReleaseVersion.ps1` with the .NET 10 SDK to check release versioning, ClickOnce version validation, workflow permissions and package validation. On Linux, install `squashfs-tools` to build and inspect the local AppImage fixtures. The suite covers the packaging prerequisite and cache tests and the offline GitHub digest and publication tests. You can also run the offline publication tests directly with `pwsh -File build/TestGitHubRelease.ps1`.
 
 For local static verification, run `pwsh -File build/VerifyDesktopRelease.ps1 -Directory <package-directory> -RuntimeIdentifier <rid> -Version <expected-version>`. Install `squashfs-tools` to inspect the AppImage payload on Linux. Use `-ApplicationPath <application.dll>` in place of the package directory and runtime identifier to check an unbundled build's version. To exercise Linux startup with the bundled runtime, run `xvfb-run --auto-servernum bash build/TestAppImage.sh <file>.AppImage` with Xvfb, xauth and the normal Linux desktop libraries installed.
+
+The pull-request workflow uses `build/TestWindowsZip.ps1` to open the packaged Windows ARM64 app. `build/TestPortableUpdate.ps1` builds two native test packages using the selected profile, serves release metadata and a SHA-256 digest from a local fixture, and checks that **Restart to update** replaces the installed file and opens the replacement window. Run it with `-RuntimeIdentifier win-arm64 -PublishProfile Windows-ARM64-Zip`, or use `xvfb-run --auto-servernum pwsh -File build/TestPortableUpdate.ps1 -RuntimeIdentifier linux-arm64 -PublishProfile Linux-ARM64-AppImage` on ARM64 Linux.
 
 Run `bash build/TestMacBuild.sh` on macOS, Linux or Git Bash to exercise the standalone Mac bootstrap with local tool/download fixtures. These checks cover architecture selection, paths with spaces, signed-bundle directory rules, relative links after copying the app, preserving previous builds and failure handling. Git Bash uses MSYS symbolic-link emulation for these fixtures. They use no network or installed SDK and leave diagnostics under `artifacts/mac build tests-…`; actual macOS launch and code-signing verification still require a Mac.
 

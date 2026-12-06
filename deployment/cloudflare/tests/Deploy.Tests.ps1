@@ -17,7 +17,9 @@ $tag = 'v3.0.2+build.7'
 $landingBody = "Latest stable release <strong>$tag</strong>"
 $locations = @{
     '/download/windows' = "$release/SIP-Testing-Tool_win-x64_$tag.zip"
+    '/download/windows-arm64' = "$release/SIP-Testing-Tool_win-arm64_$tag.zip"
     '/download/linux' = "$release/SIP-Testing-Tool_linux-x64_$tag.AppImage"
+    '/download/linux-arm64' = "$release/SIP-Testing-Tool_linux-arm64_$tag.AppImage"
     '/download/mac-arm64' = "$release/SIP-Testing-Tool_osx-arm64_v3.0.2%2bbuild.7.zip"
     '/download/mac-x64' = "$release/SIP-Testing-Tool_osx-x64_$tag.zip"
 }
@@ -114,7 +116,7 @@ function Assert-DeployFailure([hashtable]$Parameters, [string]$Expected) {
     $output = [Collections.Generic.List[string]]::new()
     $message = try { & $deployScript @Parameters *>&1 | ForEach-Object { $output.Add([string]$_) } }
                catch { $_.Exception.Message }
-    if (!$message -or !$message.Contains($Expected) -or $output.Contains('Verified the landing page and the four GitHub asset redirects.')) {
+    if (!$message -or !$message.Contains($Expected) -or ($output -cmatch 'Verified the landing page and \d+ GitHub asset redirects\.')) {
         throw "Expected failure containing '$Expected'. Received '$message'."
     }
     return $message
@@ -126,6 +128,23 @@ if ($requests.Count -ne 7 -or $clickOnce.BodyRead -or $commands.Count -or $sleep
 }
 
 $verifyOnly = @{ VerifyOnly = $true }
+$requireArm64 = @{ VerifyOnly = $true; RequireArm64 = $true }
+$null = Assert-DeployFailure $requireArm64 'The landing page does not advertise both ARM64 downloads.'
+$landingBody += '<a class="download" href="/download/windows-arm64"></a><a class="download" href="/download/linux-arm64"></a>'
+foreach ($parameters in @($verifyOnly, $requireArm64)) {
+    $requests.Clear()
+    $sleeps.Clear()
+    & $deployScript @parameters *> $null
+    if ($requests.Count -ne 9 -or !$requests.Contains('Head /download/windows-arm64') -or !$requests.Contains('Head /download/linux-arm64') -or $sleeps.Count) {
+        throw 'Verification must check both advertised ARM64 redirects.'
+    }
+}
+foreach ($overridePath in '/download/windows-arm64', '/download/linux-arm64') {
+    $x64 = $overridePath.Replace('-arm64', '')
+    $overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($locations[$x64]) } }
+    $null = Assert-DeployFailure $verifyOnly "$overridePath did not redirect to SIP-Testing-Tool_"
+}
+$landingBody = "Latest stable release <strong>$tag</strong>"
 $overridePath = '/download/windows'
 foreach ($location in @(
     $locations['/download/linux']

@@ -14,7 +14,9 @@ const ARCHITECTURE_HINTS = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
 const STABLE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const DOWNLOADS = [
     { path: "/download/windows", platform: "Windows", architecture: "x64", format: "ZIP", rid: "win-x64", extension: "zip" },
+    { path: "/download/windows-arm64", platform: "Windows", architecture: "ARM64", format: "ZIP", rid: "win-arm64", extension: "zip", optional: true },
     { path: "/download/linux", platform: "Linux", architecture: "x64", format: "AppImage", rid: "linux-x64", extension: "AppImage" },
+    { path: "/download/linux-arm64", platform: "Linux", architecture: "ARM64", format: "AppImage", rid: "linux-arm64", extension: "AppImage", optional: true },
     { path: "/download/mac-arm64", platform: "macOS", architecture: "Apple Silicon", format: "ZIP", rid: "osx-arm64", extension: "zip" },
     { path: "/download/mac-x64", platform: "macOS", architecture: "Intel", format: "ZIP", rid: "osx-x64", extension: "zip" },
 ];
@@ -23,15 +25,21 @@ async function readRelease(response) {
     if (!response?.ok) return null;
     const { tag_name, draft, prerelease, assets } = await response.json() ?? {};
     if (draft !== false || prerelease !== false || typeof tag_name !== "string" ||
-        !STABLE_TAG.test(tag_name) || !Array.isArray(assets) ||
-        !assets.every(asset => typeof asset?.name === "string" && asset.name.length > 0 &&
-            typeof asset.state === "string" && typeof asset.browser_download_url === "string")) {
+        !STABLE_TAG.test(tag_name) || !Array.isArray(assets)) {
         return null;
     }
-    return {
+    const release = {
         tag_name, draft, prerelease,
-        assets: assets.map(({ name, state, browser_download_url }) => ({ name, state, browser_download_url })),
+        assets: assets.filter(asset => typeof asset?.name === "string" && asset.name.length > 0)
+            .map(({ name, state, browser_download_url }) => ({
+                name,
+                state: typeof state === "string" ? state : null,
+                browser_download_url: typeof browser_download_url === "string" ? browser_download_url : null,
+            })),
     };
+    const wellFormed = release.assets.length === assets.length &&
+        release.assets.every(asset => asset.state !== null && asset.browser_download_url !== null);
+    return wellFormed || hasRequiredDownloads(release) ? release : null;
 }
 
 function assetLocation(release, download) {
@@ -43,11 +51,11 @@ function assetLocation(release, download) {
     const location = matches[0].browser_download_url;
     const expected = `${RELEASES_URL}/download/${tag}/${filename}`;
     // Build metadata's plus sign may be URL-encoded in either path segment.
-    return location.replace(/%2b/gi, "+") === expected ? location : null;
+    return typeof location === "string" && location.replace(/%2b/gi, "+") === expected ? location : null;
 }
 
-function hasAllDownloads(release) {
-    return release && DOWNLOADS.every(download => assetLocation(release, download));
+function hasRequiredDownloads(release) {
+    return release && DOWNLOADS.every(download => download.optional || assetLocation(release, download));
 }
 
 function futureDeadline(deadline, now) {
@@ -119,7 +127,7 @@ async function latestRelease(request, env, context) {
     try {
         cache = await caches.open("sip-tool-downloads");
         const cached = await readRelease(await cache.match(CACHE_KEY));
-        if (hasAllDownloads(cached)) return { release: cached };
+        if (hasRequiredDownloads(cached)) return { release: cached };
     } catch {
         // A cache failure is a miss.
     }
@@ -153,7 +161,7 @@ async function latestRelease(request, env, context) {
         return {};
     }
 
-    if (cache && hasAllDownloads(release)) {
+    if (cache && hasRequiredDownloads(release)) {
         try {
             const response = Response.json(release, { headers: { "Cache-Control": `max-age=${CACHE_TTL}` } });
             context.waitUntil(cache.put(CACHE_KEY, response).catch(() => {}));
@@ -178,17 +186,21 @@ function downloadRecommendation(headers) {
 
     const architecture = headers.get("Sec-CH-UA-Arch");
     const bitness = headers.get("Sec-CH-UA-Bitness");
-    if ((architecture && architecture !== '""' && architecture !== '"x86"') ||
+    if ((architecture && architecture !== '""' && architecture !== '"x86"' && architecture !== '"arm"') ||
         (bitness && bitness !== '""' && bitness !== '"64"')) return {};
-    if (/\b(?:aarch64|arm(?:64|v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
-    if (architecture === '"x86"' && bitness === '"64"') return { platform };
+    if (/\b(?:arm(?:v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
+    if (architecture === '"x86"' && /\b(?:aarch64|arm64)\b/i.test(agent)) return {};
+    if (bitness === '"64"' && (architecture === '"x86"' || architecture === '"arm"')) {
+        return { platform, architecture: architecture === '"arm"' ? "ARM64" : "x64" };
+    }
     return { needsArchitecture: architecture === null || bitness === null };
 }
 
-function landingPage(release, platform) {
-    const recommended = DOWNLOADS.filter(download => download.platform === platform);
-    const title = recommended.length ? `Download for ${recommended[0].platform}` : "";
+function landingPage(release, { platform, architecture }) {
+    const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
+    const recommended = available.filter(download => download.platform === platform && (isMac || download.architecture === architecture));
+    const title = recommended.length ? `Download for ${platform}` : "";
     const version = release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : "";
     return `<!doctype html>
 <html lang="en">
@@ -272,7 +284,7 @@ function landingPage(release, platform) {
                 ${recommended.length ? "" : version}
             </div>
             <ul role="list">
-                ${DOWNLOADS.map(({ path, platform, architecture, format }) => `<li>
+                ${available.map(({ path, platform, architecture, format }) => `<li>
                     <a class="download" href="${path}">
                         <span><strong>${platform}</strong><span class="detail">${architecture} · ${format}</span></span>
                         <span class="arrow" aria-hidden="true">↓</span>
@@ -308,11 +320,11 @@ export default {
             return respond(null, 302, { Location: `${SITE_URL}/` });
         }
         if (pathname === "/") {
-            const { platform, needsArchitecture } = downloadRecommendation(request.headers);
+            const recommendation = downloadRecommendation(request.headers);
             const { release } = await latestRelease(request, env, context);
-            return respond(landingPage(release, platform), 200, {
+            return respond(landingPage(release, recommendation), 200, {
                 "Accept-CH": ARCHITECTURE_HINTS,
-                ...(needsArchitecture && { "Critical-CH": ARCHITECTURE_HINTS }),
+                ...(recommendation.needsArchitecture && { "Critical-CH": ARCHITECTURE_HINTS }),
                 "Vary": `User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, ${ARCHITECTURE_HINTS}`,
                 "Content-Type": "text/html; charset=utf-8",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",

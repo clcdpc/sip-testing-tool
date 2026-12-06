@@ -119,16 +119,20 @@ function Get-DesktopGitHubReleaseAssets {
 
 function Assert-DesktopGitHubReleaseDigests {
     param([string]$Repository, [string]$Tag, [long]$ReleaseId, [bool]$Prerelease, [hashtable]$ExpectedDigests, [hashtable]$UploadedIds)
-    if ($ExpectedDigests.Count -ne 4) { throw 'Expected exactly four local release packages.' }
-    if ($UploadedIds.Count -ne 4) { throw 'Expected exactly four uploaded asset IDs.' }
+    $expectedNames = @(Get-DesktopReleaseAssetNames -Tag $Tag)
+    $count = $expectedNames.Count
+    if ($ExpectedDigests.Count -ne $count -or @($ExpectedDigests.Keys | Where-Object { $_ -cnotin $expectedNames }).Count) {
+        throw "Expected exactly $count local release packages."
+    }
+    if ($UploadedIds.Count -ne $count) { throw "Expected exactly $count uploaded asset IDs." }
     foreach ($hash in $ExpectedDigests.Values) {
         if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-fA-F]{64}\z') { throw 'Invalid local SHA-256.' }
     }
     $null = Get-DesktopDraftRelease -Repository $Repository -Tag $Tag -ReleaseId $ReleaseId -Prerelease $Prerelease
     $assets = @(Get-DesktopGitHubReleaseAssets -Repository $Repository -ReleaseId $ReleaseId)
-    if ($assets.Count -ne 4 -or @($assets.name | Sort-Object -Unique).Count -ne 4 -or
-        @($assets.id | Sort-Object -Unique).Count -ne 4) {
-        throw 'The draft must contain exactly the four expected release assets.'
+    if ($assets.Count -ne $count -or @($assets.name | Sort-Object -Unique).Count -ne $count -or
+        @($assets.id | Sort-Object -Unique).Count -ne $count) {
+        throw "The draft must contain exactly the $count expected release assets."
     }
     foreach ($asset in $assets) {
         if ($asset.name -isnot [string] -or $asset.name -cnotin @($ExpectedDigests.Keys) -or
@@ -155,7 +159,7 @@ function Assert-DesktopGitHubReleaseDigests {
     # Recheck the draft and its complete asset set immediately before publication.
     $null = Get-DesktopDraftRelease -Repository $Repository -Tag $Tag -ReleaseId $ReleaseId -Prerelease $Prerelease
     $finalAssets = @(Get-DesktopGitHubReleaseAssets -Repository $Repository -ReleaseId $ReleaseId)
-    if ($finalAssets.Count -ne 4) { throw 'The draft asset set changed during verification.' }
+    if ($finalAssets.Count -ne $count) { throw 'The draft asset set changed during verification.' }
     foreach ($asset in $assets) {
         $same = @($finalAssets | Where-Object {
             ($_.id -is [long] -or $_.id -is [int]) -and $_.id -eq $asset.id -and

@@ -63,11 +63,13 @@
     <ItemGroup>
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/ClickOnceProfile.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="clickonce" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-Zip.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/win-x64" />
+      <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-ARM64-Zip.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/win-arm64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Linux-AppImage.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/linux-x64" />
+      <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Linux-ARM64-AppImage.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/linux-arm64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-SingleFile.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/win-x64-single-file" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/macOS-arm64.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/osx-arm64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/macOS-x64.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/osx-x64" />
-      <ReleaseProfileCheck Include="@(ProfileCheck)" Condition="'%(ProfileCheck.Subdirectory)' == 'avalonia/releases/win-x64' or '%(ProfileCheck.Subdirectory)' == 'avalonia/releases/linux-x64'" />
+      <ReleaseProfileCheck Include="@(ProfileCheck)" Condition="$([System.String]::Copy('%(ProfileCheck.Subdirectory)').StartsWith('avalonia/releases/'))" />
     </ItemGroup>
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="VerifyProfile;VerifyReleaseStaging" Properties="ProfileFile=%(ProfileCheck.Identity);ApplicationProject=%(ProfileCheck.ApplicationProject);ExpectedSubdirectory=%(ProfileCheck.Subdirectory)" />
     <!-- Visual Studio passes the selected destination as a global property. It must still
@@ -76,7 +78,7 @@
   </Target>
 
   <Target Name="VerifyProfile" DependsOnTargets="ResolveReleasePublishPaths">
-    <Error Condition="'$(RuntimeIdentifier)' == 'linux-x64' and ('$(TargetFramework)' != 'net10.0' or '$(SelfContained)' != 'true' or '$(UseAppHost)' != 'true' or '$(PublishSingleFile)' != 'false' or '$(PublishTrimmed)' != 'false' or '$(PublishReadyToRun)' != 'false' or '$(PublishAot)' == 'true')" Text="$(ProfileFile): Linux AppImage publishing must remain self-contained on .NET 10 with a native apphost and separate, untrimmed runtime files." />
+    <Error Condition="'$(CreateDesktopPackage)' == 'true' and ('$(TargetFramework)' != 'net10.0' or !$(ExpectedSubdirectory.EndsWith('/$(RuntimeIdentifier)')))" Text="$(ProfileFile): desktop packages must target .NET 10 and use their runtime identifier as the release folder name." />
     <PropertyGroup>
       <ApplicationProjectDirectory>$(RepositoryDirectory)src/$(ApplicationProject)/</ApplicationProjectDirectory>
       <ExpectedPublishPath>$([System.IO.Path]::GetFullPath('$(RepositoryDirectory)artifacts/$(ExpectedSubdirectory)/'))</ExpectedPublishPath>

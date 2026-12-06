@@ -14,13 +14,10 @@ if ($Repository -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { throw 'Expec
 $prerelease = $releaseVersion.IsPrerelease
 
 # The workflow runs VerifyDesktopRelease.ps1 on each downloaded package first.
-$expectedNames = @(foreach ($rid in @('win-x64', 'linux-x64', 'osx-arm64', 'osx-x64')) {
-    $extension = if ($rid -eq 'linux-x64') { 'AppImage' } else { 'zip' }
-    "SIP-Testing-Tool_${rid}_v$Version.$extension"
-})
+$expectedNames = @(Get-DesktopReleaseAssetNames -Tag $Tag)
 $assets = @(Get-ChildItem -LiteralPath $Directory -Recurse -File -Force)
-if ($assets.Count -ne 4 -or @($assets.Name | Sort-Object -Unique).Count -ne 4) {
-    throw 'Expected exactly four uniquely named local release packages.'
+if ($assets.Count -ne $expectedNames.Count -or @($assets.Name | Sort-Object -Unique).Count -ne $expectedNames.Count) {
+    throw "Expected exactly $($expectedNames.Count) uniquely named local release packages."
 }
 foreach ($asset in $assets) {
     if ($asset.Name -cnotin $expectedNames -or $asset.Length -eq 0) { throw "Unexpected local release package: $($asset.Name)" }

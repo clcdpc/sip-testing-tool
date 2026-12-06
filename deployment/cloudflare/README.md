@@ -1,6 +1,6 @@
 # SIP Testing Tool download Worker
 
-The Worker serves the public landing page and resolves the four platform links against GitHub's designated latest stable release. Browsers download the original versioned packages directly from GitHub.
+The Worker serves the public landing page and resolves platform links against GitHub's latest stable release. Browsers download the versioned packages directly from GitHub.
 
 ## Routes
 
@@ -57,12 +57,12 @@ For routine rotation, provision the same replacement separately on the PRTG prob
 
 ### Verify after deployment
 
-Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks without deploying. The script verifies that each platform returns HTTP 302 to its exact GitHub asset for the stable tag shown on the landing page. It allows up to four download verification attempts, five seconds apart. If the landing page or a platform returns HTTP 429 or 503 with a valid `Retry-After` header, the script stops and reports when to retry. If HTTP verification fails after Wrangler succeeds, the script reports that the Worker is deployed and gives the verification command.
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. The script verifies the four original redirects and any ARM64 downloads shown on the landing page. Each must return HTTP 302 to the exact GitHub asset for the stable tag on that page. Add `-RequireArm64` to require both ARM64 cards and redirects. The script makes up to four attempts, five seconds apart. A landing page or download response of HTTP 429 or 503 with a valid `Retry-After` stops verification and reports when to retry. If verification fails after Wrangler succeeds, the script reports the Worker deployment and gives the verification command.
 
 Complete these checks on production after deployment.
 
-- Open `https://siptool.clcohio.org/` and check the four options, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`.
-- After the release metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each of `/download/windows`, `/download/linux`, `/download/mac-arm64` and `/download/mac-x64`. Expect HTTP 302, `Cache-Control: no-store`, and the corresponding versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
+- Open the landing page and check the available packages, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`. [Landing page](https://siptool.clcohio.org/)
+- After the metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each advertised download. Expect HTTP 302, `Cache-Control: no-store`, and the versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
 - Check that `/download/latest` redirects to the GitHub latest-release page and that an unknown path under `/download/` returns 404.
 - Confirm IIS still serves `/setup.exe` and `/sip-testing-tool.application` with HTTP 200 from HEAD requests.
 - On the actual PRTG probe, use **Scan Now** and confirm both the GitHub token health sensor and the native HTTP v2 download sensor work. [PRTG setup](../prtg/README.md)
@@ -78,17 +78,33 @@ Publish a stable GitHub release with the existing versioned names. The Worker au
 | Endpoint | Asset |
 | --- | --- |
 | `/download/windows` | `SIP-Testing-Tool_win-x64_v<version>.zip` |
+| `/download/windows-arm64` | `SIP-Testing-Tool_win-arm64_v<version>.zip` |
 | `/download/linux` | `SIP-Testing-Tool_linux-x64_v<version>.AppImage` |
+| `/download/linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` |
 | `/download/mac-arm64` | `SIP-Testing-Tool_osx-arm64_v<version>.zip` |
 | `/download/mac-x64` | `SIP-Testing-Tool_osx-x64_v<version>.zip` |
 
-If GitHub metadata is unavailable, the landing page omits the version and continues to show its links. An unavailable package returns 503 with a GitHub Releases fallback and a retry interval.
+The four original packages qualify a stable release for caching. The Windows and Linux ARM64 cards appear individually when their assets are validated in that same release. When GitHub metadata is unavailable, the page shows the four original cards and omits the version. An unavailable asset returns HTTP 503 with a GitHub Releases fallback and a retry interval.
+
+Windows and Linux recommendations require a recognized desktop platform and Client Hints with `x86` or `arm` architecture and `64` bitness. Visitors without sufficient hints or an available match see the download grid. Browsers that identify the system as macOS get both Mac choices. Some tablets in desktop mode send the same headers as a supported desktop and can receive its recommendations.
 
 GitHub rate-limit responses set a deadline under an authenticated Durable Object name for the requesting Cloudflare data center. The object keeps the later deadline when responses overlap. The Worker honors the later of the usable `Retry-After` and exhausted primary rate-limit reset deadlines, with a 60-second fallback when neither provides a future deadline. During the cooldown it serves valid cached metadata and skips requests to the GitHub metadata API. Any platform download returning 503 during the cooldown reports the remaining wait in `Retry-After`. `/download/latest` redirects directly to GitHub. [GitHub REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
 
 Requests already in flight or handled by another data center can still reach GitHub. If the Durable Object is unavailable, a rate-limited response still reports the wait supplied by GitHub or the 60-second fallback.
 
 The same Worker serves future releases automatically. Update it if the GitHub repository, naming convention, supported platforms, page design or relevant Cloudflare or GitHub APIs change.
+
+### First ARM64 release
+
+1. Merge the release changes after CI passes on both native ARM64 runners.
+2. Deploy the Worker with `pwsh -File ./Deploy.ps1` from this directory.
+3. Run `pwsh -File ./Deploy.ps1 -VerifyOnly` against the current four-package stable release.
+4. Publish the next stable desktop release through the established tag-driven workflow. [Release instructions](../../README.md#github-release-builds)
+5. Allow up to 10 minutes for release metadata to refresh at the Cloudflare data center handling the request.
+6. Run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` to check all six redirects and both ClickOnce origin URLs.
+7. Install each new package on matching ARM64 hardware and confirm startup. When a second ARM64 release is available, run **Updates → Check for updates** and **Restart to update** from the older build on each system.
+
+If the first six-package release reaches GitHub before the Worker is deployed, the existing Worker continues to serve the original four downloads from that release. GitHub Releases lists all six packages.
 
 ## Local validation
 

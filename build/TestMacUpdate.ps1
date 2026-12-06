@@ -11,7 +11,7 @@ if ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToS
 
 $project = Join-Path $PSScriptRoot '../src/sip-testing-tool/sip-testing-tool.csproj'
 $tests = Join-Path $PSScriptRoot '../tests/sip-desktop-tests/sip-desktop-tests.csproj'
-$handoffFixture = Join-Path $PSScriptRoot '../tests/macos-update-fixture/MacOSUpdateFixture.targets'
+$handoffFixture = Join-Path $PSScriptRoot '../tests/desktop-update-fixture/DesktopUpdateFixture.targets'
 $fixtures = [IO.Directory]::CreateTempSubdirectory('sip-mac-update-fixtures-')
 $previousFixtures = $env:SIP_MAC_UPDATE_FIXTURES
 try {

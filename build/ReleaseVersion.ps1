@@ -1,3 +1,18 @@
+$DesktopReleaseExtensions = [ordered]@{
+    'win-x64' = 'zip'
+    'win-arm64' = 'zip'
+    'linux-x64' = 'AppImage'
+    'linux-arm64' = 'AppImage'
+    'osx-arm64' = 'zip'
+    'osx-x64' = 'zip'
+}
+
+function Get-DesktopReleaseAssetNames([string]$Tag) {
+    foreach ($rid in $DesktopReleaseExtensions.Keys) {
+        "SIP-Testing-Tool_${rid}_$Tag.$($DesktopReleaseExtensions[$rid])"
+    }
+}
+
 function Get-DesktopReleaseVersion {
     param(
         [Parameter(Mandatory)][string]$Version,

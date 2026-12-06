@@ -25,7 +25,7 @@ chmod +x "$workspace/no-dotnet/dotnet"
 
 # Run the packaged launcher under Xvfb with runtime discovery pointed at an empty
 # location. /proc confirms which runtime the native apphost actually loaded.
-DOTNET_ROOT="$workspace/no-dotnet" DOTNET_ROOT_X64="$workspace/no-dotnet" \
+DOTNET_ROOT="$workspace/no-dotnet" DOTNET_ROOT_X64="$workspace/no-dotnet" DOTNET_ROOT_ARM64="$workspace/no-dotnet" \
 DOTNET_MULTILEVEL_LOOKUP=0 PATH="$workspace/no-dotnet:$PATH" \
 XDG_CONFIG_HOME="$workspace/config" \
     "$app_dir/AppRun" > "$workspace/startup.log" 2>&1 &
