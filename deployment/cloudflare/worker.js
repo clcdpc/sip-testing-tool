@@ -8,6 +8,7 @@ const CACHE_KEY = `${SITE_URL}/download/.release-metadata`;
 const CACHE_TTL = 600;
 const DEFAULT_RETRY_AFTER = 60;
 const UPSTREAM_TIMEOUT = 3000;
+const ARCHITECTURE_HINTS = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
 
 // The stable subset of build/ReleaseVersion.ps1, including optional SemVer build metadata.
 const STABLE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -163,24 +164,29 @@ async function latestRelease(request, env, context) {
     return { release };
 }
 
-function downloadPlatform(headers) {
+function downloadRecommendation(headers) {
     const agent = headers.get("User-Agent") ?? "";
     // Mobile browsers can report desktop tokens such as Linux or Macintosh.
     if (headers.get("Sec-CH-UA-Mobile") === "?1" ||
-        /\b(?:Android|iPhone|iPad|iPod|Mobile|Windows Phone|CrOS)\b/i.test(agent)) return null;
+        /\b(?:Android|iPhone|iPad|iPod|Mobile|Windows Phone|CrOS)\b/i.test(agent)) return {};
 
     const os = /\b(Windows NT|Macintosh|Linux)\b/i.exec(agent)?.[1].toLowerCase();
     const platform = { "windows nt": "Windows", macintosh: "macOS", linux: "Linux" }[os];
     const platformHint = headers.get("Sec-CH-UA-Platform");
-    if (!platform || (platformHint && platformHint !== `"${platform}"`)) return null;
-    if (platform === "macOS") return platform;
+    if (!platform || (platformHint && platformHint !== `"${platform}"`)) return {};
+    if (platform === "macOS") return { platform };
 
     const architecture = headers.get("Sec-CH-UA-Arch");
     const bitness = headers.get("Sec-CH-UA-Bitness");
     if ((architecture && architecture !== '""' && architecture !== '"x86"') ||
-        (bitness && bitness !== '""' && bitness !== '"64"')) return null;
-    if (/\b(?:aarch64|arm(?:64|v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return null;
-    return platform;
+        (bitness && bitness !== '""' && bitness !== '"64"')) return {};
+    if (/\b(?:aarch64|arm(?:64|v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
+    if (architecture === '"x86"' && bitness === '"64"') return { platform };
+
+    // Reduced Chromium user agents can say x64 on other architectures.
+    const reducedChromium = /\b(?:Chrome|Chromium|HeadlessChrome)\/\d+\.0\.0\.0\b/i.test(agent);
+    if (!reducedChromium && /\b(?:x86[_-]64|x64|amd64)\b/i.test(agent)) return { platform };
+    return { needsArchitecture: architecture === null || bitness === null };
 }
 
 function landingPage(release, platform) {
@@ -306,8 +312,12 @@ export default {
             return respond(null, 302, { Location: `${SITE_URL}/` });
         }
         if (pathname === "/") {
+            const { platform, needsArchitecture } = downloadRecommendation(request.headers);
             const { release } = await latestRelease(request, env, context);
-            return respond(landingPage(release, downloadPlatform(request.headers)), 200, {
+            return respond(landingPage(release, platform), 200, {
+                "Accept-CH": ARCHITECTURE_HINTS,
+                ...(needsArchitecture && { "Critical-CH": ARCHITECTURE_HINTS }),
+                "Vary": `User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, ${ARCHITECTURE_HINTS}`,
                 "Content-Type": "text/html; charset=utf-8",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
                 "X-Content-Type-Options": "nosniff",
