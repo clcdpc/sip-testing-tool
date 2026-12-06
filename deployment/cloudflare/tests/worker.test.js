@@ -13,7 +13,8 @@ const TEST_TOKEN = "fake-worker-test-token";
 const chromeAgent = platform => `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36`;
 const WINDOWS_AGENT = chromeAgent("Windows NT 10.0; Win64; x64");
 const CHROMIUM_LINUX_AGENT = chromeAgent("X11; Linux x86_64");
-const LINUX_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0";
+const FIREFOX_WINDOWS_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0";
+const FIREFOX_LINUX_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0";
 const MAC_AGENT = chromeAgent("Macintosh; Intel Mac OS X 10_15_7");
 const X64_HINTS = { "Sec-CH-UA-Arch": '"x86"', "Sec-CH-UA-Bitness": '"64"' };
 const PACKAGES = [
@@ -140,7 +141,7 @@ test("renders the latest stable version and four permanent links on the landing 
     assert.doesNotMatch(page, /ClickOnce|setup\.exe|\.application\b|application files|<script|releases\/download\//i);
 });
 
-test("requests missing architecture hints and shows the grid while Chromium x64 is unconfirmed", async () => {
+test("requests missing architecture hints and shows the grid while x64 is unconfirmed", async () => {
     const cases = [
         ["missing hints", {}, true],
         ["architecture only", { "Sec-CH-UA-Arch": '"x86"' }, true],
@@ -148,11 +149,16 @@ test("requests missing architecture hints and shows the grid while Chromium x64 
         ["empty hints", { "Sec-CH-UA-Arch": '""', "Sec-CH-UA-Bitness": '""' }, false],
     ];
     const architectureHeaders = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
-    for (const [platform, agent] of [["Windows", WINDOWS_AGENT], ["Linux", CHROMIUM_LINUX_AGENT]]) {
+    const browsers = [
+        ["Chromium on Windows", { "User-Agent": WINDOWS_AGENT, "Sec-CH-UA-Platform": '"Windows"' }],
+        ["Chromium on Linux", { "User-Agent": CHROMIUM_LINUX_AGENT, "Sec-CH-UA-Platform": '"Linux"' }],
+        ["Firefox on Windows", { "User-Agent": FIREFOX_WINDOWS_AGENT }],
+        ["Firefox on Linux", { "User-Agent": FIREFOX_LINUX_AGENT }],
+    ];
+    for (const [browser, headers] of browsers) {
         for (const [name, hints, missing] of cases) {
-            const label = `${platform} with ${name}`;
-            const headers = { "User-Agent": agent, "Sec-CH-UA-Platform": `"${platform}"`, ...hints };
-            const response = await request("/", "GET", "ORD", headers);
+            const label = `${browser} with ${name}`;
+            const response = await request("/", "GET", "ORD", { ...headers, ...hints });
             assert.equal(response.status, 200, label);
             assert.equal(response.headers.get("Accept-CH"), architectureHeaders, label);
             assert.equal(response.headers.get("Critical-CH"), missing ? architectureHeaders : null, label);
@@ -173,9 +179,7 @@ test("recommends the matching desktop packages and keeps all download cards", as
     const linuxOptions = [["/download/linux", "Download for Linux", "x64 · AppImage"]];
     const cases = [
         ["Windows", WINDOWS_AGENT, X64_HINTS, windowsOptions],
-        ["Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0", {}, windowsOptions],
         ["Linux", CHROMIUM_LINUX_AGENT, X64_HINTS, linuxOptions],
-        ["Linux", LINUX_AGENT, {}, linuxOptions],
         ["macOS", MAC_AGENT, {}, macOptions],
         ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"arm"' }, macOptions],
         ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"x86"' }, macOptions],
@@ -207,11 +211,11 @@ test("omits the recommendation for unsupported platforms and architectures or an
         ["ChromeOS", chromeAgent("X11; CrOS x86_64 14541.0.0")],
         ["ChromeOS platform hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Platform": '"Chrome OS"' }],
         ["mobile hint", MAC_AGENT, { "Sec-CH-UA-Mobile": "?1" }],
-        ["Windows ARM64", "Mozilla/5.0 (Windows NT 10.0; ARM64; rv:145.0) Gecko/20100101 Firefox/145.0"],
+        ["Windows ARM64", FIREFOX_WINDOWS_AGENT.replace("Win64; x64", "ARM64")],
         ["Windows ARM64 hints", WINDOWS_AGENT, { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' }],
-        ["Linux ARM64", LINUX_AGENT.replace("x86_64", "aarch64")],
+        ["Linux ARM64", FIREFOX_LINUX_AGENT.replace("x86_64", "aarch64")],
         ["Linux ARM64 hints", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' }],
-        ["Linux 32-bit", LINUX_AGENT.replace("x86_64", "i686")],
+        ["Linux 32-bit", FIREFOX_LINUX_AGENT.replace("x86_64", "i686")],
         ["Linux 32-bit hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Bitness": '"32"' }],
         ["missing user agent"],
         ["unrecognized user agent", "curl/8.12.1"],

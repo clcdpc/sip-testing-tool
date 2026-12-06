@@ -182,10 +182,6 @@ function downloadRecommendation(headers) {
         (bitness && bitness !== '""' && bitness !== '"64"')) return {};
     if (/\b(?:aarch64|arm(?:64|v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
     if (architecture === '"x86"' && bitness === '"64"') return { platform };
-
-    // Reduced Chromium user agents can say x64 on other architectures.
-    const reducedChromium = /\b(?:Chrome|Chromium|HeadlessChrome)\/\d+\.0\.0\.0\b/i.test(agent);
-    if (!reducedChromium && /\b(?:x86[_-]64|x64|amd64)\b/i.test(agent)) return { platform };
     return { needsArchitecture: architecture === null || bitness === null };
 }
 
