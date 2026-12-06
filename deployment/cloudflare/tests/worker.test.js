@@ -10,6 +10,10 @@ const REPOSITORY = "https://github.com/clcdpc/sip-testing-tool";
 const RELEASES = `${REPOSITORY}/releases`;
 const LATEST_API = "https://api.github.com/repos/clcdpc/sip-testing-tool/releases/latest";
 const TEST_TOKEN = "fake-worker-test-token";
+const chromeAgent = platform => `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36`;
+const WINDOWS_AGENT = chromeAgent("Windows NT 10.0; Win64; x64");
+const LINUX_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:145.0) Gecko/20100101 Firefox/145.0";
+const MAC_AGENT = chromeAgent("Macintosh; Intel Mac OS X 10_15_7");
 const PACKAGES = [
     ["/download/windows", "win-x64", "zip", "Windows", "x64 · ZIP"],
     ["/download/linux", "linux-x64", "AppImage", "Linux", "x64 · AppImage"],
@@ -80,15 +84,15 @@ beforeEach(context => {
     };
 });
 
-function incomingRequest(path, method = "GET", colo = "ORD") {
-    const incoming = new Request(new URL(path, SITE), { method });
+function incomingRequest(path, method = "GET", colo = "ORD", headers) {
+    const incoming = new Request(new URL(path, SITE), { method, headers });
     incoming.cf = { colo };
     return incoming;
 }
 
-async function request(path, method, colo) {
+async function request(path, method, colo, headers) {
     const pending = [];
-    const response = await worker.fetch(incomingRequest(path, method, colo), env, {
+    const response = await worker.fetch(incomingRequest(path, method, colo, headers), env, {
         waitUntil: promise => pending.push(promise),
     });
     await Promise.all(pending);
@@ -107,6 +111,11 @@ function assertUnavailable(response, retryAfter, message) {
     assert.equal(response.headers.get("Retry-After"), String(retryAfter), message);
     assert.equal(response.headers.get("Cache-Control"), "no-store", message);
     assert.equal(response.headers.get("Location"), null, message);
+}
+
+function assertDownloadCards(page, message) {
+    const paths = [...page.matchAll(/<a class="download" href="([^"]+)">/g)].map(([, path]) => path);
+    assert.deepEqual(paths, PACKAGES.map(([path]) => path), message);
 }
 
 test("renders the latest stable version and four permanent links on the landing page", async () => {
@@ -129,6 +138,58 @@ test("renders the latest stable version and four permanent links on the landing 
     assert.doesNotMatch(page, /ClickOnce|setup\.exe|\.application\b|application files|<script|releases\/download\//i);
 });
 
+test("recommends the matching desktop packages and keeps all download cards", async () => {
+    const macOptions = [["/download/mac-arm64", "Apple Silicon", "ZIP"], ["/download/mac-x64", "Intel", "ZIP"]];
+    const cases = [
+        ["Windows", WINDOWS_AGENT, { "Sec-CH-UA-Platform": '"Windows"', "Sec-CH-UA-Arch": '"x86"', "Sec-CH-UA-Bitness": '"64"' },
+            [["/download/windows", "Download for Windows", "x64 · ZIP"]]],
+        ["Linux", LINUX_AGENT, {}, [["/download/linux", "Download for Linux", "x64 · AppImage"]]],
+        ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"arm"' }, macOptions],
+        ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"x86"' }, macOptions],
+    ];
+    for (const [platform, agent, hints, expected] of cases) {
+        const response = await request("/", "GET", "ORD", { "User-Agent": agent, ...hints });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("Cache-Control"), "no-store");
+        const page = await response.text();
+        const section = /<section aria-labelledby="recommended">([\s\S]*?)<\/section>/.exec(page)?.[1];
+        assert.ok(section?.includes(`<h2 id="recommended">Download for ${platform}</h2>`));
+        assert.match(section, /Latest stable release <strong>v3\.0\.2<\/strong>/);
+        const links = /class="recommended-download" href="([^"]+)">\s*<strong>([^<]+)<\/strong>\s*<span class="detail">([^<]+)<\/span>/g;
+        assert.deepEqual([...section.matchAll(links)].map(match => match.slice(1)), expected);
+        if (platform === "macOS") assert.match(section, /Choose the chip or processor listed in About This Mac\./);
+        assert.match(page, /<\/header>\s*<section aria-labelledby="recommended">[\s\S]*<h2 id="downloads">All downloads<\/h2>/);
+        assertDownloadCards(page);
+    }
+    assert.equal(requests.length, 1);
+    assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
+});
+
+test("omits the recommendation for unsupported platforms and architectures or an unknown user agent", async () => {
+    const cases = [
+        ["Android tablet", chromeAgent("Linux; Android 10; K")],
+        ["iOS", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Version/18.6 Mobile/15E148 Safari/604.1"],
+        ["identifiable iPadOS", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.6 Mobile/15E148 Safari/604.1"],
+        ["ChromeOS", chromeAgent("X11; CrOS x86_64 14541.0.0")],
+        ["ChromeOS platform hint", chromeAgent("X11; Linux x86_64"), { "Sec-CH-UA-Platform": '"Chrome OS"' }],
+        ["mobile hint", MAC_AGENT, { "Sec-CH-UA-Mobile": "?1" }],
+        ["Windows ARM64", "Mozilla/5.0 (Windows NT 10.0; ARM64; rv:145.0) Gecko/20100101 Firefox/145.0"],
+        ["Windows ARM hint", WINDOWS_AGENT, { "Sec-CH-UA-Arch": '"arm"' }],
+        ["Linux ARM64", LINUX_AGENT.replace("x86_64", "aarch64")],
+        ["Linux 32-bit", LINUX_AGENT.replace("x86_64", "i686")],
+        ["Linux 32-bit hint", chromeAgent("X11; Linux x86_64"), { "Sec-CH-UA-Arch": '"x86"', "Sec-CH-UA-Bitness": '"32"' }],
+        ["missing user agent"],
+        ["unrecognized user agent", "curl/8.12.1"],
+    ];
+    for (const [name, agent, hints] of cases) {
+        const headers = agent ? { "User-Agent": agent, ...hints } : undefined;
+        const page = await (await request("/", "GET", "ORD", headers)).text();
+        assert.doesNotMatch(page, /aria-labelledby="recommended"|class="recommended-download"/, name);
+        assert.match(page, /<\/header>\s*<section aria-labelledby="downloads">\s*<div class="section-heading">\s*<h2 id="downloads">Downloads<\/h2>/, name);
+        assertDownloadCards(page, name);
+    }
+});
+
 test("redirects landing page aliases to the canonical URL without fetching GitHub", async () => {
     for (const path of ["/download", "/download/", "/download/index.html?source=bookmark"]) {
         assertRedirect(await request(path), `${SITE}/`);
@@ -136,12 +197,14 @@ test("redirects landing page aliases to the canonical URL without fetching GitHu
     assert.equal(requests.length, 0);
 });
 
-test("keeps all links available when GitHub is unreachable", async () => {
+test("keeps the recommendation and all links available when GitHub is unreachable", async () => {
     github = async () => { throw new TypeError("upstream connection failed"); };
-    const response = await request("/");
+    const response = await request("/", "GET", "ORD", { "User-Agent": WINDOWS_AGENT });
     assert.equal(response.status, 200);
     const page = await response.text();
-    for (const [path] of PACKAGES) assert.ok(page.includes(`href="${path}"`));
+    assert.match(page, /<h2 id="recommended">Download for Windows<\/h2>/);
+    assert.match(page, /class="recommended-download" href="\/download\/windows"/);
+    assertDownloadCards(page);
     assert.ok(page.includes(`href="${RELEASES}"`));
     assert.doesNotMatch(page, /Latest stable release|upstream connection failed/);
     assert.equal(writes.length, 0);
@@ -254,9 +317,10 @@ test("serves the latest-release shortcut directly, handles unknown paths and rej
 });
 
 test("HEAD preserves GET status and headers without a response body", async () => {
+    const headers = { "User-Agent": WINDOWS_AGENT };
     for (const path of ["/", "/download/", "/download/latest", "/download/windows", "/download/unknown"]) {
-        const get = await request(path);
-        const head = await request(path, "HEAD");
+        const get = await request(path, "GET", "ORD", headers);
+        const head = await request(path, "HEAD", "ORD", headers);
         assert.equal(head.status, get.status);
         assert.deepEqual([...head.headers], [...get.headers]);
         assert.equal(head.body, null);
