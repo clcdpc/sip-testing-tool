@@ -3,7 +3,8 @@
 param(
     [switch]$DryRun,
     [switch]$VerifyOnly,
-    [ValidatePattern('^[a-fA-F0-9]{32}$')][string]$AccountId
+    [ValidatePattern('^[a-fA-F0-9]{32}$')][string]$AccountId,
+    [switch]$RotateToken
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +82,7 @@ function Get-CloudflareLogin {
 }
 
 if ($DryRun -and $VerifyOnly) { throw 'Choose either DryRun or VerifyOnly.' }
+if ($RotateToken -and ($DryRun -or $VerifyOnly)) { throw 'RotateToken cannot be combined with DryRun or VerifyOnly.' }
 $verifyAgain = "Run 'pwsh -File ./Deploy.ps1 -VerifyOnly' to retry verification without redeploying."
 if ($VerifyOnly) {
     try { Test-Production } catch { throw "HTTP verification failed. $($_.Exception.Message) $verifyAgain" }
@@ -90,6 +92,7 @@ if ($VerifyOnly) {
 $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
 $savedAccountId = $env:CLOUDFLARE_ACCOUNT_ID
 $failure = 'Pre-deployment checks failed'
+$secretStatus = ''
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $nodeVersion = [version]((& node --version).TrimStart('v'))
@@ -110,7 +113,7 @@ try {
     }
     if (!$identity.loggedIn) { throw 'Sign in to the Cloudflare account that manages clcohio.org.' }
 
-    if (!$AccountId) { $AccountId = $savedAccountId }
+    if (!$AccountId -and $savedAccountId) { $AccountId = $savedAccountId }
     if (!$AccountId -and $identity.accounts.Count -eq 1) { $AccountId = $identity.accounts[0].id }
     if (!$AccountId) {
         $identity.accounts | Format-Table name, id | Out-Host
@@ -121,17 +124,37 @@ try {
     $env:CLOUDFLARE_ACCOUNT_ID = $account.id
 
     $secrets = Invoke-Wrangler secret list --format json | Out-String | ConvertFrom-Json
-    if (!($secrets | Where-Object { $_.name -ceq 'GITHUB_TOKEN' -and $_.type -ceq 'secret_text' })) {
-        throw "Add the GITHUB_TOKEN secret to sip-tool-downloads in the '$($account.name)' Cloudflare dashboard, then rerun Deploy.ps1. See README.md."
-    }
-
+    $hasSecret = $secrets | Where-Object { $_.name -ceq 'GITHUB_TOKEN' -and $_.type -ceq 'secret_text' }
+    $provisionToken = !$hasSecret -or $RotateToken
     Test-ClickOnceOrigin
-    if ((Read-Host "Type DEPLOY to update sip-tool-downloads in '$($account.name)' ($AccountId)") -cne 'DEPLOY') {
+
+    $confirmation = "Type DEPLOY to update sip-tool-downloads in '$($account.name)' ($AccountId)"
+    if ($provisionToken) {
+        $action = if ($hasSecret) { 'replace the existing' } else { 'create the required' }
+        Write-Host "Wrangler will prompt you to $action GITHUB_TOKEN secret. Saving it can deploy a Worker version immediately."
+        $confirmation += " and $action GITHUB_TOKEN secret"
+    }
+    if ((Read-Host $confirmation) -cne 'DEPLOY') {
         Write-Host 'Deployment cancelled.'
         return
     }
+
+    if ($provisionToken) {
+        $failure = 'GITHUB_TOKEN provisioning failed or was cancelled'
+        $savedLogSanitize = $env:WRANGLER_LOG_SANITIZE
+        try {
+            # Keep Wrangler's debug logs sanitized even if the caller disabled sanitization.
+            $env:WRANGLER_LOG_SANITIZE = 'true'
+            Invoke-Wrangler secret put GITHUB_TOKEN
+        } finally {
+            $env:WRANGLER_LOG_SANITIZE = $savedLogSanitize
+        }
+        $secretStatus = 'GITHUB_TOKEN was saved. '
+    }
+
     # A noninteractive Wrangler deploy cannot fall back to a default-scope login.
-    $failure = 'Wrangler deployment failed'
+    $failure = if ($provisionToken) { "${secretStatus}Saving it may already have deployed a Worker version. Wrangler deployment failed" }
+               else { 'Wrangler deployment failed' }
     Invoke-Wrangler deploy | ForEach-Object { Write-Host $_ }
 } catch {
     throw "$failure. $($_.Exception.Message)"
@@ -140,4 +163,4 @@ try {
     Pop-Location
 }
 
-try { Test-Production } catch { throw "The Worker is deployed. HTTP verification failed. $($_.Exception.Message) $verifyAgain" }
+try { Test-Production } catch { throw "${secretStatus}The Worker is deployed. HTTP verification failed. $($_.Exception.Message) $verifyAgain" }

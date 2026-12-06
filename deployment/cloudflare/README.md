@@ -18,30 +18,42 @@ Cloudflare matches the entire URL, including the query string. The exact routes 
 
 ## Deploy the Worker
 
-Use PowerShell 7.4 or later and Node.js 22.12 or later. From `deployment/cloudflare`, run the credential-free tests and the Wrangler 4.171.0 dry run.
+Use PowerShell 7.4 or later and Node.js 22.12 or later. Run the following commands from `deployment/cloudflare` in an interactive terminal.
 
-```powershell
-pwsh -File ./Deploy.ps1 -DryRun
-```
+1. Generate a fine-grained personal access token named `sip-tool-download-worker`. Select your personal GitHub account as **Resource owner** and **Public repositories (read-only)** for repository access. Leave additional repository and account permissions empty. Select **No expiration** if your policy permits it, or use an allowed lifetime. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) · [GitHub token settings](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+2. Run the deployment script. If prompted, select the Cloudflare account that manages `clcohio.org` or pass `-AccountId` on the command line. Review the account and operation and type `DEPLOY` to confirm.
 
-For the first authenticated deployment, generate a fine-grained personal access token named `sip-tool-download-worker`. Select your personal GitHub account as **Resource owner** and **Public repositories (read-only)** for repository access. Leave additional repository and account permissions empty. Select **No expiration** if your policy permits it, or use an allowed lifetime. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) · [GitHub token settings](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+   ```powershell
+   pwsh -File ./Deploy.ps1
+   ```
 
-1. In the Cloudflare account that manages `clcohio.org`, open **Workers & Pages → sip-tool-downloads → Settings → Variables and Secrets**. Add a variable of type **Secret**, name it `GITHUB_TOKEN`, and paste the token into the value field. Review and approve **Deploy** for this secret change. It deploys a new Worker version immediately. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/#via-the-dashboard)
-2. Run the command below. If prompted, select the Cloudflare account that manages `clcohio.org` or pass `-AccountId` on the command line. Confirm the account and type `DEPLOY` when prompted.
+3. Enter the token at Wrangler's masked prompt when `GITHUB_TOKEN` is missing. Saving the secret can deploy a Worker version immediately. The script then deploys the Worker code. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/#via-wrangler)
+
+For subsequent deployments, the same command reuses the stored secret.
 
 ```powershell
 pwsh -File ./Deploy.ps1
 ```
 
-The script runs the tests and dry run, signs in with restricted Cloudflare scopes when needed, and checks for the encrypted secret by name. Use the same command for later updates. Wrangler reuses the existing secret.
+The script runs the tests and dry run, signs in with restricted Cloudflare scopes when needed, and checks for the encrypted secret by name. If a later deployment or verification step fails, the script reports whether Wrangler already saved the secret.
+
+As an alternative, open **Workers & Pages → sip-tool-downloads → Settings → Variables and Secrets** in the Cloudflare dashboard, add `GITHUB_TOKEN` as a **Secret**, and approve **Deploy** for the secret change. [Cloudflare dashboard instructions](https://developers.cloudflare.com/workers/configuration/secrets/#via-the-dashboard)
 
 Before and after deployment and during `-VerifyOnly`, the script checks ClickOnce route isolation with HTTP 200 HEAD responses from `/setup.exe` and `/sip-testing-tool.application`. The Worker tests verify that the configured routes leave ClickOnce paths with IIS. The ClickOnce publishing process validates its manifests and packages.
 
-For routine rotation, update the secret in the dashboard and provision the same replacement on the PRTG probe. Wait at least 10 minutes after replacing the secret for the release metadata cache to expire, then run `pwsh -File ./Deploy.ps1 -VerifyOnly` to verify the production downloads. Run **Scan Now** on the PRTG GitHub token health sensor. Revoke the previous token only after both checks succeed. Revoke a compromised token immediately. [PRTG setup and rotation](../prtg/README.md)
-
 [wrangler.toml](wrangler.toml) configures the three routes, disables workers.dev and version URLs, and provisions the SQLite-backed `ReleaseCooldown` Durable Object. Cloudflare applies the Durable Object configuration during `wrangler deploy`. [Durable Object class exports](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)
 
-In the Cloudflare dashboard, confirm the three routes under **Settings → Domains & Routes**. If the dashboard offers a route failure mode, choose **Fail open** so quota exhaustion falls through to IIS. [Route setup](https://developers.cloudflare.com/workers/configuration/routing/routes/#set-up-a-route-in-the-dashboard) · [Request limits](https://developers.cloudflare.com/workers/platform/limits/#request)
+You can confirm the three routes under **Settings → Domains & Routes** in the Cloudflare dashboard. If the dashboard offers a route failure mode, choose **Fail open** so quota exhaustion falls through to IIS. [Route setup](https://developers.cloudflare.com/workers/configuration/routing/routes/#set-up-a-route-in-the-dashboard) · [Request limits](https://developers.cloudflare.com/workers/platform/limits/#request)
+
+### Rotate the GitHub token
+
+Run the deployment script with `-RotateToken`, review the confirmation, type `DEPLOY`, and enter the replacement at Wrangler's masked prompt. If the secret is missing, the script creates it. `-RotateToken` requires a deployment and cannot be combined with `-DryRun` or `-VerifyOnly`.
+
+```powershell
+pwsh -File ./Deploy.ps1 -RotateToken
+```
+
+For routine rotation, provision the same replacement separately on the PRTG probe. Wait at least 10 minutes after replacing the secret for the release metadata cache to expire, then run `pwsh -File ./Deploy.ps1 -VerifyOnly` to verify the production downloads. Run **Scan Now** on the PRTG GitHub token health sensor. Revoke the previous token only after both checks succeed. Revoke a compromised token immediately. [PRTG setup and rotation](../prtg/README.md)
 
 ### Verify after deployment
 
@@ -80,7 +92,7 @@ The same Worker serves future releases automatically. Update it if the GitHub re
 
 ## Local validation
 
-From this directory, run `npm test` with Node.js 22 or newer and `pwsh -File ./tests/Deploy.Tests.ps1` with PowerShell 7.4 or later. The Worker tests mock GitHub and storage. The deployment tests mock HTTP and Wrangler. GitHub Actions runs both suites and the credential-free Wrangler dry run.
+From this directory, run `pwsh -File ./Deploy.ps1 -DryRun` for the Worker tests and credential-free Wrangler 4.171.0 dry run. Run `pwsh -File ./tests/Deploy.Tests.ps1` for the deployment tests. The Worker tests mock GitHub and storage. The deployment tests mock HTTP and Wrangler. GitHub Actions runs both suites and the dry run.
 
 For a credential-free runtime smoke test, use a checkout without local GitHub credentials. Run `npm ci` and start Wrangler in one terminal, then run `npm run test:runtime` in a second terminal in this directory.
 

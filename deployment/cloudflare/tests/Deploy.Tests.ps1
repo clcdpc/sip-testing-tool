@@ -1,13 +1,13 @@
 #Requires -Version 7.4
 $ErrorActionPreference = 'Stop'
-$LASTEXITCODE = 0
-
 $deployScript = Join-Path $PSScriptRoot '../Deploy.ps1'
 $wranglerPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'node_modules/.bin/wrangler'
 if ($IsWindows) { $wranglerPath += '.cmd' }
 $wranglerAvailable = $true
-$accountId = 'a' * 32
+$testAccountId = 'a' * 32
 $secretList = '[{"name":"GITHUB_TOKEN","type":"secret_text"}]'
+$deploymentAnswer = 'DEPLOY'
+$secretExitCode = 0
 $failWrangler = $false
 $expectedSite = 'https://siptool.clcohio.org'
 $release = 'https://github.com/clcdpc/sip-testing-tool/releases/download/v3.0.2%2Bbuild.7'
@@ -21,6 +21,7 @@ $locations = @{
 }
 $requests = [Collections.Generic.List[string]]::new()
 $commands = [Collections.Generic.List[string]]::new()
+$prompts = [Collections.Generic.List[string]]::new()
 $sleeps = [Collections.Generic.List[int]]::new()
 $clickOnce = [pscustomobject]@{ StatusCode = 200; BodyRead = $false }
 $clickOnce | Add-Member ScriptProperty Content {
@@ -48,7 +49,14 @@ function Invoke-WebRequest {
 }
 
 function node { 'v24.0.0' }
-function Read-Host { 'DEPLOY' }
+function Read-Host([string]$Prompt) {
+    if (($requests -join '|') -cne 'Head /setup.exe|Head /sip-testing-tool.application') {
+        throw 'Expected ClickOnce checks before deployment confirmation.'
+    }
+    $commands.Add('confirm')
+    $prompts.Add($Prompt)
+    $deploymentAnswer
+}
 function Start-Sleep([int]$Seconds) { $sleeps.Add($Seconds) }
 function npm.cmd { npm @args }
 function npm {
@@ -71,8 +79,15 @@ function Invoke-TestWrangler {
     $commands.Add("wrangler $command")
     switch ($command) {
         'deploy --dry-run' { }
-        'whoami --json' { '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $accountId + '"}]}' }
+        'whoami --json' {
+            $global:LASTEXITCODE = 0
+            '{"loggedIn":true,"accounts":[{"name":"Test","id":"' + $testAccountId + '"}]}'
+        }
         'secret list --format json' { $secretList }
+        'secret put GITHUB_TOKEN' {
+            if ($env:WRANGLER_LOG_SANITIZE -cne 'true') { throw 'Expected Wrangler log sanitization during secret entry.' }
+            if ($secretExitCode) { pwsh -NoProfile -Command "exit $secretExitCode" }
+        }
         'deploy' { if ($failWrangler) { pwsh -NoProfile -Command 'exit 1' } }
         default { throw "Unexpected Wrangler command $command." }
     }
@@ -126,25 +141,95 @@ foreach ($case in @(
 $landingBody = "Latest stable release <strong>$tag</strong>"
 $overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @($locations[$overridePath]) } }
 $requests.Clear()
-$deploy = @{ AccountId = $accountId }
-$message = Assert-DeployFailure $deploy 'The Worker is deployed. HTTP verification failed.'
+$deploy = @{ AccountId = $testAccountId }
+$rotate = @{ AccountId = $testAccountId; RotateToken = $true }
+$savedAccountId = $env:CLOUDFLARE_ACCOUNT_ID
+try {
+    $env:CLOUDFLARE_ACCOUNT_ID = $null
+    $message = Assert-DeployFailure @{} 'The Worker is deployed. HTTP verification failed.'
+} finally {
+    $env:CLOUDFLARE_ACCOUNT_ID = $savedAccountId
+}
 if (!$message.Contains('Expected HTTP 302.') -or !$message.Contains('Deploy.ps1 -VerifyOnly') -or
+    $commands.Contains('wrangler secret put GITHUB_TOKEN') -or $prompts[0].Contains('GITHUB_TOKEN') -or
     @($commands -ceq 'wrangler deploy').Count -ne 1 -or $clickOnce.BodyRead -or
     @($requests -ceq 'Head /setup.exe').Count -ne 2 -or @($requests -ceq 'Head /sip-testing-tool.application').Count -ne 2) {
     throw 'Expected one successful deploy with ClickOnce HEAD checks before and after and guidance to retry verification.'
 }
 
-$commands.Clear()
-$savedSecretList = $secretList
-$secretList = '[]'
-$null = Assert-DeployFailure $deploy 'Pre-deployment checks failed. Add the GITHUB_TOKEN secret'
-if ($commands.Contains('wrangler deploy')) { throw 'A missing secret must stop deployment.' }
+$requests.Clear()
+$message = Assert-DeployFailure $rotate 'GITHUB_TOKEN was saved. The Worker is deployed. HTTP verification failed.'
+if (!$message.Contains('Deploy.ps1 -VerifyOnly')) { throw 'Expected guidance to retry HTTP verification after a rotation.' }
 
+$overridePath = $null
+$savedSecretList = $secretList
+$beforeConfirmation = 'ci --include=dev --no-audit --no-fund|test|wrangler deploy --dry-run|wrangler whoami --json|wrangler secret list --format json'
+$secretPut = 'wrangler secret put GITHUB_TOKEN'
+foreach ($case in @(
+    @{ Secrets = '[]'; Parameters = $deploy; Action = 'create the required' }
+    @{ Secrets = $savedSecretList; Parameters = $rotate; Action = 'replace the existing' }
+    @{ Secrets = '[]'; Parameters = $rotate; Action = 'create the required' }
+)) {
+    $secretList = $case.Secrets
+    $commands.Clear()
+    $requests.Clear()
+    $prompts.Clear()
+    $parameters = $case.Parameters
+    $output = & $deployScript @parameters *>&1
+    if (($commands -join '|') -cne "$beforeConfirmation|confirm|$secretPut|wrangler deploy" -or
+        $prompts[0] -cnotlike "Type DEPLOY* and $($case.Action) GITHUB_TOKEN secret" -or
+        ($output -join ' ') -cnotlike '*Saving it can deploy a Worker version immediately.*' -or $requests.Count -ne 9) {
+        throw "Expected to $($case.Action) secret after DEPLOY and then deploy and verify the Worker."
+    }
+
+    $commands.Clear()
+    $requests.Clear()
+    $deploymentAnswer = 'cancel'
+    $output = & $deployScript @parameters *>&1
+    $deploymentAnswer = 'DEPLOY'
+    if (($commands -join '|') -cne "$beforeConfirmation|confirm" -or ($output -join ' ') -notlike '*Deployment cancelled.*') {
+        throw 'Cancelling deployment must stop before any secret or Worker changes.'
+    }
+}
+
+$secretList = '[]'
+foreach ($secretExitCode in 1, 130) {
+    $commands.Clear()
+    $requests.Clear()
+    $message = Assert-DeployFailure $deploy 'GITHUB_TOKEN provisioning failed or was cancelled.'
+    if (($commands -join '|') -cne "$beforeConfirmation|confirm|$secretPut" -or $requests.Count -ne 2 -or
+        !$message.Contains("exit code: $secretExitCode")) {
+        throw 'Failed or cancelled secret provisioning must stop before deployment and report the native failure.'
+    }
+}
+$secretExitCode = 0
 $secretList = $savedSecretList
 $requests.Clear()
 $failWrangler = $true
 $null = Assert-DeployFailure $deploy 'Wrangler deployment failed.'
 if ($requests.Count -ne 2) { throw 'Expected only the pre-deployment HEAD checks after a Wrangler failure.' }
+
+$commands.Clear()
+$requests.Clear()
+$null = Assert-DeployFailure $rotate 'GITHUB_TOKEN was saved. Saving it may already have deployed a Worker version. Wrangler deployment failed.'
+if (($commands -join '|') -cne "$beforeConfirmation|confirm|$secretPut|wrangler deploy" -or $requests.Count -ne 2) {
+    throw 'Expected to report the saved secret and stop before verification after the subsequent deployment fails.'
+}
+
+$commands.Clear()
+$requests.Clear()
+$secretList = '[]'
+& $deployScript -DryRun *> $null
+if (($commands -join '|') -cne 'ci --include=dev --no-audit --no-fund|test|wrangler deploy --dry-run' -or $requests.Count) {
+    throw 'DryRun should stop after the local checks.'
+}
+
+$commands.Clear()
+foreach ($mode in 'DryRun', 'VerifyOnly') {
+    $null = Assert-DeployFailure @{ RotateToken = $true; $mode = $true } 'RotateToken cannot be combined with DryRun or VerifyOnly.'
+}
+$null = Assert-DeployFailure @{ DryRun = $true; VerifyOnly = $true } 'Choose either DryRun or VerifyOnly.'
+if ($commands.Count -or $requests.Count) { throw 'Invalid parameter combinations must fail before running any checks.' }
 
 $wranglerAvailable = $false
 $null = Assert-DeployFailure @{ DryRun = $true } "Wrangler executable not found at '$wranglerPath' after npm ci."
