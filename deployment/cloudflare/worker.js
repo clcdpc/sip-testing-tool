@@ -193,14 +193,19 @@ function downloadRecommendation(headers) {
     if (bitness === '"64"' && (architecture === '"x86"' || architecture === '"arm"')) {
         return { platform, architecture: architecture === '"arm"' ? "ARM64" : "x64" };
     }
-    return { needsArchitecture: architecture === null || bitness === null };
+    return { platform, needsArchitecture: architecture === null || bitness === null };
 }
 
 function landingPage(release, { platform, architecture }) {
     const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
-    const recommended = available.filter(download => download.platform === platform && (isMac || download.architecture === architecture));
+    const showPlatformChoices = isMac || (!architecture && Boolean(release));
+    const recommended = available.filter(download =>
+        download.platform === platform && (showPlatformChoices || download.architecture === architecture));
     const title = recommended.length ? `Download for ${platform}` : "";
+    const note = isMac
+        ? "Choose the chip or processor listed in About This Mac."
+        : "Choose the package that matches your system architecture.";
     const version = release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : "";
     return `<!doctype html>
 <html lang="en">
@@ -271,12 +276,12 @@ function landingPage(release, { platform, architecture }) {
             <ul role="list">
                 ${recommended.map(({ path, architecture, format }) => `<li>
                     <a class="recommended-download" href="${path}">
-                        <strong>${isMac ? architecture : title}</strong>
-                        <span class="detail">${isMac ? format : `${architecture} · ${format}`}</span>
+                        <strong>${showPlatformChoices ? architecture : title}</strong>
+                        <span class="detail">${showPlatformChoices ? format : `${architecture} · ${format}`}</span>
                     </a>
                 </li>`).join("\n                ")}
             </ul>
-            ${isMac ? `<p class="detail recommendation-note">Choose the chip or processor listed in About This Mac.</p>` : ""}
+            ${recommended.length > 1 ? `<p class="detail recommendation-note">${note}</p>` : ""}
         </section>` : ""}
         <section aria-labelledby="downloads">
             <div class="section-heading">
