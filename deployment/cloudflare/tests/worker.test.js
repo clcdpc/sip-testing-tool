@@ -159,15 +159,13 @@ test("renders the latest stable version and four permanent links on the landing 
     assert.equal(requests.length, 1);
 });
 
-test("requests missing architecture hints and recommends both desktop options while architecture is unconfirmed", async () => {
+test("requests missing architecture hints and shows both desktop options without a processor family", async () => {
     github = async () => Response.json(release("v3.0.3", ALL_PACKAGES));
     const cases = [
         ["missing hints", {}, true],
-        ["architecture only", { "Sec-CH-UA-Arch": '"x86"' }, true],
         ["bitness only", { "Sec-CH-UA-Bitness": '"64"' }, true],
         ["empty hints", { "Sec-CH-UA-Arch": '""', "Sec-CH-UA-Bitness": '""' }, false],
         ["empty architecture", { ...X64_HINTS, "Sec-CH-UA-Arch": "" }, false],
-        ["empty bitness", { ...ARM64_HINTS, "Sec-CH-UA-Bitness": '""' }, false],
     ];
     const architectureHeaders = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
     const options = {
@@ -185,25 +183,43 @@ test("requests missing architecture hints and recommends both desktop options wh
     for (const [browser, platform, headers] of browsers) {
         for (const [name, hints, missing] of cases) {
             const label = `${browser} on ${platform} with ${name}`;
-            const contradictory = browser.includes("ARM64") && hints["Sec-CH-UA-Arch"] === '"x86"';
             const response = await request("/", "GET", "ORD", { ...headers, ...hints });
             assert.equal(response.status, 200, label);
             assert.equal(response.headers.get("Accept-CH"), architectureHeaders, label);
-            assert.equal(response.headers.get("Critical-CH"), missing && !contradictory ? architectureHeaders : null, label);
+            assert.equal(response.headers.get("Critical-CH"), missing ? architectureHeaders : null, label);
             assert.equal(response.headers.get("Vary"),
                 `User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile, ${architectureHeaders}`, label);
             assert.equal(response.headers.get("Cache-Control"), "no-store", label);
             const page = await response.text();
-            assert.deepEqual(recommendationLinks(page), contradictory ? [] : options[platform], label);
-            if (contradictory) {
-                assert.doesNotMatch(page, /aria-labelledby="recommended"/, label);
-                assert.match(page, /<h2 id="downloads">Downloads<\/h2>/, label);
-            } else {
-                assert.ok(page.includes(`<h2 id="recommended">Download for ${platform}</h2>`), label);
-                assert.match(page, /Choose the package that matches your system architecture\./, label);
-                assert.match(page, /<h2 id="downloads">All downloads<\/h2>/, label);
-            }
+            assert.deepEqual(recommendationLinks(page), options[platform], label);
+            assert.ok(page.includes(`<h2 id="recommended">Download for ${platform}</h2>`), label);
+            assert.match(page, /Choose the package that matches your system architecture\./, label);
+            assert.match(page, /<h2 id="downloads">All downloads<\/h2>/, label);
             assertDownloadCards(page, label, ALL_PACKAGES);
+        }
+    }
+});
+
+test("filters partial architecture hints by processor family and labels the available option", async () => {
+    const cases = [
+        ["Linux ARM", CHROMIUM_LINUX_AGENT, { "Sec-CH-UA-Arch": '"arm"' }, ["/download/linux-arm64", "ARM64", "AppImage"]],
+        ["Windows ARM", WINDOWS_AGENT, { ...ARM64_HINTS, "Sec-CH-UA-Bitness": '""' }, ["/download/windows-arm64", "ARM64", "ZIP"]],
+        ["Windows x86", WINDOWS_AGENT, { "Sec-CH-UA-Arch": '"x86"' }, ["/download/windows", "x64", "ZIP"]],
+        ["Linux x86", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Bitness": "" }, ["/download/linux", "x64", "AppImage"]],
+    ];
+    for (const packages of [PACKAGES, ALL_PACKAGES]) {
+        entries.clear();
+        github = async () => Response.json(release("v3.0.3", packages));
+        for (const [name, agent, hints, option] of cases) {
+            const label = `${name} with ${packages.length} packages`;
+            const response = await request("/", "GET", "ORD", { "User-Agent": agent, ...hints });
+            assert.equal(response.headers.has("Critical-CH"), !("Sec-CH-UA-Bitness" in hints), label);
+            const page = await response.text();
+            const expected = packages.some(([path]) => path === option[0]) ? [option] : [];
+            assert.deepEqual(recommendationLinks(page), expected, label);
+            assert.equal(page.includes('aria-labelledby="recommended"'), expected.length > 0, label);
+            assert.ok(page.includes(`<h2 id="downloads">${expected.length ? "All downloads" : "Downloads"}</h2>`), label);
+            assertDownloadCards(page, label, packages);
         }
     }
 });
@@ -249,6 +265,7 @@ test("omits the recommendation for unsupported platforms and architectures or an
         ["mobile hint", MAC_AGENT, { "Sec-CH-UA-Mobile": "?1" }],
         ["Windows ARM64 with contradictory hints", FIREFOX_WINDOWS_AGENT.replace("Win64; x64", "ARM64"), X64_HINTS],
         ["Linux ARM64 with contradictory hints", FIREFOX_LINUX_AGENT.replace("x86_64", "aarch64"), X64_HINTS],
+        ["Linux ARM64 with a contradictory family hint", CHROMIUM_LINUX_AGENT.replace("x86_64", "aarch64"), { "Sec-CH-UA-Arch": '"x86"' }],
         ["Linux ARM32", CHROMIUM_LINUX_AGENT.replace("x86_64", "armv7l"), ARM64_HINTS],
         ["Linux unsupported architecture in user agent", CHROMIUM_LINUX_AGENT.replace("x86_64", "riscv64")],
         ["Windows ARM32 hint", WINDOWS_AGENT, { ...ARM64_HINTS, "Sec-CH-UA-Bitness": '"32"' }],
@@ -368,6 +385,7 @@ test("keeps the recommendation and all links available when GitHub is unreachabl
     for (const headers of [
         { "User-Agent": FIREFOX_WINDOWS_AGENT },
         { "User-Agent": FIREFOX_LINUX_AGENT },
+        { "User-Agent": WINDOWS_AGENT, "Sec-CH-UA-Arch": '"x86"' },
         { "User-Agent": WINDOWS_AGENT, ...ARM64_HINTS },
     ]) {
         const fallback = await (await request("/", "GET", "ORD", headers)).text();

@@ -190,18 +190,21 @@ function downloadRecommendation(headers) {
         (bitness && bitness !== '""' && bitness !== '"64"')) return {};
     if (/\b(?:arm(?:v\d\w*|hf|el)?|i[3-6]86|x86(?!-64)|Win32|ia64|s390x?|(?:loongarch|mips|ppc|riscv|sparc)\w*)\b/i.test(agent)) return {};
     if (architecture === '"x86"' && /\b(?:aarch64|arm64)\b/i.test(agent)) return {};
-    if (bitness === '"64"' && (architecture === '"x86"' || architecture === '"arm"')) {
-        return { platform, architecture: architecture === '"arm"' ? "ARM64" : "x64" };
-    }
-    return { platform, needsArchitecture: architecture === null || bitness === null };
+    const packageArchitecture = { '"x86"': "x64", '"arm"': "ARM64" }[architecture];
+    return {
+        platform,
+        architecture: packageArchitecture,
+        architectureConfirmed: Boolean(packageArchitecture) && bitness === '"64"',
+        needsArchitecture: architecture === null || bitness === null,
+    };
 }
 
-function landingPage(release, { platform, architecture }) {
+function landingPage(release, { platform, architecture, architectureConfirmed }) {
     const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
-    const showPlatformChoices = isMac || (!architecture && Boolean(release));
     const recommended = available.filter(download =>
-        download.platform === platform && (showPlatformChoices || download.architecture === architecture));
+        download.platform === platform && (isMac || release || architectureConfirmed) &&
+        (!architecture || download.architecture === architecture));
     const title = recommended.length ? `Download for ${platform}` : "";
     const note = isMac
         ? "Choose the chip or processor listed in About This Mac."
@@ -276,8 +279,8 @@ function landingPage(release, { platform, architecture }) {
             <ul role="list">
                 ${recommended.map(({ path, architecture, format }) => `<li>
                     <a class="recommended-download" href="${path}">
-                        <strong>${showPlatformChoices ? architecture : title}</strong>
-                        <span class="detail">${showPlatformChoices ? format : `${architecture} · ${format}`}</span>
+                        <strong>${architectureConfirmed ? title : architecture}</strong>
+                        <span class="detail">${architectureConfirmed ? `${architecture} · ${format}` : format}</span>
                     </a>
                 </li>`).join("\n                ")}
             </ul>
