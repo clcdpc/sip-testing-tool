@@ -20,8 +20,20 @@ Give the executable a JSON file path or one quoted inline JSON argument. `Host`,
 | Completed sequence | `0` | One `<prtg>` XML document. Each command channel reports `1` for success or `0` for failure, with sensor text for failed commands. |
 | Invalid input or fatal connection/transport error | `1` | A `<prtg>` document with `<error>1</error>` and diagnostic text. |
 
-For PRTG, run `sip-console.exe` from an **EXE/Script Advanced** sensor on the Windows probe. Pass the quoted absolute path to the JSON file as the sensor argument. Run the same command as the probe account to check that the XML and file permissions are correct. Store files containing credentials where only authorized users and the probe account can read them. Avoid inline credentials in shell history or sensor arguments.
+## PRTG EXE/Script Advanced sensors
 
-To upgrade, extract the matching newer release into a fresh folder, keep your command JSON, and point your scripts or PRTG sensor to the new executable. Verify `--version` and run a representative sequence before switching an unattended check.
+1. Download the SIP Console Windows ZIP that matches the probe's architecture. Extract it and copy `sip-console.exe` to `Custom Sensors\EXEXML` under the PRTG program installation directory on the probe machine. For a cluster probe, copy the executable to this subdirectory on every cluster node.
+2. Create an **EXE/Script Advanced** sensor and select `sip-console.exe` in **EXE/Script**. [Paessler EXE/Script Advanced sensor manual](https://manuals.paessler.com/exe_script_advanced_sensor.htm)
+3. In **Parameters**, enter the absolute path to the JSON configuration file in double quotes. Store files containing credentials where only the sensor's Windows account and authorized users can read them. In a cluster, make the configured path available on each applicable node. Avoid inline credentials in sensor arguments or shell history.
+
+### Upgrade an existing PRTG sensor
+
+Pause the affected sensors and extract the matching newer Windows package. Replace the executable in `Custom Sensors\EXEXML` under the filename the sensor already uses, including on each applicable cluster node. PRTG fixes the executable selection when the sensor is created.
+
+Run the installed executable with `--version`. Then run a representative sequence with the configured JSON as the sensor's Windows account and confirm the expected PRTG XML and channel values before resuming normal monitoring.
+
+## Upgrade a standalone installation
+
+Extract the matching newer release into a fresh folder and keep your command JSON. Verify `--version` and run a representative sequence before pointing your scripts to the new executable.
 
 The toolkit source is available from [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases). This archive includes the toolkit license and notices for the bundled .NET runtime and Newtonsoft.Json.
