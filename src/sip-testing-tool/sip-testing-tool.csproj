@@ -22,6 +22,5 @@
     <InternalsVisibleTo Include="sip-desktop-tests" />
     <ProjectReference Include="../sip-core/sip-core.csproj" />
     <AvaloniaResource Include="Assets/**" />
-    <EmbeddedResource Include="Services/InstallMacUpdate.sh" LogicalName="InstallMacUpdate.sh" />
   </ItemGroup>
 </Project>

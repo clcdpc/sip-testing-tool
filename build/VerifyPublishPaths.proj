@@ -67,8 +67,6 @@
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Linux-AppImage.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/linux-x64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Linux-ARM64-AppImage.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/releases/linux-arm64" />
       <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/Windows-SingleFile.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/win-x64-single-file" />
-      <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/macOS-arm64.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/osx-arm64" />
-      <ProfileCheck Include="$(RepositoryDirectory)src/sip-testing-tool/Properties/PublishProfiles/macOS-x64.pubxml" ApplicationProject="sip-testing-tool" Subdirectory="avalonia/publish/osx-x64" />
       <ReleaseProfileCheck Include="@(ProfileCheck)" Condition="$([System.String]::Copy('%(ProfileCheck.Subdirectory)').StartsWith('avalonia/releases/'))" />
     </ItemGroup>
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="VerifyProfile;VerifyReleaseStaging" Properties="ProfileFile=%(ProfileCheck.Identity);ApplicationProject=%(ProfileCheck.ApplicationProject);ExpectedSubdirectory=%(ProfileCheck.Subdirectory)" />

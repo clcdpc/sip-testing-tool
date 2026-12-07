@@ -6,7 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'CommandLineRelease.ps1')
-$nativeOs = if ($IsWindows) { 'win' } elseif ($IsLinux) { 'linux' } else { 'osx' }
+if ($RuntimeIdentifier -cnotin $DesktopReleaseExtensions.Keys) { throw "Unsupported release runtime identifier: $RuntimeIdentifier" }
+$nativeOs = if ($IsWindows) { 'win' } elseif ($IsLinux) { 'linux' } else { throw 'Packaged smoke tests require Windows or Linux.' }
 $nativeArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($RuntimeIdentifier -cne "$nativeOs-$nativeArch") { throw "Packaged smoke tests require a native $RuntimeIdentifier machine." }
 

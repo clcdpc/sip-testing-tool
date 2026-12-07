@@ -18,25 +18,6 @@ if ($PSCmdlet.ParameterSetName -eq 'Application') {
 }
 if ($RuntimeIdentifier -cnotin $DesktopReleaseExtensions.Keys) { throw "Unsupported desktop runtime identifier: $RuntimeIdentifier" }
 
-function Assert-ArchiveApplication {
-    param([IO.Compression.ZipArchiveEntry]$Entry, [switch]$WindowsExecutable)
-    $scratch = [IO.Directory]::CreateTempSubdirectory('sip-assembly-verify-')
-    $path = Join-Path $scratch.FullName $Entry.Name
-    try {
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $path)
-        if ($WindowsExecutable) {
-            Assert-WindowsAppHostArchitecture -Path $path -RuntimeIdentifier $RuntimeIdentifier
-        }
-        # Windows reads the native apphost's version resource before upload.
-        if (-not $WindowsExecutable -or $IsWindows) {
-            Assert-DesktopApplicationVersion -ApplicationPath $path -Version $Version
-        }
-    } finally {
-        [IO.File]::Delete($path)
-        $scratch.Delete()
-    }
-}
-
 $name = Get-ReleaseAssetName -Product sip-testing-tool -RuntimeIdentifier $RuntimeIdentifier -Tag "v$Version"
 $files = if ($PSCmdlet.ParameterSetName -eq 'File') { Get-Item -LiteralPath $PackagePath -Force }
     else { Get-ChildItem -LiteralPath $Directory -Force }
@@ -53,63 +34,18 @@ if ($RuntimeIdentifier -like 'win-*') {
         if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'sip-testing-tool.exe' -or $zip.Entries[0].Length -eq 0) {
             throw 'The Windows ZIP must contain exactly one application EXE at its root.'
         }
-        Assert-ArchiveApplication -Entry $zip.Entries[0] -WindowsExecutable
-    } finally { $zip.Dispose() }
-} elseif ($RuntimeIdentifier.StartsWith('osx-', [StringComparison]::Ordinal)) {
-    $zip = [IO.Compression.ZipFile]::OpenRead($asset)
-    try {
-        $root = 'SIP Testing Tool.app/Contents/'
-        foreach ($path in @('Info.plist', 'MacOS/sip-testing-tool', 'MacOS/sip-update-files', 'Resources/app.icns',
-            'Resources/sip-testing-tool.dll', 'Resources/System.Private.CoreLib.dll',
-            'Resources/sip-testing-tool.runtimeconfig.json', 'Frameworks/libcoreclr.dylib',
-            'Frameworks/libhostfxr.dylib', 'Frameworks/libhostpolicy.dylib', '_CodeSignature/CodeResources')) {
-            $entry = $zip.GetEntry($root + $path)
-            if ($null -eq $entry -or $entry.Length -eq 0) { throw "Missing macOS bundle file: $path" }
-        }
-        foreach ($entry in $zip.Entries) {
-            if (($entry.FullName -cnotlike 'SIP Testing Tool.app/*' -and $entry.FullName -cnotlike '__MACOSX/*') -or
-                $entry.FullName -cmatch '(^|/)\.\.(/|$)') {
-                throw "Unexpected macOS ZIP entry: $($entry.FullName)"
-            }
-        }
-        Assert-ArchiveApplication -Entry $zip.GetEntry($root + 'Resources/sip-testing-tool.dll')
-        foreach ($executable in @('sip-testing-tool', 'sip-update-files')) {
-            $stream = $zip.GetEntry($root + 'MacOS/' + $executable).Open()
-            try {
-                $header = [byte[]]::new(8)
-                $stream.ReadExactly($header)
-                Assert-MacAppHostArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name $executable
-            } finally { $stream.Dispose() }
-        }
-        $reader = [IO.StreamReader]::new($zip.GetEntry($root + 'Info.plist').Open())
-        try { [xml]$plist = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        $bundleVersion = ($Version -split '[-+]', 2)[0]
-        foreach ($key in @('CFBundleVersion', 'CFBundleShortVersionString')) {
-            $value = $plist.SelectSingleNode("/plist/dict/key[.='$key']/following-sibling::*[1]")
-            if ($null -eq $value -or $value.InnerText -cne $bundleVersion) { throw "Incorrect macOS $key." }
-        }
-        $reader = [IO.StreamReader]::new($zip.GetEntry($root + 'Resources/sip-testing-tool.runtimeconfig.json').Open())
-        try { $config = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-        if (-not $config.runtimeOptions.includedFrameworks -or $config.runtimeOptions.framework -or $config.runtimeOptions.frameworks) {
-            throw 'The macOS download must include its .NET runtime.'
-        }
-    } finally { $zip.Dispose() }
-    if ($IsMacOS) {
-        $scratch = [IO.Directory]::CreateTempSubdirectory('sip-macos-verify-')
+        $scratch = [IO.Directory]::CreateTempSubdirectory('sip-assembly-verify-')
+        $path = Join-Path $scratch.FullName 'sip-testing-tool.exe'
         try {
-            & ditto -x -k $asset $scratch.FullName
-            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the macOS release.' }
-            & codesign --verify --deep --strict (Join-Path $scratch.FullName 'SIP Testing Tool.app')
-            if ($LASTEXITCODE -ne 0) { throw 'The extracted macOS signature is invalid.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], $path)
+            Assert-WindowsAppHostArchitecture -Path $path -RuntimeIdentifier $RuntimeIdentifier
+            # Windows reads the native apphost's version resource before upload.
+            if ($IsWindows) { Assert-DesktopApplicationVersion -ApplicationPath $path -Version $Version }
         } finally {
-            $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-            if (-not $scratch.FullName.StartsWith($temporaryRoot, [StringComparison]::Ordinal) -or
-                -not $scratch.Name.StartsWith('sip-macos-verify-', [StringComparison]::Ordinal)) {
-                throw 'The verification scratch directory is outside the expected temporary location.'
-            }
-            $scratch.Delete($true)
+            [IO.File]::Delete($path)
+            $scratch.Delete()
         }
-    }
+    } finally { $zip.Dispose() }
 } else {
     $stream = [IO.File]::OpenRead($asset)
     try {

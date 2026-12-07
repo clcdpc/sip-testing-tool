@@ -20,6 +20,11 @@ test("local Workers runtime handles redirects, HEAD and an unknown path", async 
     assert.equal(latest.headers.get("Cache-Control"), "no-store");
     assert.equal(latest.body, null);
 
+    const retired = await request("/download/mock-server/osx-x64", "HEAD");
+    assert.equal(retired.status, 410);
+    assert.equal(retired.headers.get("Location"), null);
+    assert.equal(retired.body, null);
+
     assert.equal((await request("/download/unknown")).status, 404);
 });
 

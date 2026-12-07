@@ -17,8 +17,6 @@ const DESKTOP_DOWNLOADS = [
     { path: "/download/windows-arm64", platform: "Windows", architecture: "ARM64", format: "ZIP", rid: "win-arm64", extension: "zip", optional: true },
     { path: "/download/linux", platform: "Linux", architecture: "x64", format: "AppImage", rid: "linux-x64", extension: "AppImage" },
     { path: "/download/linux-arm64", platform: "Linux", architecture: "ARM64", format: "AppImage", rid: "linux-arm64", extension: "AppImage", optional: true },
-    { path: "/download/mac-arm64", platform: "macOS", architecture: "Apple Silicon", format: "ZIP", rid: "osx-arm64", extension: "zip" },
-    { path: "/download/mac-x64", platform: "macOS", architecture: "Intel", format: "ZIP", rid: "osx-x64", extension: "zip" },
 ];
 const COMMAND_LINE_PRODUCTS = [
     {
@@ -37,6 +35,11 @@ const COMMAND_LINE_PRODUCTS = [
     })),
 }));
 const DOWNLOADS = [...DESKTOP_DOWNLOADS, ...COMMAND_LINE_PRODUCTS.flatMap(product => product.downloads)];
+const RETIRED_DOWNLOADS = new Set([
+    "/download/mac-arm64", "/download/mac-x64",
+    "/download/console/osx-arm64", "/download/console/osx-x64",
+    "/download/mock-server/osx-arm64", "/download/mock-server/osx-x64",
+]);
 
 async function readRelease(response) {
     if (!response?.ok) return null;
@@ -195,11 +198,10 @@ function downloadRecommendation(headers) {
     if (headers.get("Sec-CH-UA-Mobile") === "?1" ||
         /\b(?:Android|iPhone|iPad|iPod|Mobile|Windows Phone|CrOS)\b/i.test(agent)) return {};
 
-    const os = /\b(Windows NT|Macintosh|Linux)\b/i.exec(agent)?.[1].toLowerCase();
-    const platform = { "windows nt": "Windows", macintosh: "macOS", linux: "Linux" }[os];
+    const os = /\b(Windows NT|Linux)\b/i.exec(agent)?.[1].toLowerCase();
+    const platform = { "windows nt": "Windows", linux: "Linux" }[os];
     const platformHint = headers.get("Sec-CH-UA-Platform");
     if (!platform || (platformHint && platformHint !== `"${platform}"`)) return {};
-    if (platform === "macOS") return { platform };
 
     const architecture = headers.get("Sec-CH-UA-Arch");
     const bitness = headers.get("Sec-CH-UA-Bitness");
@@ -234,14 +236,10 @@ function commandLineSection(product, release, platform) {
 
 function landingPage(release, { platform, architecture, architectureConfirmed }) {
     const available = DESKTOP_DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
-    const isMac = platform === "macOS";
     const recommended = available.filter(download =>
         download.platform === platform && (!architecture || download.architecture === architecture) &&
-        (release ? assetLocation(release, download) : isMac || architectureConfirmed));
+        (release ? assetLocation(release, download) : architectureConfirmed));
     const title = recommended.length ? `Download for ${platform}` : "";
-    const note = isMac
-        ? "Choose the chip or processor listed in About This Mac."
-        : "Choose the package that matches your system architecture.";
     const version = release ? `<p class="version">Latest stable release <strong>${release.tag_name}</strong></p>` : "";
     return `<!doctype html>
 <html lang="en">
@@ -306,7 +304,7 @@ function landingPage(release, { platform, architecture, architectureConfirmed })
         <header>
             <p class="publisher">Central Library Consortium</p>
             <h1>SIP Testing Tool</h1>
-            <p class="description">A cross-platform utility for testing SIP2 connections and commands.</p>
+            <p class="description">Test SIP2 connections and commands. Official downloads are available for Windows and Linux.</p>
         </header>
         ${recommended.length ? `<section aria-labelledby="recommended">
             <div class="section-heading">
@@ -321,7 +319,7 @@ function landingPage(release, { platform, architecture, architectureConfirmed })
                     </a>
                 </li>`).join("\n                ")}
             </ul>
-            ${recommended.length > 1 ? `<p class="detail recommendation-note">${note}</p>` : ""}
+            ${recommended.length > 1 ? `<p class="detail recommendation-note">Choose the package that matches your system architecture.</p>` : ""}
         </section>` : ""}
         <section aria-labelledby="downloads">
             <div class="section-heading">
@@ -377,6 +375,12 @@ export default {
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
             });
+        }
+
+        if (RETIRED_DOWNLOADS.has(pathname)) {
+            return respond(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Download retired</title>
+<p>Official macOS distributions have been discontinued. Historical downloads are available on <a href="${RELEASES_URL}">GitHub Releases</a>.</p></html>`,
+                410, { "Content-Type": "text/html; charset=utf-8" });
         }
 
         const download = DOWNLOADS.find(option => option.path === pathname);

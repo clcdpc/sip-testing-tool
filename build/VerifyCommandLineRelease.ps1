@@ -91,11 +91,7 @@ try {
             $header = [byte[]]::new(64)
             $stream.ReadExactly($header)
         } finally { $stream.Dispose() }
-        if ($RuntimeIdentifier.StartsWith('linux-')) {
-            Assert-LinuxElfArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name $executable
-        } else {
-            Assert-MacAppHostArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name $executable
-        }
+        Assert-LinuxElfArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name $executable
     }
     Write-Host "Verified $name"
 } finally {

@@ -57,12 +57,12 @@ For routine rotation, provision the same replacement separately on the PRTG prob
 
 ### Verify after deployment
 
-Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. It verifies the four original desktop redirects, advertised desktop ARM64 cards, and all twelve command-line routes. Advertised routes must return HTTP 302 to the exact product, architecture, and stable tag on the page. Command-line routes without a link must return HTTP 503 without a redirect. Add `-RequireArm64` to require both desktop ARM64 cards and redirects. The script makes up to four attempts, five seconds apart, and honors a valid `Retry-After` on unexpected HTTP 429 or 503 responses. If verification fails after Wrangler succeeds, the script reports the Worker deployment and gives the verification command.
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. It checks both x64 desktop links, any advertised ARM64 desktop links, and all eight Windows and Linux command-line routes. Advertised routes must return HTTP 302 to the exact product, architecture, and stable tag on the page. Command-line routes without a link must return HTTP 503 without a redirect. The six retired macOS routes must return HTTP 410. Add `-RequireArm64` to require both desktop ARM64 links and redirects. The script makes up to four attempts, five seconds apart, and honors a valid `Retry-After` on unexpected HTTP 429 or 503 responses. If verification fails after Wrangler succeeds, the script reports the Worker deployment and gives the verification command.
 
 Complete these checks on production after deployment.
 
 - Open the landing page and check the available packages, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`. [Landing page](https://siptool.clcohio.org/)
-- After the metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each advertised download. Expect HTTP 302, `Cache-Control: no-store`, and the versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow a download link to confirm GitHub serves the file.
+- After the metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each advertised download. Expect HTTP 302, `Cache-Control: no-store`, and the versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow all 12 links to confirm GitHub serves the files from the same stable release.
 - Check that `/download/latest` redirects to the GitHub latest-release page and that an unknown path under `/download/` returns 404.
 - Confirm IIS still serves `/setup.exe` and `/sip-testing-tool.application` with HTTP 200 from HEAD requests.
 - On the actual PRTG probe, use **Scan Now** and confirm both the GitHub token health sensor and the native HTTP v2 download sensor work. [PRTG setup](../prtg/README.md)
@@ -73,7 +73,7 @@ Remove the three Worker routes from **Domains & Routes**. Requests resume normal
 
 ## Future releases
 
-Publish a stable GitHub release with the versioned asset names below. The Worker authenticates to GitHub's latest-release API and caches release metadata for about 10 minutes per Cloudflare data center when the four original desktop assets validate. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+Publish a stable GitHub release with the versioned asset names below. The Worker authenticates to GitHub's latest-release API and caches release metadata for about 10 minutes per Cloudflare data center when both x64 desktop assets validate. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 
 | Endpoint | Asset |
 | --- | --- |
@@ -81,18 +81,16 @@ Publish a stable GitHub release with the versioned asset names below. The Worker
 | `/download/windows-arm64` | `SIP-Testing-Tool_win-arm64_v<version>.zip` |
 | `/download/linux` | `SIP-Testing-Tool_linux-x64_v<version>.AppImage` |
 | `/download/linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` |
-| `/download/mac-arm64` | `SIP-Testing-Tool_osx-arm64_v<version>.zip` |
-| `/download/mac-x64` | `SIP-Testing-Tool_osx-x64_v<version>.zip` |
 | `/download/console/<rid>` | `SIP-Console_<rid>_v<version>.<format>` |
 | `/download/mock-server/<rid>` | `SIP-Mock-Server_<rid>_v<version>.<format>` |
 
-The command-line routes accept `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64`. Windows uses `zip` and Linux and macOS use `tar.gz`. For example, `/download/console/win-x64` selects SIP Console for Windows x64, and `/download/mock-server/osx-arm64` selects SIP Mock Server for Apple Silicon.
+The command-line routes accept `win-x64`, `win-arm64`, `linux-x64`, and `linux-arm64`. Windows uses `zip` and Linux uses `tar.gz`. The old macOS paths (`/download/mac-arm64`, `/download/mac-x64`, and `osx-arm64` and `osx-x64` under each command-line product) return HTTP 410 with a link to historical GitHub releases.
 
-The four original packages qualify a stable release for caching. The Windows and Linux ARM64 cards appear individually when their assets are validated in that same release. When GitHub metadata is unavailable, the page shows the four original cards and omits the version. An unavailable asset returns HTTP 503 with a GitHub Releases fallback and a retry interval.
+The Windows and Linux ARM64 cards appear individually when their assets validate in the same stable release. Historical releases with macOS assets or without ARM64 remain compatible. When GitHub metadata is unavailable, the page shows the two x64 desktop cards and omits the version. An unavailable asset returns HTTP 503 with a GitHub Releases fallback and a retry interval.
 
 Both CLI sections use that same cached stable release and link only to assets that match their product, platform, and architecture. During the desktop-only transition the sections show their usage guides and an availability message. A missing or invalid CLI asset leaves the other validated downloads available. Prereleases and older versions remain accessible through GitHub Releases.
 
-With stable release metadata, the page highlights only packages with validated assets. Recognized macOS visitors see the available Apple Silicon and Intel choices. If no package qualifies for a recommendation, the page shows the download grid. When metadata is unavailable, the page can still highlight both Mac choices or a confirmed Windows or Linux x64 match.
+With stable release metadata, the page highlights only packages with validated assets. When metadata is unavailable, it can still highlight a confirmed Windows or Linux x64 match. Visitors on macOS and other unsupported systems see the download grid, the supported platforms, and a source repository link.
 
 On Windows and Linux, Client Hints with an `x86` or `arm` family and `64` bitness confirm the matching architecture. A processor family hint limits the options to that family even when bitness is unavailable. When the family hint is unavailable, an `ARM64` or `aarch64` user-agent marker limits the options to ARM64. Other supported desktop requests see all validated options for their OS, including browsers that report `x64` in the user agent. Unconfirmed options use architecture labels.
 
@@ -104,24 +102,12 @@ Requests already in flight or handled by another data center can still reach Git
 
 The same Worker serves future releases automatically. Update it if the GitHub repository, naming convention, supported platforms, page design or relevant Cloudflare or GitHub APIs change.
 
-### First ARM64 release
-
-1. Merge the release changes after CI passes on both native ARM64 runners.
-2. Deploy the Worker with `pwsh -File ./Deploy.ps1` from this directory.
-3. Run `pwsh -File ./Deploy.ps1 -VerifyOnly` against the current four-package stable release.
-4. Publish the next stable desktop release through the established tag-driven workflow. [Release instructions](../../README.md#github-release-builds)
-5. Allow up to 10 minutes for release metadata to refresh at the Cloudflare data center handling the request.
-6. Run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` to check all six redirects and both ClickOnce origin URLs.
-7. Install each new package on matching ARM64 hardware and confirm startup. When a second ARM64 release is available, run **Updates → Check for updates** and **Restart to update** from the older build on each system.
-
-If the first six-package release reaches GitHub before the Worker is deployed, the existing Worker continues to serve the original four downloads from that release. GitHub Releases lists all six packages.
-
 ### First combined release
 
 1. Preview the Worker locally and run the package quick starts before approving the PR. [Local validation](#local-validation) · [Local package commands](../../README.md#local-command-line-packages)
-2. After approval and merge, push a fresh tag for the first combined release and wait for the 18 assets to appear on GitHub. [Release instructions](../../README.md#github-release-builds)
-3. Run `pwsh -File ./Deploy.ps1` from this directory when ready to update the Worker. Deployment also works against a desktop-only stable release, which will show the CLI availability messages until a combined stable release becomes latest.
-4. After the metadata cache refreshes, run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` and confirm the page advertises all 18 downloads for the combined stable tag.
+2. After approval and merge, push a fresh stable tag and wait for GitHub Actions to publish the combined release with all 12 application packages. [Release instructions](../../README.md#github-release-builds)
+3. From this directory, run `pwsh -File ./Deploy.ps1`, select the account if prompted, and type `DEPLOY` to confirm.
+4. Allow up to 10 minutes for the metadata cache to refresh. Run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` and confirm it reports 12 available application downloads. Follow all 12 links and confirm the ClickOnce installer and deployment manifest still return HTTP 200.
 
 ## Local validation
 

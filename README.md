@@ -1,20 +1,22 @@
 # SIP Testing Tool
 
-SIP Testing Tool is a toolkit for interactive SIP2 testing, scripted checks, and local simulation. The desktop app, SIP Console, and SIP Mock Server are separate downloads in the same Windows, Linux, and macOS release. [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases)
+SIP Testing Tool is a toolkit for interactive SIP2 testing, scripted checks, and local simulation. The desktop app, SIP Console, and SIP Mock Server are separate downloads in the same release. Official binary distributions and automated testing cover Windows and Linux on x64 and ARM64. [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases)
 
 The download page provides permanent links to the latest stable packages. During the rollout, existing desktop links continue to work and command-line links appear as their assets become available in the latest stable release. [Download page](https://siptool.clcohio.org/) · [Permanent URLs and Worker deployment](deployment/cloudflare/README.md#future-releases)
 
-**Avalonia is the sole supported SIP Testing Tool desktop app**, targeting Windows, Linux and macOS. The canonical project is `src/sip-testing-tool`, with `sip-testing-tool.exe` on Windows, `sip-testing-tool.dll` on Linux, and `sip-testing-tool` inside the macOS app bundle.
+**Avalonia is the supported SIP Testing Tool desktop app.** The project is `src/sip-testing-tool`.
 
 The main window's title shows the running release version, including prerelease identifiers, for example **SIP Testing Tool v3.0.0-beta.6**. The title and updater read the same application informational version; commit/build metadata is omitted from the title.
 
-Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first project, **sip-testing-tool**, is the desktop startup project. Use **Build Solution** and **Start Debugging**; NuGet restores the dependencies. The Avalonia extension for Visual Studio is optional for XAML previewing. The complete solution also builds with the .NET 10 SDK on Linux and macOS.
+Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first project, **sip-testing-tool**, is the desktop startup project. Use **Build Solution** and **Start Debugging**. NuGet restores the dependencies. The Avalonia extension for Visual Studio is optional for XAML previewing. You can also run `dotnet build src/sip-testing-tool.sln` with the .NET 10 SDK.
+
+On macOS, you can attempt a build from source using the same .NET command. Compatibility is unverified. Automatic binary updates are available only for supported desktop packages.
 
 ## Projects
 
 | Project | Purpose |
 | --- | --- |
-| `src/sip-testing-tool` | Avalonia desktop app with updates for portable Windows x64 and ARM64, Linux x64 and ARM64 AppImages, and both macOS architectures. |
+| `src/sip-testing-tool` | Avalonia desktop app with updates for portable Windows EXEs and Linux AppImages on x64 and ARM64. |
 | `src/sip-core` | Shared SIP client used by the desktop app and console. |
 | `src/sip-console` | [SIP Console](src/sip-console/README.md) runs JSON command sequences for scripted testing and PRTG monitoring. |
 | `src/sip-mock-server` | [Standalone SIP2 mock server](src/sip-mock-server/README.md) with Standard and Polaris profiles, fictional records generated on demand, and optional strict authentication. |
@@ -164,7 +166,6 @@ Select **Windows-Zip** for x64 or **Windows-ARM64-Zip** for ARM64 in Visual Stud
 | `Linux-AppImage` | `artifacts/avalonia/releases/linux-x64` | `SIP-Testing-Tool_linux-x64_v<version>.AppImage` |
 | `Linux-ARM64-AppImage` | `artifacts/avalonia/releases/linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` |
 | `Windows-SingleFile` | `artifacts/avalonia/publish/win-x64-single-file` | The EXE directly |
-| `macOS-arm64` / `macOS-x64` | `artifacts/avalonia/publish/osx-<architecture>` | Use the Mac build instructions below for an app bundle |
 
 **Both Linux AppImages include .NET 10.** Download the AppImage for your architecture, keep it in a writable location, make it executable, and run it. Use `linux-x64` or `linux-arm64` for `<rid>`. [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases)
 
@@ -193,7 +194,7 @@ dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-SingleF
 
 Run the Linux publish command on Linux. It publishes the native apphost, application resources, dependencies and complete .NET 10 runtime with single-file publishing, trimming, Native AOT and ReadyToRun disabled, then packages that output into one AppImage. Each packaging profile produces one download. Local publishing can rebuild the same version; the release workflow refuses to replace a published GitHub release.
 
-Local builds, Visual Studio publishing and the standalone Mac build default to **`0.0.0-dev`**, with optional SDK-added commit metadata. They work without Git tags or GitHub Actions variables, and do not infer a release version from local tags. Development packages keep that identity in their filenames and title and skip automatic update requests, including when packaged as an EXE, AppImage or Mac app bundle. For a deliberately versioned manual publish, append an explicit MSBuild version, for example `dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-Zip -p:Version=3.0.0-beta.6`. Do not edit the project file to increment a release version. Packaging verifies the embedded application version before producing a download.
+Local builds and Visual Studio publishing default to **`0.0.0-dev`**, with optional SDK-added commit metadata. They work without Git tags or GitHub Actions variables, and do not infer a release version from local tags. Development packages keep that identity in their filenames and title and skip automatic update requests, including when packaged as an EXE or AppImage. For a deliberately versioned manual publish, append an explicit MSBuild version, for example `dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=Windows-Zip -p:Version=3.0.0-beta.6`. Do not edit the project file to increment a release version. Packaging verifies the embedded application version before producing a download.
 
 The app uses StageKit.Updatum to select compatible assets and download verified updates from published GitHub Releases. Stable builds receive stable releases only. Prerelease builds, such as `2.1.2-beta.1`, receive newer prereleases and stable releases. Installing a stable release returns the app to stable-only updates. Version selection follows semantic version precedence, so `beta.2` precedes `beta.10`, and the final `2.1.2` follows every `2.1.2` prerelease. Commit/build metadata does not affect ordering. The app checks every page of GitHub releases before selecting the highest compatible version, regardless of publication order. If a required page fails, the app reports that the check is unavailable. After a complete check, the app reports whether the installed version is current or newer eligible releases lack a compatible update. [StageKit.Updatum](https://github.com/sn4k3/StageKit/tree/v0.4.1/src/StageKit.Updatum) · [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases) · [Semantic versioning](https://semver.org/)
 
@@ -203,19 +204,13 @@ Available updates download in the background and require a verified SHA-256 dige
 
 On Windows and Linux, Updatum uses a temporary backup while replacing the existing EXE or AppImage and retaining its filename. A failed file swap restores the previous file. Updatum 0.4.1 may show its temporary Windows command window during restart. Only Windows ClickOnce builds have a publisher signature.
 
-Updates follow the running executable's architecture. An x64 executable on Windows ARM64 still receives x64 updates. ARM64 installations need a matching asset, so older four-package releases cannot supply an ARM64 update.
+Updates follow the running executable's architecture. An x64 executable on Windows ARM64 still receives x64 updates. ARM64 installations need a matching asset, which is absent from releases that predate ARM64 packaging.
 
-### Updates on macOS
+### Historical macOS releases
 
-Existing Mac users must manually install the first release that supports automatic updates. Subsequent compatible releases are available in the app. On macOS 14 or later, download the `osx-arm64` ZIP for Apple Silicon or the `osx-x64` ZIP for Intel. Extract the ZIP, move the `.app` in Finder to `~/Applications` or another local folder where you can replace it, and open it there. `/Applications` works when your account can replace the bundle. The app selects updates for the architecture that is running, including the Intel ZIP when running under Rosetta.
+Existing installations can continue to run as installed. Historical macOS packages remain available from GitHub Releases. New official releases contain Windows and Linux packages only. [Historical macOS downloads](https://github.com/clcdpc/sip-testing-tool/releases/tag/v3.0.3)
 
-Automatic updates require a writable local folder on a volume that supports atomic directory exchange, such as APFS. If macOS opens a translocated copy or the app is on a read-only or unsupported volume, quit the app, move it in Finder to a writable Applications folder, and reopen it. You can also install the correct ZIP manually. If you move or replace the bundle while the app is running, reopen the intended installation before checking again. The updater defers while another copy from the installation is running or another login has SIP Testing Tool open.
-
-The installer copies the downloaded ZIP into a private directory beside the app. It checks the copy against the GitHub asset's SHA-256 digest, inspects its ZIP structure and extracts it with `ditto` to preserve relative links. It verifies the bundle identity, release version, executable architectures, update helper, runtime files and ad-hoc signature. After normal shutdown, the helper takes an exclusive lock for the installation folder. It compares the installed folder's identity and the application assembly's fingerprint with the values recorded at startup. It rechecks the staged app and exchanges both complete bundles in one filesystem operation, then asks Launch Services to open the original installation path.
-
-An interrupted helper leaves the installed path occupied. Before the exchange it contains the original app. After the exchange it contains the replacement, with the previous app in the staging directory. macOS releases the lock when the helper exits, so you can reopen the installed app and retry an available update. The helper removes its workspace after Launch Services accepts the relaunch. If Launch Services rejects the request, the helper exchanges the bundles back when it can confirm both identities and that neither is running.
-
-For a failed or interrupted restart, check `~/Library/Logs/SIP Testing Tool/macOS-update.log` for the staging directory and any retained bundle. After an exchange, the previous app is under `replacement/` in that directory. If the installed app cannot open, quit any other copies, verify the previous bundle's version and signature, and use Finder to move it back into place or install the correct GitHub ZIP manually. You can remove the hidden staging directory once the app opens and you have recovered any bundle you need.
+The `v3.0.3` desktop updater checks for the macOS ZIP that matches the running architecture. If a newer eligible release lacks a matching ZIP and no other newer compatible release is available, it reports “A newer release has no compatible update for this installation.” This behavior is built into the historical application. Earlier macOS packages offered manual updates through GitHub Releases.
 
 ### ClickOnce on Windows
 
@@ -242,21 +237,20 @@ For manual installation and upgrade tests, use a clean Windows VM and a staging 
 
 The **SIP Testing Tool release** GitHub Actions workflow builds all three executables from a `vMAJOR.MINOR.PATCH` tag with optional prerelease and build metadata. The workflow validates the tag and passes its version to every application using `-p:Version`. The desktop title and both `--version` commands keep the prerelease suffix and omit build metadata. Windows file and assembly versions use the numeric components with a zero revision. Ordinary local builds default to `0.0.0-dev`.
 
-Every combined release contains exactly 18 application packages. Replace `<rid>` with the matching runtime identifier and `<version>` with the version from the tag.
+Every combined release contains exactly 12 application packages. Replace `<rid>` with the matching runtime identifier and `<version>` with the version from the tag.
 
 | Operating system | Runtime identifiers | SIP Testing Tool | SIP Console | SIP Mock Server |
 | --- | --- | --- | --- | --- |
 | Windows | `win-x64`, `win-arm64` | `SIP-Testing-Tool_<rid>_v<version>.zip` | `SIP-Console_<rid>_v<version>.zip` | `SIP-Mock-Server_<rid>_v<version>.zip` |
 | Linux | `linux-x64`, `linux-arm64` | `SIP-Testing-Tool_<rid>_v<version>.AppImage` | `SIP-Console_<rid>_v<version>.tar.gz` | `SIP-Mock-Server_<rid>_v<version>.tar.gz` |
-| macOS | `osx-x64` (Intel), `osx-arm64` (Apple Silicon) | `SIP-Testing-Tool_<rid>_v<version>.zip` | `SIP-Console_<rid>_v<version>.tar.gz` | `SIP-Mock-Server_<rid>_v<version>.tar.gz` |
 
-The six native builds run the Avalonia, shared protocol, console, and mock server suites. Each verifies the desktop package and runs both CLI executables from their extracted archives against a local mock server before uploading artifacts. The pull request workflow builds development packages and exercises the same CLI smoke tests.
+The four native builds run the Avalonia, shared protocol, console, and mock server suites. Each verifies the desktop package and runs both CLI executables from their extracted archives against a local mock server before uploading artifacts. The pull request workflow builds development packages and exercises the same CLI smoke tests.
 
-After all native jobs succeed, the publication job verifies the workflow artifact digests and statically checks the downloaded packages. `build/PublishGitHubRelease.ps1` creates or reuses a draft for the triggering tag and compares the local SHA-256 of every final archive with GitHub's digest. Only the complete, verified 18-package draft becomes public. Retries replace stale assets on the draft, and published releases are protected from replacement. Pre-releases are excluded from **Latest**. Only the publication job has `contents: write`, and only its publication step receives `GH_TOKEN`.
+After all native jobs succeed, the publication job verifies the workflow artifact digests and statically checks the downloaded packages. `build/PublishGitHubRelease.ps1` creates or reuses a draft for the triggering tag and compares the local SHA-256 of every final archive with GitHub's digest. Only the complete, verified 12-package draft becomes public. Retries replace stale assets on the draft, and published releases are protected from replacement. Pre-releases are excluded from **Latest**. Only the publication job has `contents: write`, and only its publication step receives `GH_TOKEN`.
 
-Portable desktop updates still use Updatum and the matching `SIP-Testing-Tool` package, including on historical desktop-only releases. Upgrade SIP Console and SIP Mock Server manually by extracting the newer package and switching to its executable. [Desktop publishing and updates](#desktop-publishing-and-updates)
+Portable desktop updates still use Updatum and the matching `SIP-Testing-Tool` package, including on historical desktop-only releases and releases with additional macOS assets. Upgrade SIP Console and SIP Mock Server manually by extracting the newer package and switching to its executable. [Desktop publishing and updates](#desktop-publishing-and-updates)
 
-After testing the mock server and console packages manually and approving the PR, merge into `master` and tag the intended commit with a fresh version. **Pushing the tag authorizes automatic publication.** The example version below is illustrative. Deploy and verify the Worker when ready. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
+After testing the mock server and console packages manually and approving the PR, merge into `master` and tag the intended commit with a fresh version. **Pushing the tag authorizes automatic publication.** The example version below is illustrative. Wait for the first combined stable release to publish all 12 packages before deploying and verifying the Worker. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
 
 ```text
 git switch master
@@ -265,7 +259,7 @@ git tag -a v3.1.0 -m "Release 3.1.0"
 git push origin v3.1.0
 ```
 
-For a two-version beta update test on Windows or Linux, run the older prerelease for your architecture and choose **Updates → Check for updates**, then **Restart to update**. Confirm the restarted title shows the newer version. [Interactive macOS verification](#interactive-macos-update-verification)
+For a two-version beta update test on Windows or Linux, run the older prerelease for your architecture and choose **Updates → Check for updates**, then **Restart to update**. Confirm the restarted title shows the newer version.
 
 ### Local command-line packages
 
@@ -293,47 +287,9 @@ dotnet publish "src/$product" -c Release -r $rid -p:SipCommandLinePackage=true -
 ./build/PackageCommandLineRelease.ps1 -Product $product -RuntimeIdentifier $rid -Version $version -PublishDirectory $publish -OutputDirectory "artifacts/cli/releases/$rid"
 ```
 
-The macOS downloads use the existing distribution approach without Apple Developer ID notarization. Gatekeeper may require **System Settings → Privacy & Security → Open Anyway** after you attempt to launch a trusted download. [Apple first-launch instructions](https://support.apple.com/en-us/102445) · [Desktop macOS installation](#updates-on-macos)
-
-### Interactive macOS update verification
-
-Complete this check on Apple Silicon and Intel before publishing a stable release with macOS in-app updates. This procedure covers the Finder and GitHub workflow separately from the automated tests.
-
-1. Install an older updater-enabled build in a writable location using Finder. In **Settings**, select a GitHub repository with a newer compatible published release and save a visible preference such as dark theme.
-2. Choose **Updates → Check for updates** and wait for the app to report that the verified download is ready. Choose **Restart to update** and confirm that the app quits normally and reopens from the same installation path.
-3. Confirm the new version in the window title and the saved preference. Run `codesign --verify --deep --strict "/path/to/SIP Testing Tool.app"` against the installed bundle.
-
-## Build on a Mac
-
-Download [build-macos.command](https://raw.githubusercontent.com/clcdpc/sip-testing-tool/master/build-macos.command) to a Mac running macOS 14 or later. In Terminal, change to the folder where you want the build files, then run the downloaded script. For example, if it is in Downloads:
-
-```bash
-cd ~/Downloads
-bash ./build-macos.command
-```
-
-The script downloads **master** from the public repository, detects Intel or Apple Silicon (including Terminal running under Rosetta), downloads a private [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-install-script), and builds the Avalonia app. Internet access is required. Git, Homebrew, Xcode and a preinstalled .NET SDK/runtime are unnecessary; the SDK stays in the build folder and the resulting app includes its .NET runtime. The macOS changes must be merged into `master` before sharing this script.
-
-Everything downloaded or built stays under **`sip-testing-tool-macos` in the working directory**. Each run gets a new `build-…` subfolder containing the source, `build.log` and **`SIP Testing Tool.app`**. The script creates its icon, signs the local build with an ad-hoc signature, verifies the bundle and reveals it in Finder. Open the app there, or copy it to Applications. `sip-testing-tool-macos/latest-app.txt` records the latest successful app path.
-
-The bundle keeps native executables in `Contents/MacOS`, native libraries in `Contents/Frameworks`, and managed DLLs and data in `Contents/Resources`. Relative links expose the publish layout from all three directories so .NET can resolve assemblies, native libraries and runtime helpers, including after moving or copying the app. This follows the [signed-bundle layout rules](https://docs.avaloniaui.net/docs/deployment/macos/#sandbox-and-bundle); copying managed DLLs directly into `MacOS` causes `codesign` to reject them as unsigned nested code. After updating the build script, download it again before rerunning it; an older downloaded copy retains its original packaging steps.
-
-Run the same script again to build the latest `master`; the private SDK and NuGet cache are reused, and previous builds are preserved. These locally built Mac apps update by rerunning the script. They do not use in-app updates and are not Developer ID/notarized downloads.
-
-The `macOS-arm64` and `macOS-x64` publish profiles also support direct `dotnet publish` commands with an existing .NET 10 SDK. They produce self-contained application folders under the repository's `artifacts/avalonia/publish` directory. The standalone script adds the [macOS `.app` packaging](https://docs.avaloniaui.net/docs/deployment/macos), icon and local signing on the Mac through `build/PackageMacOS.sh`. Creating the same ZIP as GitHub Actions requires PowerShell 7 and Apple's command-line developer tools to build the signed helper. Run these commands with the SDK on a Mac.
-
-```powershell
-$version = '0.0.0-dev' # Set an explicit version here for a deliberately versioned manual publish.
-dotnet publish src/sip-testing-tool -c Release -p:PublishProfile=macOS-arm64 -p:Version=$version
-./build/PackageDesktop.ps1 -RuntimeIdentifier osx-arm64 -PublishDirectory artifacts/avalonia/publish/osx-arm64 -OutputDirectory artifacts/avalonia/releases/osx-arm64 -Version $version
-./build/VerifyDesktopRelease.ps1 -Directory artifacts/avalonia/releases/osx-arm64 -RuntimeIdentifier osx-arm64 -Version $version
-```
-
-Use `macOS-x64` and `osx-x64` for Intel. Pass the same version to publishing, packaging and verification; mismatches are rejected. The standalone build of `master` also uses the development version.
-
 ## Verification
 
-The test projects use MSTest.Sdk 4.5.1. Open `src/sip-testing-tool.sln`, build the solution, then use **Test > Test Explorer > Run All**. Avalonia UI tests use its headless dispatcher. The shared protocol, console and mock-server tests target `net10.0` and run on Windows, Linux and macOS. Tests that share dispatcher, Console or culture state run sequentially.
+The test projects use MSTest.Sdk 4.5.1. Open `src/sip-testing-tool.sln`, build the solution, then use **Test > Test Explorer > Run All**. Avalonia UI tests use its headless dispatcher. The shared protocol, console and mock-server tests target `net10.0` and run in CI on Windows and Linux. Tests that share dispatcher, Console or culture state run sequentially.
 
 From the repository root, restore, build and test the solution with the .NET 10 SDK.
 
@@ -351,15 +307,11 @@ For local static verification, run `pwsh -File build/VerifyDesktopRelease.ps1 -D
 
 The pull-request workflow uses `build/TestWindowsZip.ps1` to open the packaged Windows ARM64 app. `build/TestPortableUpdate.ps1` builds two native test packages using the selected profile, serves release metadata and a SHA-256 digest from a local fixture, and checks that **Restart to update** replaces the installed file and opens the replacement window. Run it with `-RuntimeIdentifier win-arm64 -PublishProfile Windows-ARM64-Zip`, or use `xvfb-run --auto-servernum pwsh -File build/TestPortableUpdate.ps1 -RuntimeIdentifier linux-arm64 -PublishProfile Linux-ARM64-AppImage` on ARM64 Linux.
 
-Run `bash build/TestMacBuild.sh` on macOS, Linux or Git Bash to exercise the standalone Mac bootstrap with local tool/download fixtures. These checks cover architecture selection, paths with spaces, signed-bundle directory rules, relative links after copying the app, preserving previous builds and failure handling. Git Bash uses MSYS symbolic-link emulation for these fixtures. They use no network or installed SDK and leave diagnostics under `artifacts/mac build tests-…`; actual macOS launch and code-signing verification still require a Mac.
-
-The desktop workflow runs `pwsh -File build/TestMacUpdate.ps1 -RuntimeIdentifier osx-arm64` on Apple Silicon and `osx-x64` on Intel. It builds two releases with the real packaging scripts. A packaged test build runs the application's check and restart commands with a local release fixture, starts the helper itself, and verifies that the helper outlives normal shutdown and relaunches the signed replacement. The native tests also cover bundle and archive validation, interruption before and after atomic exchange, lock contention and automatic release, and recovery from rejected Launch Services requests. They need a logged-in Mac test account with no existing SIP Testing Tool preferences. They create their own preferences and verify that an update preserves them. The cross-account test uses noninteractive `sudo` to run a fixture as `nobody` and skips on local Macs without that access.
-
 Tests cover checksums, encoding, TCP connections, command serialization/options, field parsing, console output, and Avalonia workbench, accessibility, keyboard, settings/import, updates and sessions. Core-only assertions remain in `sip-tests`; retired UI tests and fixtures have been removed, intentionally reducing the test count. Both projects use MSTest assertions directly.
 
 The tests use loopback SIP servers and Avalonia's headless platform; they never contact a production SIP endpoint.
 
-The **Desktop tests** pull-request workflow runs the Avalonia, shared protocol/console and SIP2 mock-server suites on Windows, Linux and macOS. Shortcut tests send headless keystrokes, capture SIP requests, check focus and selection, exercise export through its storage provider, and verify theme persistence and modal safety. The gesture factory also tests Control and Command deterministically on every platform. Run `dotnet test tests/sip-desktop-tests/sip-desktop-tests.csproj --configuration Release` locally for the desktop suite or `dotnet test tests/sip-tests/sip-tests.csproj --configuration Release` for shared protocol and console checks.
+The **Desktop tests** pull-request workflow runs the Avalonia, shared protocol/console and SIP2 mock-server suites on Windows and Linux. Shortcut tests send headless keystrokes, capture SIP requests, check focus and selection, exercise export through its storage provider, and verify theme persistence and modal safety. The gesture factory also tests Control and Command deterministically on every platform. Run `dotnet test tests/sip-desktop-tests/sip-desktop-tests.csproj --configuration Release` locally for the desktop suite or `dotnet test tests/sip-tests/sip-tests.csproj --configuration Release` for shared protocol and console checks.
 
 Avalonia layout checks in `DesktopParityTests.Layout.cs` render every command in both themes at default and minimum window sizes, check for unnecessary scrolling and clipped choices, and verify ribbon, date-editor, settings and field-table alignment. Their PNG previews are saved under `artifacts/layout-comparison/avalonia`. They share the existing parity test class's UI session because AvaloniaEdit key bindings retain dispatcher ownership.
 

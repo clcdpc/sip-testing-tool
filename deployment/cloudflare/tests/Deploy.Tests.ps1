@@ -15,14 +15,19 @@ $expectedSite = 'https://siptool.clcohio.org'
 $release = 'https://github.com/clcdpc/sip-testing-tool/releases/download/v3.0.2%2Bbuild.7'
 $tag = 'v3.0.2+build.7'
 $stableLanding = "Latest stable release <strong>$tag</strong>" + '<h2 id="console">SIP Console</h2><h2 id="mock-server">SIP Mock Server</h2>'
+$stableLanding += '<a class="download" href="/download/windows"></a><a class="download" href="/download/linux"></a>'
+$arm64Cards = '<a class="download" href="/download/windows-arm64"></a><a class="download" href="/download/linux-arm64"></a>'
 $landingBody = $stableLanding
+$retiredPaths = @(
+    '/download/mac-arm64', '/download/mac-x64'
+    '/download/console/osx-arm64', '/download/console/osx-x64'
+    '/download/mock-server/osx-arm64', '/download/mock-server/osx-x64'
+)
 $locations = @{
     '/download/windows' = "$release/SIP-Testing-Tool_win-x64_$tag.zip"
     '/download/windows-arm64' = "$release/SIP-Testing-Tool_win-arm64_$tag.zip"
     '/download/linux' = "$release/SIP-Testing-Tool_linux-x64_$tag.AppImage"
     '/download/linux-arm64' = "$release/SIP-Testing-Tool_linux-arm64_$tag.AppImage"
-    '/download/mac-arm64' = "$release/SIP-Testing-Tool_osx-arm64_v3.0.2%2bbuild.7.zip"
-    '/download/mac-x64' = "$release/SIP-Testing-Tool_osx-x64_$tag.zip"
 }
 $requests = [Collections.Generic.List[string]]::new()
 $commands = [Collections.Generic.List[string]]::new()
@@ -52,7 +57,8 @@ function Invoke-WebRequest {
     if ($Method -ne 'Head') { throw "Expected HEAD for $path." }
     if ($path -in '/setup.exe', '/sip-testing-tool.application') { return $clickOnce }
     if ($path -eq $overridePath) { return $overrideResponse }
-    if ($path -cmatch '^/download/(console|mock-server)/(win|linux|osx)-(x64|arm64)$' -and !$locations.ContainsKey($path)) {
+    if ($path -cin $retiredPaths) { return @{ StatusCode = 410; Headers = @{} } }
+    if ($path -cmatch '^/download/(console|mock-server)/(win|linux)-(x64|arm64)$' -and !$locations.ContainsKey($path)) {
         return @{ StatusCode = 503; Headers = @{ 'Retry-After' = @('60') } }
     }
     if (!$locations.ContainsKey($path)) { throw "Unexpected path $path." }
@@ -120,21 +126,22 @@ function Assert-DeployFailure([hashtable]$Parameters, [string]$Expected) {
     $output = [Collections.Generic.List[string]]::new()
     $message = try { & $deployScript @Parameters *>&1 | ForEach-Object { $output.Add([string]$_) } }
                catch { $_.Exception.Message }
-    if (!$message -or !$message.Contains($Expected) -or ($output -cmatch 'Verified the landing page and \d+ GitHub asset redirects\.')) {
+    if (!$message -or !$message.Contains($Expected) -or ($output -cmatch 'Verified \d+ available application downloads')) {
         throw "Expected failure containing '$Expected'. Received '$message'."
     }
     return $message
 }
 
 & $deployScript -VerifyOnly *> $null
-if ($requests.Count -ne 19 -or $clickOnce.BodyRead -or $commands.Count -or $sleeps.Count) {
-    throw 'VerifyOnly should check ClickOnce, the four desktop redirects and twelve unavailable tool routes.'
+if ($requests.Count -ne 19 -or $clickOnce.BodyRead -or $commands.Count -or $sleeps.Count -or
+    @($retiredPaths | Where-Object { !$requests.Contains("Head $_") }).Count) {
+    throw 'VerifyOnly should check ClickOnce, two x64 redirects, eight unavailable CLI routes and six retired routes.'
 }
 
 $verifyOnly = @{ VerifyOnly = $true }
 $requireArm64 = @{ VerifyOnly = $true; RequireArm64 = $true }
 $null = Assert-DeployFailure $requireArm64 'The landing page does not advertise both ARM64 downloads.'
-$landingBody += '<a class="download" href="/download/windows-arm64"></a><a class="download" href="/download/linux-arm64"></a>'
+$landingBody += $arm64Cards
 foreach ($parameters in @($verifyOnly, $requireArm64)) {
     $requests.Clear()
     $sleeps.Clear()
@@ -148,10 +155,10 @@ foreach ($overridePath in '/download/windows-arm64', '/download/linux-arm64') {
     $overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($locations[$x64]) } }
     $null = Assert-DeployFailure $verifyOnly "$overridePath did not redirect to SIP-Testing-Tool_"
 }
-$landingBody = $stableLanding
+$landingBody = $stableLanding + $arm64Cards
 $toolPaths = @(foreach ($product in 'console', 'mock-server') {
     $prefix = if ($product -ceq 'console') { 'SIP-Console' } else { 'SIP-Mock-Server' }
-    foreach ($rid in 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64') {
+    foreach ($rid in 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64') {
         $extension = if ($rid.StartsWith('win-')) { 'zip' } else { 'tar.gz' }
         $path = "/download/$product/$rid"
         $locations[$path] = "$release/${prefix}_${rid}_$tag.$extension"
@@ -161,9 +168,10 @@ $toolPaths = @(foreach ($product in 'console', 'mock-server') {
 $landingBody += ($toolPaths | ForEach-Object { '<a href="' + $_ + '">Download</a>' }) -join ''
 $overridePath = $null
 $requests.Clear()
-& $deployScript -VerifyOnly *> $null
-if ($requests.Count -ne 19 -or @($toolPaths | Where-Object { !$requests.Contains("Head $_") }).Count) {
-    throw 'Verification must check all twelve advertised tool routes for a combined release.'
+$output = & $deployScript -VerifyOnly -RequireArm64 *>&1 | Out-String
+if ($requests.Count -ne 21 -or @($toolPaths | Where-Object { !$requests.Contains("Head $_") }).Count -or
+    !$output.Contains('Verified 12 available application downloads')) {
+    throw 'Verification must report 12 downloads for a complete combined release.'
 }
 $overridePath = '/download/mock-server/linux-arm64'
 $overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($locations['/download/console/linux-arm64']) } }
@@ -183,10 +191,13 @@ foreach ($location in @(
     if (($sleeps -join ',') -ne '5,5,5') { throw 'Expected the bounded propagation retries.' }
 }
 
+$landingBody = $stableLanding.Replace('<a class="download" href="/download/linux"></a>', '')
+$null = Assert-DeployFailure $verifyOnly 'The landing page is missing the /download/linux link.'
+
 $landingBody = 'Downloads are available on GitHub Releases.'
 $retryDate = [DateTime]::UtcNow.AddMinutes(2).ToString('R')
-foreach ($overridePath in '/', '/download/mac-arm64') {
-    $requestCount = if ($overridePath -eq '/') { 3 } else { 6 }
+foreach ($overridePath in '/', '/download/linux') {
+    $requestCount = if ($overridePath -eq '/') { 3 } else { 5 }
     foreach ($case in @(
         @{ Status = 503; Header = '120'; When = 'in 120 seconds' }
         @{ Status = 429; Header = $retryDate; When = "at $retryDate" }
@@ -212,7 +223,9 @@ if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne 6 -or (
 
 $landingBody = $stableLanding
 $overridePath = '/download/mac-arm64'
-$overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @($locations[$overridePath]) } }
+$overrideResponse = @{ StatusCode = 410; Headers = @{ Location = @($locations['/download/windows']) } }
+$null = Assert-DeployFailure $verifyOnly "$overridePath must be retired without a redirect."
+$overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @("$release/SIP-Testing-Tool_osx-arm64_$tag.zip") } }
 $requests.Clear()
 $deploy = @{ AccountId = $testAccountId }
 $rotate = @{ AccountId = $testAccountId; RotateToken = $true }
@@ -223,7 +236,7 @@ try {
 } finally {
     $env:CLOUDFLARE_ACCOUNT_ID = $savedAccountId
 }
-if (!$message.Contains('Expected HTTP 302.') -or !$message.Contains('Deploy.ps1 -VerifyOnly') -or
+if (!$message.Contains('Expected HTTP 410.') -or !$message.Contains('Deploy.ps1 -VerifyOnly') -or
     $commands.Contains('wrangler secret put GITHUB_TOKEN') -or $prompts[0].Contains('GITHUB_TOKEN') -or
     @($commands -ceq 'wrangler deploy').Count -ne 1 -or $clickOnce.BodyRead -or
     @($requests -ceq 'Head /setup.exe').Count -ne 2 -or @($requests -ceq 'Head /sip-testing-tool.application').Count -ne 2) {

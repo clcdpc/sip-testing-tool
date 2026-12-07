@@ -63,12 +63,6 @@ jobs:
           - runner: ubuntu-22.04-arm
             rid: linux-arm64
             profile: Linux-ARM64-AppImage
-          - runner: macos-15
-            rid: osx-arm64
-            profile: macOS-arm64
-          - runner: macos-15-intel
-            rid: osx-x64
-            profile: macOS-x64
     defaults:
       run:
         shell: pwsh
@@ -120,11 +114,6 @@ jobs:
       - name: Verify publish profiles
         run: dotnet msbuild build/VerifyPublishPaths.proj
 
-      - name: Verify standalone Mac packaging
-        if: runner.os == 'macOS'
-        shell: bash
-        run: bash build/TestMacBuild.sh
-
       - name: Run Avalonia tests
         env:
           EXPECTED_DESKTOP_VERSION: ${{ needs.version.outputs.version }}
@@ -141,10 +130,6 @@ jobs:
 
       - name: Publish and package the desktop application
         run: dotnet publish src/sip-testing-tool/sip-testing-tool.csproj --configuration Release -p:PublishProfile=$env:PUBLISH_PROFILE -p:Version=$env:RELEASE_VERSION
-
-      - name: Package macOS release
-        if: runner.os == 'macOS'
-        run: ./build/PackageDesktop.ps1 -PublishDirectory "artifacts/avalonia/publish/$env:RELEASE_RID" -OutputDirectory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION
 
       - name: Statically verify release downloads
         run: ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION
