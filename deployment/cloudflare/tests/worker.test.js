@@ -31,14 +31,16 @@ const ARM64_PACKAGES = [
     ["/download/linux-arm64", "linux-arm64", "AppImage", "Linux", "ARM64 · AppImage"],
 ];
 const ALL_PACKAGES = [PACKAGES[0], ARM64_PACKAGES[0], PACKAGES[1], ARM64_PACKAGES[1], ...PACKAGES.slice(2)];
+const COMMAND_LINE_PACKAGES = [["console", "SIP-Console"], ["mock-server", "SIP-Mock-Server"]].flatMap(([product, prefix]) =>
+    ALL_PACKAGES.map(([, rid, , platform]) => [`/download/${product}/${rid}`, rid, platform === "Windows" ? "zip" : "tar.gz", platform, null, prefix]));
 
 function release(tag = "v3.0.2", packages = PACKAGES) {
     return {
         tag_name: tag,
         draft: false,
         prerelease: false,
-        assets: packages.map(([, rid, extension]) => {
-            const name = `SIP-Testing-Tool_${rid}_${tag}.${extension}`;
+        assets: packages.map(([, rid, extension, , , prefix = "SIP-Testing-Tool"]) => {
+            const name = `${prefix}_${rid}_${tag}.${extension}`;
             return {
                 name,
                 state: "uploaded",
@@ -133,6 +135,72 @@ function recommendationLinks(page) {
     const links = /class="recommended-download" href="([^"]+)">\s*<strong>([^<]+)<\/strong>\s*<span class="detail">([^<]+)<\/span>/g;
     return [...page.matchAll(links)].map(match => match.slice(1));
 }
+
+test("serves desktop-only releases from the shared cache and shows both CLI products as unavailable", async () => {
+    const historical = release("v3.0.3", ALL_PACKAGES);
+    github = async () => Response.json(historical);
+    const page = await (await request("/")).text();
+    assertDownloadCards(page, "historical desktop cards", ALL_PACKAGES);
+    assert.match(page, /<h2 id="console">SIP Console<\/h2>/);
+    assert.match(page, /<h2 id="mock-server">SIP Mock Server<\/h2>/);
+    assert.equal([...page.matchAll(/Stable downloads are currently unavailable\./g)].length, 2);
+    for (const [path] of COMMAND_LINE_PACKAGES) {
+        assert.ok(!page.includes(`href="${path}"`));
+        assertUnavailable(await request(path, "HEAD"), 60);
+    }
+    for (const [index, [path]] of ALL_PACKAGES.entries()) {
+        assertRedirect(await request(path), historical.assets[index].browser_download_url);
+    }
+    assert.equal(requests.length, 1);
+});
+
+test("serves every combined release product and architecture from one validated stable release", async () => {
+    const packages = [...ALL_PACKAGES, ...COMMAND_LINE_PACKAGES];
+    const combined = release("v3.1.0+build.7", packages);
+    github = async () => Response.json(combined);
+    const page = await (await request("/", "GET", "ORD", { "User-Agent": WINDOWS_AGENT })).text();
+    assertDownloadCards(page, "combined desktop cards", ALL_PACKAGES);
+    assert.deepEqual(recommendationLinks(page).map(([path]) => path), ["/download/windows", "/download/windows-arm64"]);
+    assert.ok(!page.includes("unavailable"));
+    for (const [index, [path]] of packages.entries()) {
+        assert.ok(page.includes(`href="${path}"`), path);
+        assertRedirect(await request(`${path}?campaign=test`, "HEAD"), combined.assets[index].browser_download_url);
+    }
+    assert.equal((await request("/download/console/windows")).status, 404);
+    assert.equal(requests.length, 1);
+});
+
+test("rejects missing, duplicate, mislabeled and malformed CLI assets without replacing them", async () => {
+    const combined = release("v3.1.0", [...ALL_PACKAGES, ...COMMAND_LINE_PACKAGES]);
+    const index = name => combined.assets.findIndex(asset => asset.name === name);
+    combined.assets.splice(index("SIP-Console_win-arm64_v3.1.0.zip"), 1);
+    const duplicate = combined.assets[index("SIP-Mock-Server_osx-x64_v3.1.0.tar.gz")];
+    combined.assets.push(duplicate, null);
+    const wrongProduct = combined.assets[index("SIP-Console_win-x64_v3.1.0.zip")];
+    wrongProduct.browser_download_url = wrongProduct.browser_download_url.replace("SIP-Console", "SIP-Mock-Server");
+    const wrongFormat = combined.assets[index("SIP-Mock-Server_linux-x64_v3.1.0.tar.gz")];
+    wrongFormat.name = wrongFormat.name.replace("tar.gz", "zip");
+    github = async () => Response.json(combined);
+    const page = await (await request("/")).text();
+    assert.match(page, /Some platforms are unavailable/);
+    for (const path of ["/download/console/win-arm64", "/download/console/win-x64", "/download/mock-server/osx-x64", "/download/mock-server/linux-x64"]) {
+        assert.ok(!page.includes(`href="${path}"`), path);
+        assertUnavailable(await request(path), 60, path);
+    }
+    assertRedirect(await request("/download/windows"), combined.assets[0].browser_download_url);
+    const availableAsset = combined.assets[index("SIP-Mock-Server_win-x64_v3.1.0.zip")];
+    assertRedirect(await request("/download/mock-server/win-x64"), availableAsset.browser_download_url);
+    assert.equal(requests.length, 1);
+});
+
+test("never serves a prerelease through a permanent CLI download path", async () => {
+    const candidate = release("v3.1.0-beta.1", [...ALL_PACKAGES, ...COMMAND_LINE_PACKAGES]);
+    candidate.prerelease = true;
+    github = async () => Response.json(candidate);
+    assertUnavailable(await request("/download/console/linux-x64"), 60);
+    assertUnavailable(await request("/download/mock-server/win-x64"), 60);
+    assert.equal(writes.length, 0);
+});
 
 test("renders the latest stable version and four permanent links on the landing page", async () => {
     const response = await request("/");

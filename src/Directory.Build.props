@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'sip-testing-tool' or '$(MSBuildProjectName)' == 'sip-console' or '$(MSBuildProjectName)' == 'sip-mock-server'">
+    <!-- A release build overrides this default with the validated Git tag version. -->
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SipCommandLinePackage)' == 'true' and ('$(MSBuildProjectName)' == 'sip-console' or '$(MSBuildProjectName)' == 'sip-mock-server')">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+</Project>

@@ -12,7 +12,7 @@ const ARCHITECTURE_HINTS = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
 
 // The stable subset of build/ReleaseVersion.ps1, including optional SemVer build metadata.
 const STABLE_TAG = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-const DOWNLOADS = [
+const DESKTOP_DOWNLOADS = [
     { path: "/download/windows", platform: "Windows", architecture: "x64", format: "ZIP", rid: "win-x64", extension: "zip" },
     { path: "/download/windows-arm64", platform: "Windows", architecture: "ARM64", format: "ZIP", rid: "win-arm64", extension: "zip", optional: true },
     { path: "/download/linux", platform: "Linux", architecture: "x64", format: "AppImage", rid: "linux-x64", extension: "AppImage" },
@@ -20,6 +20,23 @@ const DOWNLOADS = [
     { path: "/download/mac-arm64", platform: "macOS", architecture: "Apple Silicon", format: "ZIP", rid: "osx-arm64", extension: "zip" },
     { path: "/download/mac-x64", platform: "macOS", architecture: "Intel", format: "ZIP", rid: "osx-x64", extension: "zip" },
 ];
+const COMMAND_LINE_PRODUCTS = [
+    {
+        id: "console", name: "SIP Console", prefix: "SIP-Console", project: "sip-console",
+        description: "Standalone command-line SIP testing, automation, and PRTG monitoring. Includes the .NET runtime and runs independently of the desktop app.",
+    },
+    {
+        id: "mock-server", name: "SIP Mock Server", prefix: "SIP-Mock-Server", project: "sip-mock-server",
+        description: "Local SIP2 simulation for development, testing, demos, and screenshots. The Standard and Polaris profiles use fictional library data.",
+    },
+].map(product => ({
+    ...product,
+    downloads: DESKTOP_DOWNLOADS.map(({ rid, platform, architecture }) => ({
+        path: `/download/${product.id}/${rid}`, prefix: product.prefix, rid, platform, architecture,
+        extension: platform === "Windows" ? "zip" : "tar.gz",
+    })),
+}));
+const DOWNLOADS = [...DESKTOP_DOWNLOADS, ...COMMAND_LINE_PRODUCTS.flatMap(product => product.downloads)];
 
 async function readRelease(response) {
     if (!response?.ok) return null;
@@ -44,7 +61,7 @@ async function readRelease(response) {
 
 function assetLocation(release, download) {
     const tag = release.tag_name;
-    const filename = `SIP-Testing-Tool_${download.rid}_${tag}.${download.extension}`;
+    const filename = `${download.prefix ?? "SIP-Testing-Tool"}_${download.rid}_${tag}.${download.extension}`;
     const matches = release.assets.filter(asset => asset.name === filename);
     if (matches.length !== 1 || matches[0].state !== "uploaded") return null;
 
@@ -55,7 +72,7 @@ function assetLocation(release, download) {
 }
 
 function hasRequiredDownloads(release) {
-    return release && DOWNLOADS.every(download => download.optional || assetLocation(release, download));
+    return release && DESKTOP_DOWNLOADS.every(download => download.optional || assetLocation(release, download));
 }
 
 function futureDeadline(deadline, now) {
@@ -200,8 +217,23 @@ function downloadRecommendation(headers) {
     };
 }
 
+function commandLineSection(product, release, platform) {
+    const available = release ? product.downloads.filter(download => assetLocation(release, download)) : [];
+    available.sort((left, right) => Number(right.platform === platform) - Number(left.platform === platform));
+    return `<section class="command-line" aria-labelledby="${product.id}">
+            <h2 id="${product.id}">${product.name}</h2>
+            <p class="detail">${product.description}</p>
+            ${available.length ? `<ul role="list">${available.map(download =>
+                `<li><a href="${download.path}">${download.platform} · ${download.architecture}</a></li>`).join("")}</ul>` : ""}
+            ${available.length < product.downloads.length ? `<p class="detail">${available.length
+                ? "Some platforms are unavailable in the latest stable release."
+                : "Stable downloads are currently unavailable."}</p>` : ""}
+            <a href="${REPOSITORY_URL}/blob/master/src/${product.project}/README.md">${product.name} usage guide</a>
+        </section>`;
+}
+
 function landingPage(release, { platform, architecture, architectureConfirmed }) {
-    const available = DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
+    const available = DESKTOP_DOWNLOADS.filter(download => !download.optional || (release && assetLocation(release, download)));
     const isMac = platform === "macOS";
     const recommended = available.filter(download =>
         download.platform === platform && (!architecture || download.architecture === architecture) &&
@@ -262,6 +294,10 @@ function landingPage(release, { platform, architecture, architectureConfirmed })
         .recommendation-note { margin-top: .5rem; }
         .detail { display: block; font-size: .94rem; color: var(--muted); }
         .arrow { color: var(--accent); font-size: 1.4rem; }
+        .command-line { border-top: 1px solid var(--border); padding-top: 1rem; }
+        .command-line p, .command-line > a { margin-top: .4rem; }
+        .command-line > a { display: inline-block; }
+        .command-line ul { grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .2rem 1rem; margin-top: .5rem; }
         nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-top: 1.5rem; }
     </style>
 </head>
@@ -301,6 +337,7 @@ function landingPage(release, { platform, architecture, architectureConfirmed })
                 </li>`).join("\n                ")}
             </ul>
         </section>
+        ${COMMAND_LINE_PRODUCTS.map(product => commandLineSection(product, release, platform)).join("\n        ")}
         <nav aria-label="GitHub">
             <a href="${RELEASES_URL}">GitHub release notes</a>
             <a href="${REPOSITORY_URL}">Source repository</a>

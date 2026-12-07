@@ -25,10 +25,19 @@ internal sealed class SipMockServer : IAsyncDisposable
         this.log = log is null ? null : TextWriter.Synchronized(log);
 
         var bindings = new Dictionary<SipProfile, TcpListener>();
+        var ports = new OrderedDictionary<SipProfile, int>();
+        (SipProfile Profile, int? Port)[] requestedListeners =
+        [
+            (SipProfile.Standard, options.StandardPort),
+            (SipProfile.Polaris, options.PolarisPort)
+        ];
         try
         {
-            Bind(SipProfile.Standard, options.StandardPort);
-            Bind(SipProfile.Polaris, options.PolarisPort);
+            // Claim fixed ports before the OS can assign them to a port-0 listener.
+            foreach (var (profile, port) in requestedListeners.OrderBy(listener => listener.Port == 0))
+            {
+                Bind(profile, port);
+            }
         }
         catch
         {
@@ -38,7 +47,7 @@ internal sealed class SipMockServer : IAsyncDisposable
             }
             throw;
         }
-        Ports = bindings.ToDictionary(binding => binding.Key, binding => ((IPEndPoint)binding.Value.LocalEndpoint).Port);
+        Ports = ports;
         shutdown = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Completion = Task.WhenAll(bindings.Select(binding => ListenAsync(binding.Key, binding.Value)));
 
@@ -59,6 +68,7 @@ internal sealed class SipMockServer : IAsyncDisposable
             {
                 throw new InvalidOperationException($"Could not bind {profile} on 127.0.0.1:{number} ({error.SocketErrorCode}).", error);
             }
+            ports.Add(profile, ((IPEndPoint)listener.LocalEndpoint).Port);
         }
     }
 

@@ -2,7 +2,9 @@
 [CmdletBinding(DefaultParameterSetName = 'Package')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Package')][string]$Directory,
-    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$RuntimeIdentifier,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$PackagePath,
+    [Parameter(Mandatory, ParameterSetName = 'Package')]
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$RuntimeIdentifier,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory, ParameterSetName = 'Application')][string]$ApplicationPath
 )
@@ -35,14 +37,15 @@ function Assert-ArchiveApplication {
     }
 }
 
-$extension = $DesktopReleaseExtensions[$RuntimeIdentifier]
-$name = "SIP-Testing-Tool_${RuntimeIdentifier}_v$Version.$extension"
-$files = @(Get-ChildItem -LiteralPath $Directory -Force)
+$name = Get-ReleaseAssetName -Product sip-testing-tool -RuntimeIdentifier $RuntimeIdentifier -Tag "v$Version"
+$files = if ($PSCmdlet.ParameterSetName -eq 'File') { Get-Item -LiteralPath $PackagePath -Force }
+    else { Get-ChildItem -LiteralPath $Directory -Force }
+$files = @($files)
 if ($files.Count -ne 1 -or $files[0].Name -cne $name -or $files[0].PSIsContainer -or
     ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw "Expected only $name."
 }
-$asset = [IO.Path]::GetFullPath((Join-Path $Directory $name))
+$asset = $files[0].FullName
 if ((Get-Item -LiteralPath $asset).Length -eq 0) { throw 'The release download is empty.' }
 if ($RuntimeIdentifier -like 'win-*') {
     $zip = [IO.Compression.ZipFile]::OpenRead($asset)
@@ -70,15 +73,12 @@ if ($RuntimeIdentifier -like 'win-*') {
             }
         }
         Assert-ArchiveApplication -Entry $zip.GetEntry($root + 'Resources/sip-testing-tool.dll')
-        $expectedCpu = if ($RuntimeIdentifier -eq 'osx-arm64') { 0x0100000c } else { 0x01000007 }
         foreach ($executable in @('sip-testing-tool', 'sip-update-files')) {
             $stream = $zip.GetEntry($root + 'MacOS/' + $executable).Open()
             try {
                 $header = [byte[]]::new(8)
                 $stream.ReadExactly($header)
-                if ([BitConverter]::ToUInt32($header, 0) -ne 0xfeedfacfL -or [BitConverter]::ToUInt32($header, 4) -ne $expectedCpu) {
-                    throw "The macOS executable $executable does not match $RuntimeIdentifier."
-                }
+                Assert-MacAppHostArchitecture -Header $header -RuntimeIdentifier $RuntimeIdentifier -Name $executable
             } finally { $stream.Dispose() }
         }
         $reader = [IO.StreamReader]::new($zip.GetEntry($root + 'Info.plist').Open())

@@ -167,8 +167,8 @@ public sealed class ProtocolTests
     [DataRow("--profile", "nope", "--standard-port", "1", "--polaris-port", "2", "requires both")]
     [DataRow("--encoding", "not-an-encoding", "--standard-port", "1", "--polaris-port", "2", "Unknown text encoding")]
     [DataRow("--delimiter", ".", "--standard-port", "1", "--polaris-port", "2", "--delimiter requires")]
-    [DataRow("--standard-port", "0", "--log", "quiet", "--polaris-port", "2", "from 1 through 65535")]
-    [DataRow("--standard-port", "65536", "--log", "quiet", "--polaris-port", "2", "from 1 through 65535")]
+    [DataRow("--standard-port", "-1", "--log", "quiet", "--polaris-port", "2", "from 0 through 65535")]
+    [DataRow("--standard-port", "65536", "--log", "quiet", "--polaris-port", "2", "from 0 through 65535")]
     [DataRow("--log", "chatty", "--standard-port", "1", "--polaris-port", "2", "requires quiet")]
     [DataRow("--fault", "random", "--standard-port", "1", "--polaris-port", "2", "requires none")]
     public void InvalidConfigIsRejected(string first, string firstValue, string second, string secondValue, string third, string thirdValue, string expected)
@@ -218,11 +218,6 @@ public sealed class ProtocolTests
     [DataRow(true, "Strict authentication requires seeded credentials and records.")]
     public async Task StartupReportsTheSelectedAuthenticationMode(bool strict, string expected)
     {
-        var reservation = new TcpListener(IPAddress.Loopback, 0);
-        reservation.Start();
-        var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
-        reservation.Stop();
-
         var command = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             UseShellExecute = false,
@@ -230,7 +225,7 @@ public sealed class ProtocolTests
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var arg in new[] { typeof(SipMockServer).Assembly.Location, "--profile", "standard", "--standard-port", port.ToString() })
+        foreach (var arg in new[] { typeof(SipMockServer).Assembly.Location, "--profile", "standard", "--standard-port", "0" })
         {
             command.ArgumentList.Add(arg);
         }
@@ -248,7 +243,7 @@ public sealed class ProtocolTests
             {
                 Assert.Fail(await process.StandardError.ReadToEndAsync(timeout.Token));
             }
-            Assert.AreEqual($"Standard SIP2 listening on 127.0.0.1:{port}", listener);
+            StringAssert.Matches(listener, new System.Text.RegularExpressions.Regex(@"^Standard SIP2 listening on 127\.0\.0\.1:[1-9][0-9]*$"));
             StringAssert.StartsWith(await process.StandardOutput.ReadLineAsync(timeout.Token), "Wire settings");
             Assert.AreEqual(expected, await process.StandardOutput.ReadLineAsync(timeout.Token));
         }
@@ -259,6 +254,43 @@ public sealed class ProtocolTests
                 process.Kill();
             }
             await process.WaitForExitAsync(timeout.Token);
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow(false, true, nameof(SipProfile.Polaris))]
+    [DataRow(true, false, nameof(SipProfile.Standard))]
+    [DataRow(false, false, nameof(SipProfile.Standard))]
+    [DataRow(true, true, nameof(SipProfile.Standard))]
+    public async Task ListenersReportFixedPortsBeforeAutomaticPorts(bool standardFixed, bool polarisFixed, string firstProfile)
+    {
+        using var standardReservation = new TcpListener(IPAddress.Loopback, 0);
+        using var polarisReservation = new TcpListener(IPAddress.Loopback, 0);
+        standardReservation.Start();
+        polarisReservation.Start();
+        var standardPort = ((IPEndPoint)standardReservation.LocalEndpoint).Port;
+        var polarisPort = ((IPEndPoint)polarisReservation.LocalEndpoint).Port;
+        standardReservation.Stop();
+        polarisReservation.Stop();
+
+        await using var server = Start(new()
+        {
+            StandardPort = standardFixed ? standardPort : 0,
+            PolarisPort = polarisFixed ? polarisPort : 0
+        });
+        Assert.AreEqual(firstProfile, server.Ports.Keys.First().ToString());
+        var actualStandard = server.Ports[SipProfile.Standard];
+        var actualPolaris = server.Ports[SipProfile.Polaris];
+        Assert.IsTrue(actualStandard > 0 && actualPolaris > 0);
+        Assert.AreNotEqual(actualStandard, actualPolaris);
+        if (standardFixed)
+        {
+            Assert.AreEqual(standardPort, actualStandard);
+        }
+        if (polarisFixed)
+        {
+            Assert.AreEqual(polarisPort, actualPolaris);
         }
     }
 
@@ -275,6 +307,8 @@ public sealed class ProtocolTests
         reservation.Stop();
         var error = Assert.ThrowsExactly<InvalidOperationException>(() => Start(new() { StandardPort = port, PolarisPort = used }));
         StringAssert.Contains(error.Message, $"Could not bind Polaris on 127.0.0.1:{used}");
+        reservation.Start();
+        reservation.Stop();
 
         using var cancel = new CancellationTokenSource();
         await using var server = Start(new() { StandardPort = port, PolarisPort = 0 }, token: cancel.Token);

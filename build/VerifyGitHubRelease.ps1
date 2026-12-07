@@ -117,9 +117,9 @@ function Get-DesktopGitHubReleaseAssets {
     }
 }
 
-function Assert-DesktopGitHubReleaseDigests {
+function Assert-GitHubReleaseDigests {
     param([string]$Repository, [string]$Tag, [long]$ReleaseId, [bool]$Prerelease, [hashtable]$ExpectedDigests, [hashtable]$UploadedIds)
-    $expectedNames = @(Get-DesktopReleaseAssetNames -Tag $Tag)
+    $expectedNames = @(Get-ReleaseAssetNames -Tag $Tag)
     $count = $expectedNames.Count
     if ($ExpectedDigests.Count -ne $count -or @($ExpectedDigests.Keys | Where-Object { $_ -cnotin $expectedNames }).Count) {
         throw "Expected exactly $count local release packages."

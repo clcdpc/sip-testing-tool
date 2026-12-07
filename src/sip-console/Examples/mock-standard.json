@@ -1,0 +1,38 @@
+{
+  "Host": "127.0.0.1",
+  "Port": 6001,
+  "TransactionTimeoutSeconds": 5,
+  "Commands": [
+    {
+      "Sequence": 1,
+      "Name": "Login",
+      "Method": "93",
+      "FixedFields": "00",
+      "VariableFields": { "CN": "demo", "CO": "demo", "CP": "MAIN" },
+      "SuccessRegex": "^941"
+    },
+    {
+      "Sequence": 2,
+      "Name": "ACS Status",
+      "Method": "99",
+      "FixedFields": "01002.00",
+      "SuccessRegex": "^98"
+    },
+    {
+      "Sequence": 3,
+      "Name": "Patron Status",
+      "Method": "23",
+      "FixedFields": "001{now}",
+      "VariableFields": { "AO": "DEMO", "AA": "10000000000001", "AD": "1234" },
+      "SuccessRegex": "AENora Vélin\\|"
+    },
+    {
+      "Sequence": 4,
+      "Name": "Item Information",
+      "Method": "17",
+      "FixedFields": "{now}",
+      "VariableFields": { "AO": "DEMO", "AB": "20000000000001" },
+      "SuccessRegex": "AJThe Glass Orchard\\|"
+    }
+  ]
+}

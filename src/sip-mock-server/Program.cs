@@ -1,13 +1,15 @@
+using System.Reflection;
+
 namespace Clc.Sip.MockServer;
 
 internal static class Program
 {
     private const string Help = """
-        Usage: dotnet run --project src/sip-mock-server -- [options]
+        Usage: sip-mock-server [options]
 
         --profile both|standard|polaris   Profiles to serve (default both)
-        --standard-port PORT             Standard SIP2 port (default 6001)
-        --polaris-port PORT              Polaris port (default 6002)
+        --standard-port PORT             Standard SIP2 port (default 6001, 0 assigns a free port)
+        --polaris-port PORT              Polaris port (default 6002, 0 assigns a free port)
         --strict-auth                    Require seeded credentials and records
         --delimiter CHAR                 Field separator (one of | ^ ~ ;, default |)
         --encoding NAME                  UTF-8 (default), ISO-8859-1, US-ASCII,
@@ -16,6 +18,7 @@ internal static class Program
         --fault none|bad-checksum|disconnect
                                          Fault on the first successful checkout per connection
         --help                           Show this help
+        --version                        Show the version
 
         Permissive authentication accepts arbitrary credentials by default for local simulation.
         All listeners bind to IPv4 loopback. Press Ctrl+C to stop.
@@ -26,6 +29,11 @@ internal static class Program
         if (args is ["--help"] or ["-h"])
         {
             Console.WriteLine(Help);
+            return 0;
+        }
+        if (args is ["--version"])
+        {
+            Console.WriteLine(typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0]);
             return 0;
         }
 

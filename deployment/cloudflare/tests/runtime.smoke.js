@@ -24,7 +24,7 @@ test("local Workers runtime handles redirects, HEAD and an unknown path", async 
 });
 
 test("local Workers runtime handles an unconfigured GitHub secret", async () => {
-    for (const path of ["/download/windows", "/download/windows-arm64", "/download/linux-arm64"]) {
+    for (const path of ["/download/windows", "/download/windows-arm64", "/download/linux-arm64", "/download/console/win-x64", "/download/mock-server/linux-arm64"]) {
         const platform = await request(path, "HEAD");
         assert.equal(platform.status, 503);
         assert.equal(platform.headers.get("Retry-After"), "60");
@@ -36,5 +36,8 @@ test("local Workers runtime handles an unconfigured GitHub secret", async () => 
     const page = await landing.text();
     assert.match(page, /GitHub release notes/);
     assert.match(page, /Source repository/);
+    assert.match(page, /SIP Console usage guide/);
+    assert.match(page, /SIP Mock Server usage guide/);
     assert.doesNotMatch(page, /Latest stable release|\/download\/(?:windows|linux)-arm64/);
+    assert.doesNotMatch(page, /href="\/download\/(?:console|mock-server)\//);
 });

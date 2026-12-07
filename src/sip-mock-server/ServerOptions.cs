@@ -114,8 +114,8 @@ internal sealed record ServerOptions
     }
 
     private static int ReadPort(string option, string value) =>
-        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535
-            ? port : throw new ArgumentException($"{option} requires a port from 1 through 65535.");
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 0 and <= 65535
+            ? port : throw new ArgumentException($"{option} requires a port from 0 through 65535.");
 
     private static Encoding GetEncoding(string name)
     {

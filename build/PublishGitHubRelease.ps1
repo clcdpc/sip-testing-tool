@@ -8,19 +8,21 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 . (Join-Path $PSScriptRoot 'VerifyGitHubRelease.ps1')
-$releaseVersion = Get-DesktopReleaseVersion -Version $Tag -Tag
+$releaseVersion = Get-DesktopReleaseVersion -Version $Tag -Tag -Build
 if ($releaseVersion.Version -cne $Version) { throw 'The release version must match its tag.' }
 if ($Repository -cnotmatch '\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { throw 'Expected a GitHub owner/repository.' }
 $prerelease = $releaseVersion.IsPrerelease
 
-# The workflow runs VerifyDesktopRelease.ps1 on each downloaded package first.
-$expectedNames = @(Get-DesktopReleaseAssetNames -Tag $Tag)
+# The workflow statically verifies each downloaded package before this step.
+$expectedNames = @(Get-ReleaseAssetNames -Tag $Tag)
 $assets = @(Get-ChildItem -LiteralPath $Directory -Recurse -File -Force)
 if ($assets.Count -ne $expectedNames.Count -or @($assets.Name | Sort-Object -Unique).Count -ne $expectedNames.Count) {
     throw "Expected exactly $($expectedNames.Count) uniquely named local release packages."
 }
 foreach ($asset in $assets) {
-    if ($asset.Name -cnotin $expectedNames -or $asset.Length -eq 0) { throw "Unexpected local release package: $($asset.Name)" }
+    if ($asset.Name -cnotin $expectedNames -or $asset.Length -eq 0 -or ($asset.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected local release package: $($asset.Name)"
+    }
 }
 # Capture the exact local bytes before any upload, independently for every package.
 $digests = @{}
@@ -69,7 +71,7 @@ foreach ($asset in $assets) {
     }
     $uploadedIds[$asset.Name] = $uploaded.id
 }
-Assert-DesktopGitHubReleaseDigests -Repository $Repository -Tag $Tag -ReleaseId $releaseId -Prerelease $prerelease -ExpectedDigests $digests -UploadedIds $uploadedIds
+Assert-GitHubReleaseDigests -Repository $Repository -Tag $Tag -ReleaseId $releaseId -Prerelease $prerelease -ExpectedDigests $digests -UploadedIds $uploadedIds
 Assert-DesktopGitHubTag -Repository $Repository -Tag $Tag -ExpectedCommit $ExpectedCommit
 $null = Get-DesktopDraftRelease -Repository $Repository -Tag $Tag -ReleaseId $releaseId -Prerelease $prerelease
 # Classification changes only after every digest and the complete asset set pass.

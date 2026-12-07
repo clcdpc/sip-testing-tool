@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [master]
     paths:
+      - 'build/ReleaseVersion.ps1'
       - 'deployment/cloudflare/**'
       - 'deployment/prtg/**'
       - 'tests/release-version-cases.json'

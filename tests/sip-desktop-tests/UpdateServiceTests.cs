@@ -180,6 +180,37 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow("win-x64", ".zip")]
+    [DataRow("win-arm64", ".zip")]
+    [DataRow("linux-x64", ".AppImage")]
+    [DataRow("linux-arm64", ".AppImage")]
+    [DataRow("osx-x64", ".zip")]
+    [DataRow("osx-arm64", ".zip")]
+    public async Task CombinedReleasesSelectOnlyTheMatchingDesktopAsset(string rid, string extension)
+    {
+        foreach (var (current, expected) in new[] { ("3.0.0", "3.0.4"), ("3.0.0-beta.1", "3.1.0-beta.10") })
+        {
+            using var fixture = new UpdateFixture(currentVersion: current, runtimeFolder: rid, releases:
+            [
+                new("3.2.0", AssetNames: CombinedAssets("3.2.0").Where(name => !name.StartsWith("SIP-Testing-Tool_", StringComparison.Ordinal)).ToArray()),
+                new("3.1.0-beta.10", Prerelease: true, AssetNames: CombinedAssets("3.1.0-beta.10")),
+                new("3.0.4", AssetNames: CombinedAssets("3.0.4"))
+            ]);
+            using var updates = fixture.CreateService();
+            await updates.CheckAndDownloadAsync();
+            Assert.AreEqual($"/SIP-Testing-Tool_{rid}_v{expected}{extension}", fixture.DownloadUri!.AbsolutePath);
+            Assert.IsTrue(updates.IsReady && fixture.Download!.IsChecksumVerified);
+        }
+    }
+
+    private static string[] CombinedAssets(string version) =>
+        (from rid in new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64" }
+         from product in new[] { "SIP-Console", "SIP-Mock-Server", "SIP-Testing-Tool" }
+         let extension = product == "SIP-Testing-Tool" ? (rid.StartsWith("linux-", StringComparison.Ordinal) ? "AppImage" : "zip")
+             : (rid.StartsWith("win-", StringComparison.Ordinal) ? "zip" : "tar.gz")
+         select $"{product}_{rid}_v{version}.{extension}").ToArray();
+
+    [TestMethod]
     [DataRow("win-arm64", "win-x64")]
     [DataRow("linux-arm64", "linux-x64")]
     [DataRow("osx-arm64", "osx-x64")]
@@ -636,7 +667,8 @@ public sealed class UpdateServiceTests
 
     // Exercise the released Updatum client, with GitHub and download transport replaced locally.
     internal sealed record ReleaseSpec(string Version, bool Draft = false, bool Prerelease = false,
-        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null, int PublishedDay = 1, string? OtherRid = null);
+        string? Rid = null, bool Published = true, string? AssetVersion = null, string? Tag = null, int PublishedDay = 1,
+        string? OtherRid = null, string[]? AssetNames = null);
 
     internal sealed class PhaseGate
     {
@@ -724,7 +756,9 @@ public sealed class UpdateServiceTests
             var name = "SIP-Testing-Tool_" + (release.Rid ?? runtimeFolder) + "_v" + (release.AssetVersion ?? release.Version)
                 + (runtimeFolder.StartsWith("linux-", StringComparison.Ordinal) ? ".AppImage" : ".zip");
             var tag = release.Tag ?? "v" + release.Version;
-            var assets = new List<object> { Asset(name, id, payload.Length) };
+            var assets = release.AssetNames is { } names
+                ? names.Select((asset, index) => Asset(asset, id * 10000 + index, payload.Length)).ToList()
+                : new List<object> { Asset(name, id, payload.Length) };
             if (release.OtherRid is { } otherRid)
             {
                 assets.Insert(0, Asset(name.Replace($"_{runtimeFolder}_", $"_{otherRid}_", StringComparison.Ordinal), id + 2000, payload.Length));

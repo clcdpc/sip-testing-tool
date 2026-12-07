@@ -7,16 +7,35 @@ $DesktopReleaseExtensions = [ordered]@{
     'osx-x64' = 'zip'
 }
 
-function Get-DesktopReleaseAssetNames([string]$Tag) {
-    foreach ($rid in $DesktopReleaseExtensions.Keys) {
-        "SIP-Testing-Tool_${rid}_$Tag.$($DesktopReleaseExtensions[$rid])"
+$ReleaseProducts = [ordered]@{
+    'sip-testing-tool' = 'SIP-Testing-Tool'
+    'sip-console' = 'SIP-Console'
+    'sip-mock-server' = 'SIP-Mock-Server'
+}
+
+function Get-ReleaseAssetName([string]$Product, [string]$RuntimeIdentifier, [string]$Tag) {
+    if ($Product -cnotin $ReleaseProducts.Keys -or $RuntimeIdentifier -cnotin $DesktopReleaseExtensions.Keys) {
+        throw "Unsupported release product or runtime identifier: $Product $RuntimeIdentifier"
+    }
+    $extension = if ($Product -ceq 'sip-testing-tool') { $DesktopReleaseExtensions[$RuntimeIdentifier] }
+        elseif ($RuntimeIdentifier.StartsWith('win-')) { 'zip' } else { 'tar.gz' }
+    "$($ReleaseProducts[$Product])_${RuntimeIdentifier}_$Tag.$extension"
+}
+
+function Get-ReleaseAssetNames([string]$Tag, [string]$RuntimeIdentifier) {
+    $rids = if ($RuntimeIdentifier) { $RuntimeIdentifier } else { $DesktopReleaseExtensions.Keys }
+    foreach ($rid in $rids) {
+        foreach ($product in $ReleaseProducts.Keys) {
+            Get-ReleaseAssetName -Product $product -RuntimeIdentifier $rid -Tag $Tag
+        }
     }
 }
 
 function Get-DesktopReleaseVersion {
     param(
         [Parameter(Mandatory)][string]$Version,
-        [switch]$Tag
+        [switch]$Tag,
+        [switch]$Build
     )
     $value = $Version
     if ($Tag) {
@@ -28,6 +47,14 @@ function Get-DesktopReleaseVersion {
     $match = [regex]::Match($value, '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z')
     if (-not $match.Success) {
         throw 'Release versions must use MAJOR.MINOR.PATCH with an optional prerelease suffix, for example 2.1.2-beta.1.'
+    }
+    if ($Build) {
+        foreach ($component in 1..3) {
+            $numeric = 0
+            if (-not [int]::TryParse($match.Groups[$component].Value, [ref]$numeric) -or $numeric -gt 65534) {
+                throw 'Release build version components must be between 0 and 65534 for assembly and Windows file metadata.'
+            }
+        }
     }
     if ($match.Groups['prerelease'].Success) {
         foreach ($identifier in $match.Groups['prerelease'].Value.Split('.')) {

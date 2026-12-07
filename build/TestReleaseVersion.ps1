@@ -12,14 +12,14 @@ if ($static -cnotmatch '(?m)^    needs: \[version, build\]\r?$' -or $static -cma
     [regex]::Matches($publication, '(?m)^ +permissions:').Count -ne 1) {
     throw 'Publication must require successful builds and use only contents: write.'
 }
-if ($readOnly -cnotmatch '(?s)run: xvfb-run --auto-servernum bash build/TestAppImage\.sh .*?uses: actions/upload-artifact@' -or
-    $static -cnotmatch '(?s)uses: actions/download-artifact@.*?digest-mismatch: error.*?\./build/VerifyDesktopRelease\.ps1' -or
-    $publication -cmatch 'TestAppImage\.sh|--appimage-extract') {
+if ($readOnly -cnotmatch '(?s)run: xvfb-run --auto-servernum bash build/TestAppImage\.sh .*?\./build/TestCommandLineRelease\.ps1.*?uses: actions/upload-artifact@' -or
+    $static -cnotmatch '(?s)uses: actions/download-artifact@.*?digest-mismatch: error.*?\./build/VerifyDesktopRelease\.ps1.*?\./build/VerifyCommandLineRelease\.ps1' -or
+    $publication -cmatch 'TestAppImage\.sh|--appimage-extract|TestCommandLineRelease\.ps1') {
     throw 'Executable startup must precede artifact upload and publication must verify packages statically.'
 }
 if (($readOnly + $static) -cmatch 'GH_TOKEN|GITHUB_TOKEN|github\.token|secrets\.' -or
     $publish -cnotmatch '(?m)^          GH_TOKEN: \$\{\{ github\.token \}\}\r?$' -or
-    $publish -cnotmatch '(?m)^        run: \./build/PublishDesktopRelease\.ps1 ') {
+    $publish -cnotmatch '(?m)^        run: \./build/PublishGitHubRelease\.ps1 ') {
     throw 'The publication token must only be passed to the publication step.'
 }
 Write-Host 'Verified release workflow permissions, job dependencies and verification order.'
@@ -42,6 +42,11 @@ foreach ($invalidTag in @('2.1.2-beta.1', 'V2.1.2-beta.1', 'release-2.1.2-beta.1
     $rejected = $false
     try { $null = Get-DesktopReleaseVersion -Version $invalidTag -Tag } catch { $rejected = $true }
     if (-not $rejected) { throw "Invalid release tag accepted: $invalidTag" }
+}
+foreach ($invalidVersion in @('65535.0.0', '1.65535.0-rc.1', '1.2.99999999999')) {
+    $rejected = $false
+    try { $null = Get-DesktopReleaseVersion -Version $invalidVersion -Build } catch { $rejected = $true }
+    if (-not $rejected) { throw "Unrepresentable assembly version accepted: $invalidVersion" }
 }
 
 $project = Join-Path $repository 'src/sip-testing-tool/sip-testing-tool.csproj'
@@ -104,6 +109,30 @@ foreach ($profile in @('Windows-Zip', 'Windows-ARM64-Zip', 'Linux-AppImage', 'Li
 # No application publish, release tag, GitHub environment or network is needed.
 $scratch = [IO.Directory]::CreateTempSubdirectory('sip-release-tests-')
 try {
+    $cliZip = Join-Path $scratch.FullName 'SIP-Console_win-x64_v3.0.0.zip'
+    foreach ($case in @(
+        @{ Entries = @('README.md'); Error = '*Missing archive entries*' },
+        @{ Entries = @('README.md', 'README.md'); Error = '*duplicate archive entry*' },
+        @{ Entries = @('sip-mock-server.exe'); Error = '*Unexpected*archive entry*' },
+        @{ Entries = @('../sip-console.exe'); Error = '*Unexpected*archive entry*' }
+    )) {
+        $zip = [IO.Compression.ZipFile]::Open($cliZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($name in $case.Entries) {
+                $stream = $zip.CreateEntry($name).Open()
+                try { $stream.WriteByte(1) } finally { $stream.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+        $rejected = $false
+        try {
+            & (Join-Path $PSScriptRoot 'VerifyCommandLineRelease.ps1') -PackagePath $cliZip -Product sip-console -RuntimeIdentifier win-x64 -Version '3.0.0'
+        } catch {
+            if ($_.Exception.Message -notlike $case.Error) { throw }
+            $rejected = $true
+        } finally { [IO.File]::Delete($cliZip) }
+        if (!$rejected) { throw "Accepted invalid console ZIP contents: $($case.Entries -join ', ')" }
+    }
+
     $assemblies = @{}
     $armAssemblies = @{}
     foreach ($version in $versions) {
@@ -140,6 +169,9 @@ try {
             & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier $rid -Version $version
             Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier $rid -Version $version
         }
+        $asset = Get-ReleaseAssetName -Product sip-testing-tool -RuntimeIdentifier $rid -Tag 'v3.0.0'
+        & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -PackagePath (Join-Path $scratch.FullName "$rid/3.0.0/$asset") `
+            -RuntimeIdentifier $rid -Version '3.0.0'
         $wrongRid = if ($rid -eq 'win-arm64') { 'win-x64' } else { 'win-arm64' }
         $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName "$rid/wrong-architecture")).FullName
         [IO.File]::Copy((Join-Path $scratch.FullName "$rid/3.0.0/SIP-Testing-Tool_${rid}_v3.0.0.zip"),

@@ -37,6 +37,22 @@ public sealed class SettingsTests
     }
 
     [TestMethod]
+    [DataRow("standard.sipc", "6001", "")]
+    [DataRow("polaris.sipc", "6002", "COMPRISE")]
+    public async Task MockServerDistributionExamplesImportAsLoopbackSettings(string name, string port, string vendor)
+    {
+        using var example = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "mock-examples", name));
+        var fields = await SettingsStore.ImportAsync(example);
+        Assert.AreEqual("127.0.0.1", fields.Server);
+        Assert.AreEqual(port, fields.Port);
+        Assert.AreEqual(vendor, fields.VendorProfile);
+        Assert.AreEqual("DEMO", fields.Ao);
+        Assert.AreEqual("demo", fields.Username);
+        Assert.AreEqual("10000000000001", fields.PatronBarcode);
+        Assert.AreEqual("20000000000001", fields.ItemBarcode);
+    }
+
+    [TestMethod]
     [DataRow("{\"bp\":null,\"bq\":null,\"ao\":null,\"ap\":null,\"username\":null,\"password\":null,\"locationCode\":null,\"vendorProfile\":null,\"patronBarcode\":null,\"patronPIN\":null,\"itemBarcode\":null}", "", "")]
     [DataRow("{\"bp\":\"\",\"bq\":\"\"}", "", "")]
     [DataRow("{}", "1", "5")]

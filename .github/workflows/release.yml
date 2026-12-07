@@ -1,4 +1,4 @@
-name: Desktop release
+name: SIP Testing Tool release
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           . ./build/ReleaseVersion.ps1
-          $releaseVersion = Get-DesktopReleaseVersion -Version $env:RELEASE_TAG -Tag
+          $releaseVersion = Get-DesktopReleaseVersion -Version $env:RELEASE_TAG -Tag -Build
           "version=$($releaseVersion.Version)" >> $env:GITHUB_OUTPUT
           "prerelease=$($releaseVersion.IsPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
@@ -136,7 +136,10 @@ jobs:
       - name: Run shared protocol and console tests
         run: dotnet test tests/sip-tests/sip-tests.csproj --configuration Release -p:Version=$env:RELEASE_VERSION
 
-      - name: Publish and package
+      - name: Run mock server and console integration tests
+        run: dotnet test tests/sip-mock-server-tests/sip-mock-server-tests.csproj --configuration Release -p:Version=$env:RELEASE_VERSION
+
+      - name: Publish and package the desktop application
         run: dotnet publish src/sip-testing-tool/sip-testing-tool.csproj --configuration Release -p:PublishProfile=$env:PUBLISH_PROFILE -p:Version=$env:RELEASE_VERSION
 
       - name: Package macOS release
@@ -155,11 +158,25 @@ jobs:
         if: matrix.rid == 'win-arm64'
         run: ./build/TestWindowsZip.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -Version $env:RELEASE_VERSION
 
-      - name: Save release package as a workflow artifact
+      - name: Publish and package command-line applications
+        run: |
+          . ./build/ReleaseVersion.ps1
+          $directory = "artifacts/releases/$env:RELEASE_RID"
+          $null = New-Item -ItemType Directory -Force -Path $directory
+          $desktop = Get-ReleaseAssetName -Product sip-testing-tool -RuntimeIdentifier $env:RELEASE_RID -Tag "v$env:RELEASE_VERSION"
+          Copy-Item -LiteralPath "artifacts/avalonia/releases/$env:RELEASE_RID/$desktop" -Destination $directory
+          foreach ($product in 'sip-console', 'sip-mock-server') {
+            ./build/PublishCommandLineRelease.ps1 -Product $product -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION -OutputDirectory $directory
+          }
+
+      - name: Smoke-test extracted command-line packages
+        run: ./build/TestCommandLineRelease.ps1 -Directory "artifacts/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version $env:RELEASE_VERSION
+
+      - name: Save the three verified packages as a workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-${{ matrix.rid }}
-          path: artifacts/avalonia/releases/${{ matrix.rid }}/
+          name: release-${{ matrix.rid }}
+          path: artifacts/releases/${{ matrix.rid }}/
           if-no-files-found: error
           overwrite: true
           compression-level: 0
@@ -191,25 +208,39 @@ jobs:
       - name: Download verified workflow packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: desktop-*
-          path: ${{ runner.temp }}/desktop-release
+          pattern: release-*
+          path: ${{ runner.temp }}/sip-release
           digest-mismatch: error
 
       - name: Statically verify downloaded packages
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-          RELEASE_ASSETS: ${{ runner.temp }}/desktop-release
+          RELEASE_ASSETS: ${{ runner.temp }}/sip-release
         run: |
           . ./build/ReleaseVersion.ps1
           $rids = $DesktopReleaseExtensions.Keys
-          $expected = @($rids | ForEach-Object { "desktop-$_" })
+          $expected = @($rids | ForEach-Object { "release-$_" })
           $packages = @(Get-ChildItem -LiteralPath $env:RELEASE_ASSETS -Force)
           if ($packages.Count -ne $expected.Count -or
               @($packages | Where-Object { -not $_.PSIsContainer -or $_.Name -cnotin $expected -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -ne 0) {
-            throw "Expected exactly $($expected.Count) desktop workflow packages."
+            throw "Expected exactly $($expected.Count) platform workflow artifacts."
           }
           foreach ($rid in $rids) {
-            ./build/VerifyDesktopRelease.ps1 -Directory (Join-Path $env:RELEASE_ASSETS "desktop-$rid") -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION
+            $directory = Join-Path $env:RELEASE_ASSETS "release-$rid"
+            $names = @(Get-ReleaseAssetNames -Tag "v$env:RELEASE_VERSION" -RuntimeIdentifier $rid)
+            $files = @(Get-ChildItem -LiteralPath $directory -Force)
+            if ($files.Count -ne $names.Count -or @($files | Where-Object { $_.Name -cnotin $names -or $_.PSIsContainer }).Count) {
+              throw "Expected exactly the three $rid application packages."
+            }
+            foreach ($product in $ReleaseProducts.Keys) {
+              $name = Get-ReleaseAssetName -Product $product -RuntimeIdentifier $rid -Tag "v$env:RELEASE_VERSION"
+              $path = Join-Path $directory $name
+              if ($product -ceq 'sip-testing-tool') {
+                ./build/VerifyDesktopRelease.ps1 -PackagePath $path -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION
+              } else {
+                ./build/VerifyCommandLineRelease.ps1 -PackagePath $path -Product $product -RuntimeIdentifier $rid -Version $env:RELEASE_VERSION
+              }
+            }
           }
 
       - name: Publish with GitHub-native digests
@@ -218,5 +249,5 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_COMMIT: ${{ github.sha }}
-          RELEASE_ASSETS: ${{ runner.temp }}/desktop-release
-        run: ./build/PublishDesktopRelease.ps1 -Directory $env:RELEASE_ASSETS -Repository $env:GITHUB_REPOSITORY -Tag $env:RELEASE_TAG -Version $env:RELEASE_VERSION -ExpectedCommit $env:RELEASE_COMMIT
+          RELEASE_ASSETS: ${{ runner.temp }}/sip-release
+        run: ./build/PublishGitHubRelease.ps1 -Directory $env:RELEASE_ASSETS -Repository $env:GITHUB_REPOSITORY -Tag $env:RELEASE_TAG -Version $env:RELEASE_VERSION -ExpectedCommit $env:RELEASE_COMMIT

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Xml.Linq;
 using Newtonsoft.Json;
 
@@ -11,8 +12,13 @@ public static class Program
     {
         if (args.Length == 0 || args[0] is "--help" or "-h")
         {
-            Console.WriteLine("Usage: sip-console <commands.json | inline-json>");
+            Console.WriteLine("Usage: sip-console <commands.json | inline-json>\n       sip-console --help | --version");
             return args.Length == 0 ? 2 : 0;
+        }
+        if (args is ["--version"])
+        {
+            Console.WriteLine(typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion.Split('+')[0]);
+            return 0;
         }
 
         try

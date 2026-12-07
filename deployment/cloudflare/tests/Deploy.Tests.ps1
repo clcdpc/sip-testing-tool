@@ -14,7 +14,8 @@ $failWrangler = $false
 $expectedSite = 'https://siptool.clcohio.org'
 $release = 'https://github.com/clcdpc/sip-testing-tool/releases/download/v3.0.2%2Bbuild.7'
 $tag = 'v3.0.2+build.7'
-$landingBody = "Latest stable release <strong>$tag</strong>"
+$stableLanding = "Latest stable release <strong>$tag</strong>" + '<h2 id="console">SIP Console</h2><h2 id="mock-server">SIP Mock Server</h2>'
+$landingBody = $stableLanding
 $locations = @{
     '/download/windows' = "$release/SIP-Testing-Tool_win-x64_$tag.zip"
     '/download/windows-arm64' = "$release/SIP-Testing-Tool_win-arm64_$tag.zip"
@@ -51,6 +52,9 @@ function Invoke-WebRequest {
     if ($Method -ne 'Head') { throw "Expected HEAD for $path." }
     if ($path -in '/setup.exe', '/sip-testing-tool.application') { return $clickOnce }
     if ($path -eq $overridePath) { return $overrideResponse }
+    if ($path -cmatch '^/download/(console|mock-server)/(win|linux|osx)-(x64|arm64)$' -and !$locations.ContainsKey($path)) {
+        return @{ StatusCode = 503; Headers = @{ 'Retry-After' = @('60') } }
+    }
     if (!$locations.ContainsKey($path)) { throw "Unexpected path $path." }
     return @{ StatusCode = 302; Headers = @{ Location = @($locations[$path]) } }
 }
@@ -123,8 +127,8 @@ function Assert-DeployFailure([hashtable]$Parameters, [string]$Expected) {
 }
 
 & $deployScript -VerifyOnly *> $null
-if ($requests.Count -ne 7 -or $clickOnce.BodyRead -or $commands.Count -or $sleeps.Count) {
-    throw 'VerifyOnly should check ClickOnce with HEAD and verify all four redirects without running Wrangler.'
+if ($requests.Count -ne 19 -or $clickOnce.BodyRead -or $commands.Count -or $sleeps.Count) {
+    throw 'VerifyOnly should check ClickOnce, the four desktop redirects and twelve unavailable tool routes.'
 }
 
 $verifyOnly = @{ VerifyOnly = $true }
@@ -135,7 +139,7 @@ foreach ($parameters in @($verifyOnly, $requireArm64)) {
     $requests.Clear()
     $sleeps.Clear()
     & $deployScript @parameters *> $null
-    if ($requests.Count -ne 9 -or !$requests.Contains('Head /download/windows-arm64') -or !$requests.Contains('Head /download/linux-arm64') -or $sleeps.Count) {
+    if ($requests.Count -ne 21 -or !$requests.Contains('Head /download/windows-arm64') -or !$requests.Contains('Head /download/linux-arm64') -or $sleeps.Count) {
         throw 'Verification must check both advertised ARM64 redirects.'
     }
 }
@@ -144,7 +148,29 @@ foreach ($overridePath in '/download/windows-arm64', '/download/linux-arm64') {
     $overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($locations[$x64]) } }
     $null = Assert-DeployFailure $verifyOnly "$overridePath did not redirect to SIP-Testing-Tool_"
 }
-$landingBody = "Latest stable release <strong>$tag</strong>"
+$landingBody = $stableLanding
+$toolPaths = @(foreach ($product in 'console', 'mock-server') {
+    $prefix = if ($product -ceq 'console') { 'SIP-Console' } else { 'SIP-Mock-Server' }
+    foreach ($rid in 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64') {
+        $extension = if ($rid.StartsWith('win-')) { 'zip' } else { 'tar.gz' }
+        $path = "/download/$product/$rid"
+        $locations[$path] = "$release/${prefix}_${rid}_$tag.$extension"
+        $path
+    }
+})
+$landingBody += ($toolPaths | ForEach-Object { '<a href="' + $_ + '">Download</a>' }) -join ''
+$overridePath = $null
+$requests.Clear()
+& $deployScript -VerifyOnly *> $null
+if ($requests.Count -ne 19 -or @($toolPaths | Where-Object { !$requests.Contains("Head $_") }).Count) {
+    throw 'Verification must check all twelve advertised tool routes for a combined release.'
+}
+$overridePath = '/download/mock-server/linux-arm64'
+$overrideResponse = @{ StatusCode = 302; Headers = @{ Location = @($locations['/download/console/linux-arm64']) } }
+$null = Assert-DeployFailure $verifyOnly "$overridePath did not redirect to SIP-Mock-Server_linux-arm64_"
+$landingBody = $stableLanding
+foreach ($path in $toolPaths) { $locations.Remove($path) }
+$null = Assert-DeployFailure $verifyOnly "$overridePath returned HTTP 302. Expected HTTP 503."
 $overridePath = '/download/windows'
 foreach ($location in @(
     $locations['/download/linux']
@@ -184,7 +210,7 @@ if (!$message.Contains('Deploy.ps1 -VerifyOnly') -or $requests.Count -ne 6 -or (
     throw 'Expected bounded retries when the landing page has no usable Retry-After.'
 }
 
-$landingBody = "Latest stable release <strong>$tag</strong>"
+$landingBody = $stableLanding
 $overridePath = '/download/mac-arm64'
 $overrideResponse = @{ StatusCode = 301; Headers = @{ Location = @($locations[$overridePath]) } }
 $requests.Clear()
@@ -231,7 +257,7 @@ foreach ($case in @(
     $output = & $deployScript @parameters *>&1
     if (($commands -join '|') -cne "$beforeConfirmation|confirm|$provisioningCommands|wrangler deploy" -or
         $prompts[0] -cnotlike "Type DEPLOY* and $($case.Action) GITHUB_TOKEN secret" -or
-        ($output -join ' ') -cnotlike '*Saving it can deploy a Worker version immediately.*' -or $requests.Count -ne 9) {
+        ($output -join ' ') -cnotlike '*Saving it can deploy a Worker version immediately.*' -or $requests.Count -ne 21) {
         throw "Expected to $($case.Action) secret after DEPLOY and then deploy and verify the Worker."
     }
 
