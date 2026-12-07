@@ -1,10 +1,10 @@
 # SIP2 mock server
 
-The mock server runs a fictional library over SIP2 on .NET 10 on Windows, Linux, and macOS. Its scope is local demonstrations and screenshots with fictional data, SIP2 protocol inspection, desktop and console integration tests, basic stateful circulation, and controlled transport faults. The Polaris profile implements the documented subset using the simulation rules below.
+Use the mock server for local development, testing, demos, and screenshots with fictional library data. The Standard and Polaris listeners bind to IPv4 loopback, SIP2 traffic is plaintext, and authentication is intentionally permissive by default. The server keeps circulation state in memory and resets it on restart. Keep it local and use an actual library SIP server for real circulation.
 
 ## Run both profiles
 
-From the repository root, run `dotnet run --project src/sip-mock-server`. To build separately, run `dotnet build src/sip-mock-server`.
+Extract the ZIP or tar.gz for your operating system and architecture, then run `./sip-mock-server` from the extracted folder. On Windows PowerShell, run `.\sip-mock-server.exe`. The executable includes .NET 10. From a source checkout with the SDK, run `dotnet run --project src/sip-mock-server` from the repository root instead.
 
 | Profile | Address | Port | Desktop settings |
 | --- | --- | --- | --- |
@@ -21,26 +21,27 @@ A valid lookup or a successful transaction can create a record for a new barcode
 
 Each profile starts with the same seed data and shares its own loans, payments, notices, and generated records across connections. Each can retain up to 1,024 new patrons and 1,024 new items. When a limit is reached, the server refuses requests that need another record of that type and continues to serve existing records. Press Ctrl+C to stop. Restarting restores the seed data with dates relative to startup and clears generated records.
 
-Run `dotnet run --project src/sip-mock-server -- --strict-auth` to require the demo SIP login and known barcodes on all enabled profiles. In strict mode, `AC` may be omitted or blank, or set to `desk`. Patron commands check the seeded PIN or password. Notice Update uses terminal authentication. In both modes, a successful Login is required for circulation and account requests. Seeded blocks, expired registrations, lost cards, and unavailable items still affect circulation after authentication succeeds.
+Run `./sip-mock-server --strict-auth` (Windows `.\sip-mock-server.exe --strict-auth`) to require the demo SIP login and known barcodes on all enabled profiles. In strict mode, `AC` may be omitted or blank, or set to `desk`. Patron commands check the seeded PIN or password. Notice Update uses terminal authentication. In both modes, a successful Login is required for circulation and account requests. Seeded blocks, expired registrations, lost cards, and unavailable items still affect circulation after authentication succeeds.
 
 ## Command-line options
 
 | Option | Values and defaults |
 | --- | --- |
 | `--profile` | `both` (default), `standard`, `polaris` |
-| `--standard-port` | `6001` by default |
-| `--polaris-port` | `6002` by default |
+| `--standard-port` | `6001` by default. Use `0` for an OS-assigned port shown at startup. |
+| `--polaris-port` | `6002` by default. Use `0` for an OS-assigned port shown at startup. |
 | `--strict-auth` | Require seeded credentials and records. The default is permissive. |
 | `--encoding` | `UTF-8` (default), `ISO-8859-1`, `US-ASCII`, `Windows-1252`, `UTF-16`, `UTF-16BE` |
 | `--delimiter` | `|` by default. Also accepts `^`, `~`, and `;`. Quote the delimiter in the shell. |
 | `--log` | `quiet`, `normal` (default), `verbose`. Verbose adds connection events. |
 | `--fault` | `none` (default), `bad-checksum`, `disconnect`. See [Fault simulation](#fault-simulation). |
-| `--help` | Show command-line usage. |
+| `--help` or `-h` | Show command-line usage and exit successfully without starting listeners. |
+| `--version` | Show the version with any prerelease suffix and exit successfully without starting listeners. |
 
 For example, start only Polaris on port 6302.
 
 ```sh
-dotnet run --project src/sip-mock-server -- --profile polaris --polaris-port 6302
+./sip-mock-server --profile polaris --polaris-port 6302
 ```
 
 The desktop uses `|` for requests and inspection. Use the default delimiter in the desktop walkthrough. The console runner can use a different separator via `FieldTerminator` on each command with tagged fields. Set the client and server to the same encoding. US-ASCII replaces unrepresentable characters with `?` in outgoing text.
@@ -98,7 +99,7 @@ The standard layouts follow the [3M SIP2 specification](https://developers.exlib
 
 ## Polaris extensions
 
-The wire formats follow the repository’s [field dictionary](../../examples/field-definitions.example.json) and [Polaris inspector](../sip-core/Inspection/SipLogFields.Polaris.cs). The rules below describe the mock implementation of that subset.
+The wire formats follow the repository’s [field dictionary](https://github.com/clcdpc/sip-testing-tool/blob/master/examples/field-definitions.example.json) and [Polaris inspector](https://github.com/clcdpc/sip-testing-tool/blob/master/src/sip-core/Inspection/SipLogFields.Polaris.cs). The rules below describe the mock implementation of that subset.
 
 | Message | Fields and behavior |
 | --- | --- |
@@ -142,4 +143,4 @@ Faults are opt-in and apply to the first successful Checkout on each connection.
 
 To demonstrate recovery in the console runner, add a command with `Method` set to `97` and empty fixed and variable fields immediately after Checkout. The Checkout channel still reports the invalid checksum. The Resend channel can report success for the intact cached response, and the next ordinary command continues in sequence.
 
-Run the integration suite with `dotnet test tests/sip-mock-server-tests/sip-mock-server-tests.csproj --configuration Release`.
+To upgrade, stop the server, extract a newer package into a fresh directory, and start the new executable with your chosen options. From a source checkout, run the integration suite with `dotnet test tests/sip-mock-server-tests/sip-mock-server-tests.csproj --configuration Release`. The toolkit source is available from [GitHub Releases](https://github.com/clcdpc/sip-testing-tool/releases). This archive includes the toolkit license and the bundled .NET runtime notices.

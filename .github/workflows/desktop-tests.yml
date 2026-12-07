@@ -126,6 +126,13 @@ jobs:
         if: matrix.rid == 'win-arm64'
         run: ./build/TestWindowsZip.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -Version '0.0.0-dev'
 
+      - name: Publish and smoke-test command-line packages without a release tag
+        run: |
+          foreach ($product in 'sip-console', 'sip-mock-server') {
+            ./build/PublishCommandLineRelease.ps1 -Product $product -RuntimeIdentifier $env:RELEASE_RID
+          }
+          ./build/TestCommandLineRelease.ps1 -Directory "artifacts/cli/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
+
       - name: Run native ARM64 release discovery and SIP protocol tests
         if: matrix.rid == 'win-arm64' || matrix.rid == 'linux-arm64'
         run: |

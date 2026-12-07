@@ -29,3 +29,15 @@ function Assert-LinuxElfArchitecture {
         throw "Expected native $RuntimeIdentifier ELF architecture: $Name"
     }
 }
+
+function Assert-MacAppHostArchitecture {
+    param([byte[]]$Header, [string]$RuntimeIdentifier, [string]$Name)
+    $cpu = switch -CaseSensitive ($RuntimeIdentifier) {
+        'osx-x64' { 0x01000007 }
+        'osx-arm64' { 0x0100000c }
+        default { throw "Unsupported macOS runtime identifier: $RuntimeIdentifier" }
+    }
+    if ([BitConverter]::ToUInt32($Header, 0) -ne 0xfeedfacfL -or [BitConverter]::ToUInt32($Header, 4) -ne $cpu) {
+        throw "Expected native $RuntimeIdentifier Mach-O architecture: $Name"
+    }
+}

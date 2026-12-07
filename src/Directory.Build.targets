@@ -1,0 +1,12 @@
+<Project>
+  <Target Name="CopyCommandLineLicenseNotices" AfterTargets="Publish"
+          Condition="'$(SipCommandLinePackage)' == 'true' and ('$(MSBuildProjectName)' == 'sip-console' or '$(MSBuildProjectName)' == 'sip-mock-server')">
+    <ItemGroup>
+      <_NetRuntimePack Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+    </ItemGroup>
+    <Error Condition="'@(_NetRuntimePack)' == ''" Text="The .NET runtime pack is required to distribute its license notices." />
+    <Copy SourceFiles="@(_NetRuntimePack->'%(PackageDirectory)/LICENSE.TXT')" DestinationFiles="$(PublishDir)dotnet-LICENSE.txt" />
+    <Copy SourceFiles="@(_NetRuntimePack->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" DestinationFiles="$(PublishDir)dotnet-THIRD-PARTY-NOTICES.txt" />
+    <Copy Condition="'$(MSBuildProjectName)' == 'sip-console'" SourceFiles="$(PkgNewtonsoft_Json)/LICENSE.md" DestinationFiles="$(PublishDir)Newtonsoft.Json-LICENSE.md" />
+  </Target>
+</Project>

@@ -1,6 +1,7 @@
 # Exercise the real publication scripts with fixture bytes and an in-process gh
-# transport. Package structure is tested separately by TestReleaseVersion.ps1.
+# transport. Native package verification runs separately.
 $ErrorActionPreference = 'Stop'
+$assetCount = 18
 $scratch = [IO.Directory]::CreateTempSubdirectory('sip-github-release-tests-')
 $global:SipReleaseTestState = $null
 
@@ -159,7 +160,7 @@ function gh {
             ($state.Scenario -eq 'upload-check-failure' -and $state.Uploaded.Count -eq 2) -or
             ($state.Scenario -eq 'cleanup-check-failure' -and $state.DirectReads -eq 2)) { $global:LASTEXITCODE = 1; return }
         if ($state.Scenario -eq 'direct-published' -or ($state.Scenario -eq 'published-before-cleanup' -and $state.DirectReads -eq 2) -or
-            ($state.Scenario -eq 'published-during-verification' -and $state.Metadata.Count -eq 6) -or
+            ($state.Scenario -eq 'published-during-verification' -and $state.Metadata.Count -eq $assetCount) -or
             ($state.Scenario -eq 'published-after-final-tag-check' -and $state.TagReads -eq 2)) { $state.Draft = $false }
         $release = Get-FixtureRelease
         switch ($state.Scenario) {
@@ -177,10 +178,10 @@ function gh {
     if ($path -ceq "repos/local/fixture/releases/$($state.ReleaseId)/assets?per_page=100" -and $method -ceq 'GET') {
         if ('--paginate' -cnotin $arguments -or '--slurp' -cnotin $arguments) { throw 'The entire release asset list must be read.' }
         if ($state.Scenario -eq 'asset-list-api-failure' -or
-            ($state.Scenario -eq 'asset-list-after-upload-failure' -and $state.Uploaded.Count -eq 6)) { $global:LASTEXITCODE = 1; return }
+            ($state.Scenario -eq 'asset-list-after-upload-failure' -and $state.Uploaded.Count -eq $assetCount)) { $global:LASTEXITCODE = 1; return }
         if ($state.Scenario -eq 'invalid-asset-pages') { '[{}]'; return }
         if ($state.Scenario -eq 'nested-asset-object') { '[[[{"id":500}]]]'; return }
-        if ($state.Metadata.Count -eq 6) {
+        if ($state.Metadata.Count -eq $assetCount) {
             switch ($state.Scenario) {
                 'changed-asset-set' { $state.Assets.Add(@{ id = 900; name = 'late-extra.txt'; state = 'uploaded' }) }
                 'changed-final-id' { $state.Assets[0].id = [string]$state.Assets[0].id }
@@ -240,18 +241,18 @@ function gh {
             'upload-duplicate-id' { $response.id = 100 }
             'upload-array-response' { ConvertTo-Json -InputObject @($response) -Compress; return }
         }
-        if ($state.Uploaded.Count -eq 6) {
+        if ($state.Uploaded.Count -eq $assetCount) {
             $target = $state.Assets[$state.Target]
             switch ($state.Scenario) {
                 'mismatch' { $target.digest = 'sha256:' + ('0' * 64) }
                 'missing-digest' { $target.Remove('digest') }
                 'null-digest' { $target.digest = $null }
                 'malformed-digest' { $target.digest = $state.BadDigest }
-                'swapped-digests' { $target.digest = $state.Assets[($state.Target + 1) % 6].digest }
+                'swapped-digests' { $target.digest = $state.Assets[($state.Target + 1) % $assetCount].digest }
                 'missing-asset' { $state.Assets.RemoveAt(5) }
                 'extra-asset' { $state.Assets.Add(@{ id = 800; name = 'obsolete.sha256'; state = 'uploaded' }) }
-                'duplicate-name' { $target.name = $state.Assets[($state.Target + 1) % 6].name }
-                'duplicate-id' { $target.id = $state.Assets[($state.Target + 1) % 6].id }
+                'duplicate-name' { $target.name = $state.Assets[($state.Target + 1) % $assetCount].name }
+                'duplicate-id' { $target.id = $state.Assets[($state.Target + 1) % $assetCount].id }
                 'unexpected-name' { $target.name = 'unrelated.zip' }
                 'unuploaded-asset' { $target.state = 'starter' }
                 'replaced-upload-id' { $target.id = 999 }
@@ -273,7 +274,8 @@ function gh {
             if ($body.make_latest -isnot [string] -or $body.make_latest -cne 'false') { throw 'Prerelease classification changed.' }
         }
         if (@(Compare-Object $expectedFields @($body.psobject.Properties.Name)).Count -ne 0) { throw 'Publication must not change tags or other metadata.' }
-        if ($state.Assets.Count -ne 6 -or $state.Metadata.Count -ne 6 -or $state.Uploaded.Count -ne 6 -or $state.TagReads -ne 2) { throw 'Published before all six uploaded digests and the tag were checked.' }
+        if ($state.Assets.Count -ne $assetCount -or $state.Metadata.Count -ne $assetCount -or
+            $state.Uploaded.Count -ne $assetCount -or $state.TagReads -ne 2) { throw 'Published before all uploaded digests and the tag were checked.' }
         if ($state.Scenario -eq 'publication-failure') { $global:LASTEXITCODE = 1; return }
         $state.Published++
         $state.Draft = $false
@@ -294,6 +296,10 @@ try {
         foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-arm64', 'osx-x64')) {
             $extension = if ($rid -like 'linux-*') { 'AppImage' } else { 'zip' }
             [IO.File]::WriteAllText((Join-Path $directory "SIP-Testing-Tool_${rid}_v$version.$extension"), "Different fixture bytes for $rid")
+            $extension = if ($rid -like 'win-*') { 'zip' } else { 'tar.gz' }
+            foreach ($product in 'SIP-Console', 'SIP-Mock-Server') {
+                [IO.File]::WriteAllText((Join-Path $directory "${product}_${rid}_v$version.$extension"), "Different fixture bytes for $product $rid")
+            }
         }
     }
     $cases = @(
@@ -377,10 +383,10 @@ try {
         @{ Scenario = 'upload-check-failure'; Error = '*GitHub API failed*' },
         @{ Scenario = 'invalid-asset-pages'; Error = '*Invalid paginated GitHub asset list*'; NoWrites = $true },
         @{ Scenario = 'delete-failure'; Error = '*GitHub API failed*' },
-        @{ Scenario = 'missing-asset'; Error = '*exactly the 6 expected*' },
-        @{ Scenario = 'extra-asset'; Error = '*exactly the 6 expected*' },
-        @{ Scenario = 'duplicate-name'; Error = '*exactly the 6 expected*' },
-        @{ Scenario = 'duplicate-id'; Error = '*exactly the 6 expected*' },
+        @{ Scenario = 'missing-asset'; Error = '*exactly the 18 expected*' },
+        @{ Scenario = 'extra-asset'; Error = '*exactly the 18 expected*' },
+        @{ Scenario = 'duplicate-name'; Error = '*exactly the 18 expected*' },
+        @{ Scenario = 'duplicate-id'; Error = '*exactly the 18 expected*' },
         @{ Scenario = 'unexpected-name'; Error = '*Unexpected release asset*' },
         @{ Scenario = 'changed-local-bytes'; Error = '*SHA-256 mismatch*' },
         @{ Scenario = 'wrong-asset-name'; Error = '*metadata does not match*' },
@@ -402,7 +408,7 @@ try {
     foreach ($scenario in @('upload-no-id', 'upload-string-id', 'upload-zero-id', 'upload-wrong-name', 'upload-starter', 'upload-invalid-state', 'upload-invalid-name', 'upload-duplicate-id', 'upload-array-response')) {
         $cases += @{ Scenario = $scenario; Error = '*Invalid GitHub uploaded asset response*' }
     }
-    foreach ($target in 0..5) {
+    foreach ($target in 0, 5, 6, 11, 12, 17) {
         foreach ($scenario in @('mismatch', 'missing-digest', 'null-digest', 'swapped-digests')) {
             $expectedError = if ($scenario -in @('mismatch', 'swapped-digests')) { '*SHA-256 mismatch*' } else { '*Missing or malformed*' }
             $cases += @{ Scenario = $scenario; Target = $target; Error = $expectedError }
@@ -444,7 +450,7 @@ try {
         $state.InitialAssetCount = $state.Assets.Count
         $rejected = $false
         try {
-            $output = @(& (Join-Path $PSScriptRoot 'PublishDesktopRelease.ps1') -Directory $directory -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null)
+            $output = @(& (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $directory -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null)
             if ($output.Count -ne 0) { throw 'Publication leaked unexpected pipeline output.' }
         } catch {
             if (-not $case.Error -or $_.Exception.Message -notlike $case.Error) { throw "Unexpected failure for $($case.Scenario): $_`n$($_.ScriptStackTrace)" }
@@ -461,8 +467,8 @@ try {
             if (-not $case.Published -and $case.Scenario -ne 'publication-failure' -and $state.PublishCalls -ne 0) {
                 throw "Attempted publication despite $($case.Scenario)"
             }
-        } elseif ($state.Published -ne 1 -or $state.Assets.Count -ne 6 -or @($state.Metadata | Sort-Object -Unique).Count -ne 6) {
-            throw "Successful publication did not check all six asset IDs: $($case.Scenario)"
+        } elseif ($state.Published -ne 1 -or $state.Assets.Count -ne $assetCount -or @($state.Metadata | Sort-Object -Unique).Count -ne $assetCount) {
+            throw "Successful publication did not check all $assetCount asset IDs: $($case.Scenario)"
         }
         if (-not $case.Error) {
             if ($state.Deleted.Count -ne $state.InitialAssetCount) { throw 'Draft retry did not remove every stale asset.' }
@@ -480,31 +486,40 @@ try {
     $version = $defaultVersion
     $directory = Join-Path $scratch.FullName $version
     # Invalid local sets must fail before looking up or modifying any release.
-    foreach ($scenario in @('missing', 'historical-four', 'extra', 'wrong-name', 'empty')) {
+    $invalidSets = @('missing', 'desktop-only', 'extra', 'wrong-product', 'wrong-version', 'wrong-format', 'duplicate', 'empty')
+    foreach ($scenario in $invalidSets) {
         $local = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $scenario)).FullName
         foreach ($file in Get-ChildItem -LiteralPath $directory -File) { [IO.File]::Copy($file.FullName, (Join-Path $local $file.Name)) }
-        $first = @(Get-ChildItem -LiteralPath $local -File)[0].FullName
+        $cliName = "SIP-Console_win-x64_v$version.zip"
+        $first = Join-Path $local $cliName
         switch ($scenario) {
             'missing' { [IO.File]::Delete($first) }
-            'historical-four' {
-                Get-ChildItem -LiteralPath $local -File | Where-Object Name -Match '_(win|linux)-arm64_' |
+            'desktop-only' {
+                Get-ChildItem -LiteralPath $local -File | Where-Object Name -CNotLike 'SIP-Testing-Tool_*' |
                     ForEach-Object { [IO.File]::Delete($_.FullName) }
             }
             'extra' { [IO.File]::WriteAllText((Join-Path $local 'stale.sha256'), 'obsolete') }
-            'wrong-name' { [IO.File]::Move($first, (Join-Path $local 'wrong.zip')) }
+            'wrong-product' { [IO.File]::Move($first, (Join-Path $local $cliName.Replace('SIP-Console', 'SIP-Other'))) }
+            'wrong-version' { [IO.File]::Move($first, (Join-Path $local $cliName.Replace($version, '2.0.0'))) }
+            'wrong-format' { [IO.File]::Move($first, (Join-Path $local $cliName.Replace('.zip', '.tar.gz'))) }
+            'duplicate' {
+                $null = [IO.Directory]::CreateDirectory((Join-Path $local 'duplicate'))
+                [IO.File]::Copy($first, (Join-Path $local "duplicate/$cliName"))
+                [IO.File]::Delete((Join-Path $local "SIP-Mock-Server_win-x64_v$version.zip"))
+            }
             'empty' { [IO.File]::WriteAllText($first, '') }
         }
         $global:SipReleaseTestState.Calls.Clear()
         $rejected = $false
         try {
-            & (Join-Path $PSScriptRoot 'PublishDesktopRelease.ps1') -Directory $local -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null
+            & (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $local -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null
         } catch {
             if ($_.Exception.Message -notlike '*local release package*') { throw }
             $rejected = $true
         }
         if (-not $rejected -or $global:SipReleaseTestState.Calls.Count -ne 0) { throw "Invalid local packages reached GitHub: $scenario" }
     }
-    Write-Host "Verified $($cases.Count) offline GitHub publication cases and five invalid local asset sets."
+    Write-Host "Verified $($cases.Count) offline GitHub publication cases and $($invalidSets.Count) invalid local asset sets."
 } finally {
     $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if (-not $scratch.FullName.StartsWith($temporaryRoot, [StringComparison]::OrdinalIgnoreCase) -or

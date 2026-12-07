@@ -12,13 +12,14 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $ProgressPreference = 'SilentlyContinue'
 $site = 'https://siptool.clcohio.org'
+. (Join-Path $PSScriptRoot '../../build/ReleaseVersion.ps1')
 
 function Get-SiteResponse([string]$Path, [int]$ExpectedStatus = 0, [string]$Method = 'Head', [ref]$RetryAfter) {
     # PowerShell emits a nonterminating error alongside the first redirect response.
     $response = Invoke-WebRequest -Uri "$site$Path" -Method $Method -MaximumRedirection 0 -SkipHttpErrorCheck `
         -TimeoutSec 10 -OperationTimeoutSeconds 10 -ErrorAction SilentlyContinue -ErrorVariable responseErrors
     if (!$response -and $responseErrors) { throw $responseErrors[0] }
-    if ($RetryAfter -and $response.StatusCode -in 429, 503 -and
+    if ($RetryAfter -and $response.StatusCode -ne $ExpectedStatus -and $response.StatusCode -in 429, 503 -and
         [Net.Http.Headers.RetryConditionHeaderValue]::TryParse(($response.Headers['Retry-After'] -join ', '), $RetryAfter)) {
         $retry = $RetryAfter.Value
         $when = if ($retry.Date) { "at $($retry.Date.ToString('R'))" } else { "in $($retry.Delta.TotalSeconds) seconds" }
@@ -72,7 +73,30 @@ function Test-Production {
                 }
             }
             if ($failure) { throw $failure }
-            Write-Host "Verified the landing page and $($platforms.Count) GitHub asset redirects."
+
+            $redirects = $platforms.Count
+            $unavailable = 0
+            $products = [ordered]@{ 'console' = 'sip-console'; 'mock-server' = 'sip-mock-server' }
+            foreach ($product in $products.Keys) {
+                if (!$landing.Content.Contains("<h2 id=`"$product`">")) { throw "The landing page is missing the $product section." }
+                foreach ($rid in $DesktopReleaseExtensions.Keys) {
+                    $path = "/download/$product/$rid"
+                    if ($landing.Content.Contains("href=`"$path`"")) {
+                        $download = Get-SiteResponse $path 302 -RetryAfter ([ref]$retryAfter)
+                        $asset = Get-ReleaseAssetName -Product $products[$product] -RuntimeIdentifier $rid -Tag $tag
+                        $expected = "https://github.com/clcdpc/sip-testing-tool/releases/download/$tag/$asset"
+                        if ((($download.Headers['Location'] -join ', ') -replace '%2b', '+') -cne $expected) {
+                            throw "$path did not redirect to $asset in GitHub release $tag."
+                        }
+                        $redirects++
+                    } else {
+                        $download = Get-SiteResponse $path 503 -RetryAfter ([ref]$retryAfter)
+                        if ($download.Headers['Location']) { throw "$path must be unavailable without a redirect." }
+                        $unavailable++
+                    }
+                }
+            }
+            Write-Host "Verified the landing page and $redirects GitHub asset redirects. Unavailable command-line routes: $unavailable."
             return
         } catch {
             if ($retryAfter -or $attempt -eq 4) { throw }

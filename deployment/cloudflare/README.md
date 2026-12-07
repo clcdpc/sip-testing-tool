@@ -57,7 +57,7 @@ For routine rotation, provision the same replacement separately on the PRTG prob
 
 ### Verify after deployment
 
-Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. The script verifies the four original redirects and any ARM64 downloads shown on the landing page. Each must return HTTP 302 to the exact GitHub asset for the stable tag on that page. Add `-RequireArm64` to require both ARM64 cards and redirects. The script makes up to four attempts, five seconds apart. A landing page or download response of HTTP 429 or 503 with a valid `Retry-After` stops verification and reports when to retry. If verification fails after Wrangler succeeds, the script reports the Worker deployment and gives the verification command.
+Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. It verifies the four original desktop redirects, advertised desktop ARM64 cards, and all twelve command-line routes. Advertised routes must return HTTP 302 to the exact product, architecture, and stable tag on the page. Command-line routes without a link must return HTTP 503 without a redirect. Add `-RequireArm64` to require both desktop ARM64 cards and redirects. The script makes up to four attempts, five seconds apart, and honors a valid `Retry-After` on unexpected HTTP 429 or 503 responses. If verification fails after Wrangler succeeds, the script reports the Worker deployment and gives the verification command.
 
 Complete these checks on production after deployment.
 
@@ -73,7 +73,7 @@ Remove the three Worker routes from **Domains & Routes**. Requests resume normal
 
 ## Future releases
 
-Publish a stable GitHub release with the existing versioned names. The Worker authenticates to GitHub's latest-release API and caches complete, validated metadata for about 10 minutes per Cloudflare data center. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+Publish a stable GitHub release with the versioned asset names below. The Worker authenticates to GitHub's latest-release API and caches release metadata for about 10 minutes per Cloudflare data center when the four original desktop assets validate. A new stable release may take that long to appear at a given location. Download redirects carry `Cache-Control: no-store`. [GitHub latest-release API](https://docs.github.com/en/rest/releases/releases?apiVersion=2026-03-10#get-the-latest-release) · [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
 
 | Endpoint | Asset |
 | --- | --- |
@@ -83,8 +83,14 @@ Publish a stable GitHub release with the existing versioned names. The Worker au
 | `/download/linux-arm64` | `SIP-Testing-Tool_linux-arm64_v<version>.AppImage` |
 | `/download/mac-arm64` | `SIP-Testing-Tool_osx-arm64_v<version>.zip` |
 | `/download/mac-x64` | `SIP-Testing-Tool_osx-x64_v<version>.zip` |
+| `/download/console/<rid>` | `SIP-Console_<rid>_v<version>.<format>` |
+| `/download/mock-server/<rid>` | `SIP-Mock-Server_<rid>_v<version>.<format>` |
+
+The command-line routes accept `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64`. Windows uses `zip` and Linux and macOS use `tar.gz`. For example, `/download/console/win-x64` selects SIP Console for Windows x64, and `/download/mock-server/osx-arm64` selects SIP Mock Server for Apple Silicon.
 
 The four original packages qualify a stable release for caching. The Windows and Linux ARM64 cards appear individually when their assets are validated in that same release. When GitHub metadata is unavailable, the page shows the four original cards and omits the version. An unavailable asset returns HTTP 503 with a GitHub Releases fallback and a retry interval.
+
+Both CLI sections use that same cached stable release and link only to assets that match their product, platform, and architecture. During the desktop-only transition the sections show their usage guides and an availability message. A missing or invalid CLI asset leaves the other validated downloads available. Prereleases and older versions remain accessible through GitHub Releases.
 
 With stable release metadata, the page highlights only packages with validated assets. Recognized macOS visitors see the available Apple Silicon and Intel choices. If no package qualifies for a recommendation, the page shows the download grid. When metadata is unavailable, the page can still highlight both Mac choices or a confirmed Windows or Linux x64 match.
 
@@ -110,6 +116,13 @@ The same Worker serves future releases automatically. Update it if the GitHub re
 
 If the first six-package release reaches GitHub before the Worker is deployed, the existing Worker continues to serve the original four downloads from that release. GitHub Releases lists all six packages.
 
+### First combined release
+
+1. Preview the Worker locally and run the package quick starts before approving the PR. [Local validation](#local-validation) · [Local package commands](../../README.md#local-command-line-packages)
+2. After approval and merge, push a fresh tag for the first combined release and wait for the 18 assets to appear on GitHub. [Release instructions](../../README.md#github-release-builds)
+3. Run `pwsh -File ./Deploy.ps1` from this directory when ready to update the Worker. Deployment also works against a desktop-only stable release, which will show the CLI availability messages until a combined stable release becomes latest.
+4. After the metadata cache refreshes, run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` and confirm the page advertises all 18 downloads for the combined stable tag.
+
 ## Local validation
 
 From this directory, run `pwsh -File ./Deploy.ps1 -DryRun` for the Worker tests and credential-free Wrangler 4.171.0 dry run. Run `pwsh -File ./tests/Deploy.Tests.ps1` for the deployment tests. The Worker tests mock GitHub and storage. The deployment tests mock HTTP and Wrangler. GitHub Actions runs both suites and the dry run.
@@ -121,4 +134,4 @@ npm ci
 npm exec -- wrangler dev --local --ip 127.0.0.1 --port 8787
 ```
 
-The smoke test confirms redirects, HEAD behavior, and the public landing page and platform responses when the secret is missing. Dashboard editor previews have limited cache behavior. Verify the production routes on the hostname after deployment. [Cloudflare Cache API availability](https://developers.cloudflare.com/workers/runtime-apis/cache/#background)
+Open [the local preview](http://127.0.0.1:8787/) in a browser. The smoke test confirms redirects, HEAD behavior, and the landing page and platform responses with the secret missing. The Worker tests exercise available links for both desktop-only and combined GitHub fixtures. Verify the production routes on the hostname after deployment. [Cloudflare Cache API availability](https://developers.cloudflare.com/workers/runtime-apis/cache/#background)
