@@ -259,6 +259,43 @@ public sealed class ProtocolTests
 
     [TestMethod]
     [DoNotParallelize]
+    [DataRow(false, true, nameof(SipProfile.Polaris))]
+    [DataRow(true, false, nameof(SipProfile.Standard))]
+    [DataRow(false, false, nameof(SipProfile.Standard))]
+    [DataRow(true, true, nameof(SipProfile.Standard))]
+    public async Task ListenersReportFixedPortsBeforeAutomaticPorts(bool standardFixed, bool polarisFixed, string firstProfile)
+    {
+        using var standardReservation = new TcpListener(IPAddress.Loopback, 0);
+        using var polarisReservation = new TcpListener(IPAddress.Loopback, 0);
+        standardReservation.Start();
+        polarisReservation.Start();
+        var standardPort = ((IPEndPoint)standardReservation.LocalEndpoint).Port;
+        var polarisPort = ((IPEndPoint)polarisReservation.LocalEndpoint).Port;
+        standardReservation.Stop();
+        polarisReservation.Stop();
+
+        await using var server = Start(new()
+        {
+            StandardPort = standardFixed ? standardPort : 0,
+            PolarisPort = polarisFixed ? polarisPort : 0
+        });
+        Assert.AreEqual(firstProfile, server.Ports.Keys.First().ToString());
+        var actualStandard = server.Ports[SipProfile.Standard];
+        var actualPolaris = server.Ports[SipProfile.Polaris];
+        Assert.IsTrue(actualStandard > 0 && actualPolaris > 0);
+        Assert.AreNotEqual(actualStandard, actualPolaris);
+        if (standardFixed)
+        {
+            Assert.AreEqual(standardPort, actualStandard);
+        }
+        if (polarisFixed)
+        {
+            Assert.AreEqual(polarisPort, actualPolaris);
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
     public async Task StartupFailureReleasesAlreadyBoundListenerAndCancellationClosesClients()
     {
         using var reservation = new TcpListener(IPAddress.Loopback, 0);
@@ -270,6 +307,8 @@ public sealed class ProtocolTests
         reservation.Stop();
         var error = Assert.ThrowsExactly<InvalidOperationException>(() => Start(new() { StandardPort = port, PolarisPort = used }));
         StringAssert.Contains(error.Message, $"Could not bind Polaris on 127.0.0.1:{used}");
+        reservation.Start();
+        reservation.Stop();
 
         using var cancel = new CancellationTokenSource();
         await using var server = Start(new() { StandardPort = port, PolarisPort = 0 }, token: cancel.Token);
