@@ -10,6 +10,8 @@ SIP Console runs scripted SIP2 commands and emits PRTG XML. Official packages in
 
 On Windows PowerShell, run `.\sip-console.exe` in place of `./sip-console`. The example expects the [SIP Mock Server](https://github.com/clcdpc/sip-testing-tool/blob/master/src/sip-mock-server/README.md) running with its default Standard endpoint on `127.0.0.1:6001`. It logs in and checks ACS status, the seeded patron, and the seeded item. [acs-status.json](Examples/acs-status.json) checks ACS status alone on the example loopback port `5002`.
 
+For macOS, see the [unsupported source-build instructions](../../README.md#building-from-source-on-macos-unsupported).
+
 Give the executable a JSON file path or one quoted inline JSON argument. `Host`, `Port`, and `Commands` describe the connection and sequence. `EncodingName` defaults to `UTF-8`, `CheckChecksum` to `true`, and `TransactionTimeoutSeconds` to `15`. Commands use `Sequence` to order requests, a unique `Name` for the channel, and a two-digit `Method`. Use `FixedFields` for the SIP header, `VariableFields` for tagged fields, and `SuccessRegex` to match the reply. `{now}` inserts the current SIP timestamp. Match the server's delimiter with `FieldTerminator` when it differs from `|`.
 
 | Invocation or result | Exit code | Standard output |
