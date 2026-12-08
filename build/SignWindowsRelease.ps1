@@ -110,11 +110,11 @@ try {
     # The Windows client installer registers the KSP. Synchronize for this runner user.
     & smctl.exe windows certsync *> $null
     if ($LASTEXITCODE -ne 0) {
-        throw "DigiCert certificate synchronization failed (exit $LASTEXITCODE). Check KeyLocker authentication and keypair access."
+        throw "DigiCert certificate synchronization failed (exit $LASTEXITCODE). Check KeyLocker authentication, keypair access, and the DigiCert setup logs."
     }
     $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint" -ErrorAction SilentlyContinue
     if (!$certificate -or !$certificate.HasPrivateKey) {
-        throw 'The configured code-signing certificate with its KeyLocker key is missing from the current user certificate store.'
+        throw 'The configured signing certificate is missing from the current user certificate store or has no associated private key. Check the configured thumbprint and DigiCert KSP setup.'
     }
     Write-Host 'Synchronized the configured KeyLocker code-signing certificate.'
 
