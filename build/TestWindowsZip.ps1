@@ -4,12 +4,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Windows ZIP startup requires Windows.' }
-$package = Get-ChildItem -LiteralPath $Directory -Filter '*.zip' -File
+$packages = @(Get-ChildItem -LiteralPath $Directory -Filter 'SIP-Testing-Tool_win-*.zip' -File)
+if ($packages.Count -ne 1) { throw 'Expected exactly one Windows desktop ZIP for startup testing.' }
 $scratch = [IO.Directory]::CreateTempSubdirectory('sip-windows-startup-')
 $application = Join-Path $scratch.FullName 'sip-testing-tool.exe'
 $process = $null
 try {
-    $zip = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+    $zip = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
     try { [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('sip-testing-tool.exe'), $application) }
     finally { $zip.Dispose() }
     $process = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]::new($application))

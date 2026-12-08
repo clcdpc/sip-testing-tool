@@ -291,6 +291,7 @@ function gh {
 
 try {
     $defaultVersion = '3.0.0-beta.8+build.001'
+    $signedDigestsByVersion = @{}
     foreach ($version in @($defaultVersion, '3.0.0')) {
         $directory = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $version)).FullName
         foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
@@ -301,6 +302,11 @@ try {
                 [IO.File]::WriteAllText((Join-Path $directory "${product}_${rid}_v$version.$extension"), "Different fixture bytes for $product $rid")
             }
         }
+        $signedDigests = @{}
+        foreach ($zip in Get-ChildItem -LiteralPath $directory -Filter '*.zip' -File) {
+            $signedDigests[$zip.Name] = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash
+        }
+        $signedDigestsByVersion[$version] = $signedDigests
     }
     $cases = @(
         @{ Scenario = 'valid' }, @{ Scenario = 'single-page-draft' }, @{ Scenario = 'new-draft'; New = $true }, @{ Scenario = 'new-empty-list'; New = $true },
@@ -450,7 +456,7 @@ try {
         $state.InitialAssetCount = $state.Assets.Count
         $rejected = $false
         try {
-            $output = @(& (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $directory -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null)
+            $output = @(& (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $directory -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) -SignedWindowsDigests $signedDigestsByVersion[$version] 6>$null)
             if ($output.Count -ne 0) { throw 'Publication leaked unexpected pipeline output.' }
         } catch {
             if (-not $case.Error -or $_.Exception.Message -notlike $case.Error) { throw "Unexpected failure for $($case.Scenario): $_`n$($_.ScriptStackTrace)" }
@@ -486,12 +492,14 @@ try {
     $version = $defaultVersion
     $directory = Join-Path $scratch.FullName $version
     # Invalid local sets must fail before looking up or modifying any release.
-    $invalidSets = @('missing-windows', 'missing-linux', 'desktop-only', 'extra', 'macos-package', 'wrong-product', 'wrong-version', 'wrong-format', 'duplicate', 'empty')
+    $invalidSets = @('missing-windows', 'missing-linux', 'desktop-only', 'extra', 'macos-package', 'wrong-product', 'wrong-version', 'wrong-format', 'duplicate', 'empty',
+        'unsigned-windows-substitute', 'missing-signed-digest', 'extra-signed-digest', 'wrong-signed-digest-name')
     foreach ($scenario in $invalidSets) {
         $local = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $scenario)).FullName
         foreach ($file in Get-ChildItem -LiteralPath $directory -File) { [IO.File]::Copy($file.FullName, (Join-Path $local $file.Name)) }
         $cliName = "SIP-Console_win-x64_v$version.zip"
         $first = Join-Path $local $cliName
+        $signedDigests = $signedDigestsByVersion[$version].Clone()
         switch ($scenario) {
             'missing-windows' { [IO.File]::Delete($first) }
             'missing-linux' { [IO.File]::Delete((Join-Path $local "SIP-Testing-Tool_linux-x64_v$version.AppImage")) }
@@ -510,13 +518,25 @@ try {
                 [IO.File]::Delete((Join-Path $local "SIP-Mock-Server_win-x64_v$version.zip"))
             }
             'empty' { [IO.File]::WriteAllText($first, '') }
+            'unsigned-windows-substitute' { [IO.File]::WriteAllText($first, 'Unsigned fixture bytes with the expected package name.') }
+            'missing-signed-digest' { $signedDigests.Remove($cliName) }
+            'extra-signed-digest' { $signedDigests['extra.zip'] = $signedDigests[$cliName] }
+            'wrong-signed-digest-name' {
+                $signedDigests['extra.zip'] = $signedDigests[$cliName]
+                $signedDigests.Remove($cliName)
+            }
         }
         $global:SipReleaseTestState.Calls.Clear()
         $rejected = $false
         try {
-            & (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $local -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) 6>$null
+            & (Join-Path $PSScriptRoot 'PublishGitHubRelease.ps1') -Directory $local -Repository local/fixture -Tag "v$version" -Version $version -ExpectedCommit ('a' * 40) -SignedWindowsDigests $signedDigests 6>$null
         } catch {
-            if ($_.Exception.Message -notlike '*local release package*') { throw }
+            $expectedError = switch ($scenario) {
+                'unsigned-windows-substitute' { '*does not match its signing-job SHA-256*' }
+                { $_ -like '*-signed-digest*' } { '*Expected signing-job SHA-256 digests*' }
+                default { '*local release package*' }
+            }
+            if ($_.Exception.Message -notlike $expectedError) { throw }
             $rejected = $true
         }
         if (-not $rejected -or $global:SipReleaseTestState.Calls.Count -ne 0) { throw "Invalid local packages reached GitHub: $scenario" }

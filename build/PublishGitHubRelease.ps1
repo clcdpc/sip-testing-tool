@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Repository,
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$ExpectedCommit
+    [Parameter(Mandatory)][string]$ExpectedCommit,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$SignedWindowsDigests
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
@@ -27,6 +28,17 @@ foreach ($asset in $assets) {
 # Capture the exact local bytes before any upload, independently for every package.
 $digests = @{}
 foreach ($asset in $assets) { $digests[$asset.Name] = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash }
+
+# Tie publication to the exact ZIP bytes verified on the signing runner.
+$windowsNames = @($expectedNames -clike '*.zip')
+if ($SignedWindowsDigests.Count -ne $windowsNames.Count -or @($SignedWindowsDigests.Keys | Where-Object { $_ -cnotin $windowsNames }).Count) {
+    throw "Expected signing-job SHA-256 digests for exactly $($windowsNames.Count) Windows packages."
+}
+foreach ($name in $windowsNames) {
+    if ($SignedWindowsDigests[$name] -isnot [string] -or $SignedWindowsDigests[$name] -ine $digests[$name]) {
+        throw "The Windows package does not match its signing-job SHA-256: $name"
+    }
+}
 
 $existing = Find-DesktopGitHubRelease -Repository $Repository -Tag $Tag
 if ($null -ne $existing) {
