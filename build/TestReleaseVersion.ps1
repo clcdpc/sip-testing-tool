@@ -57,9 +57,12 @@ foreach ($secret in 'SM_API_KEY', 'SM_CLIENT_CERT_FILE_B64', 'SM_CLIENT_CERT_PAS
         throw "The signing step must receive $secret through its environment."
     }
 }
+if ($beforeCredentials -cnotmatch '(?m)^      - name: Install verified DigiCert Windows tools\r?\n        run: \./build/InstallDigiCertWindowsTools\.ps1\r?$' -or
+    $signing -cmatch 'digicert/code-signing-software-trust-action') {
+    throw 'The repository-owned DigiCert installer must run before the credential-scoped signing step.'
+}
 if ($native -cnotmatch "name: \$\{\{ runner\.os == 'Windows' && 'unsigned-release' \|\| 'release' \}\}-" -or
     $signing -cnotmatch '(?m)^          pattern: unsigned-release-win-\*\r?\n.*\r?\n          digest-mismatch: error\r?$' -or
-    $signing -cnotmatch '(?m)^        uses: digicert/code-signing-software-trust-action@[0-9a-f]{40} ' -or
     $signing -cnotmatch '(?sm)\./build/SignWindowsRelease\.ps1.*?name: release-win-x64\r?\n.*?name: release-win-arm64\r?$' -or
     $static -cnotmatch '(?m)^          pattern: release-\*\r?$' -or
     $publish -cnotmatch '(?m)^          SIGNED_WINDOWS_DIGESTS: \$\{\{ needs\.sign\.outputs\.windows-digests \}\}\r?$') {
@@ -449,5 +452,8 @@ try {
 }
 & (Join-Path $PSScriptRoot 'TestClickOncePublish.ps1')
 & (Join-Path $PSScriptRoot 'TestGitHubRelease.ps1')
-if ($IsWindows) { & (Join-Path $PSScriptRoot 'TestWindowsReleaseSigning.ps1') }
+if ($IsWindows) {
+    & (Join-Path $PSScriptRoot 'TestDigiCertWindowsInstaller.ps1')
+    & (Join-Path $PSScriptRoot 'TestWindowsReleaseSigning.ps1')
+}
 Write-Host "Verified $($cases.Count) version cases, tag-to-MSBuild injection, development defaults, all release profiles, embedded versions, and single-package outputs."
