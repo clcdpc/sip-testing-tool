@@ -202,7 +202,7 @@ The app uses StageKit.Updatum to select compatible assets and download verified 
 
 Available updates download in the background and require a verified SHA-256 digest before installation. GitHub provides this digest in its Releases API. Windows and Linux also accept matching `.sha256` sidecars from historical releases. The updater verifies the download again before installation. **Restart to update** is available when the download is ready and no SIP operation or update check is running. Preferences are saved before starting the helper. Closing normally without choosing restart discards the temporary download. [GitHub Releases asset API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
 
-On Windows and Linux, Updatum uses a temporary backup while replacing the existing EXE or AppImage and retaining its filename. A failed file swap restores the previous file. Updatum 0.4.1 may show its temporary Windows command window during restart. Only Windows ClickOnce builds have a publisher signature.
+On Windows and Linux, Updatum uses a temporary backup while replacing the existing EXE or AppImage and retaining its filename. A failed file swap restores the previous file. Updatum 0.4.1 may show its temporary Windows command window during restart.
 
 Updates follow the running executable's architecture. An x64 executable on Windows ARM64 still receives x64 updates. ARM64 installations need a matching asset, which is absent from releases that predate ARM64 packaging.
 
@@ -308,7 +308,7 @@ An interruption can leave a staging directory at `artifacts/macos/.publish` or a
 
 ## GitHub release builds
 
-The **SIP Testing Tool release** GitHub Actions workflow builds all three executables from a `vMAJOR.MINOR.PATCH` tag with optional prerelease and build metadata. The workflow validates the tag and passes its version to every application using `-p:Version`. The desktop title and both `--version` commands keep the prerelease suffix and omit build metadata. Windows file and assembly versions use the numeric components with a zero revision. Ordinary local builds default to `0.0.0-dev`.
+The **SIP Testing Tool release** GitHub Actions workflow builds all three executables from a `vMAJOR.MINOR.PATCH` tag on a commit in `master`, with optional prerelease and build metadata. The workflow validates the tag and passes its version to every application using `-p:Version`. The desktop title and both `--version` commands keep the prerelease suffix and omit build metadata. Windows file and assembly versions use the numeric components with a zero revision. Ordinary local builds default to `0.0.0-dev`.
 
 Every combined release contains exactly 12 application packages. Replace `<rid>` with the matching runtime identifier and `<version>` with the version from the tag.
 
@@ -319,11 +319,32 @@ Every combined release contains exactly 12 application packages. Replace `<rid>`
 
 The four native builds run the Avalonia, shared protocol, console, and mock server suites. Each verifies the desktop package and runs both CLI executables from their extracted archives against a local mock server before uploading artifacts. The pull request workflow builds development packages and exercises the same CLI smoke tests.
 
-After all native jobs succeed, the publication job verifies the workflow artifact digests and statically checks the downloaded packages. `build/PublishGitHubRelease.ps1` creates or reuses a draft for the triggering tag and compares the local SHA-256 of every final archive with GitHub's digest. Only the complete, verified 12-package draft becomes public. Retries replace stale assets on the draft, and published releases are protected from replacement. Pre-releases are excluded from **Latest**. Only the publication job has `contents: write`, and only its publication step receives `GH_TOKEN`.
+After all four native jobs succeed, a dedicated `windows-2025` x64 job downloads the unsigned Windows ZIPs and signs `sip-testing-tool.exe`, `sip-console.exe`, and `sip-mock-server.exe` for both x64 and ARM64. It verifies each executable's Authenticode signature, RFC 3161 timestamp, and configured signer after extracting it from the final ZIP. Signed x64 packages also pass startup tests. This gate applies to stable releases and prereleases. Ordinary local portable publishing and PR builds produce unsigned packages.
+
+The publication job verifies artifact digests and package contents, then checks that all six Windows ZIP hashes match those from the signing job. `build/PublishGitHubRelease.ps1` creates or reuses a draft for the triggering tag and compares the local SHA-256 of every final archive with GitHub's digest. Only the complete, verified 12-package draft becomes public. Retries replace stale assets on the draft, and published releases are protected from replacement. Prereleases are excluded from **Latest**. Only the publication job has `contents: write`, and only its publication step receives `GH_TOKEN`.
 
 Portable desktop updates still use Updatum and the matching `SIP-Testing-Tool` package, including on historical desktop-only releases and releases with additional macOS assets. Upgrade SIP Console and SIP Mock Server manually by extracting the newer package and switching to its executable. [Desktop publishing and updates](#desktop-publishing-and-updates)
 
-For the first combined release, test the mock server and console packages manually, then approve and merge PR #33. Run `git switch master` and `git pull --ff-only` to update your local checkout. Deploy and verify the Worker while the existing stable release is still current. Check all available Windows and Linux desktop downloads, HTTP 410 for all six retired macOS routes, and HTTP 200 for both ClickOnce URLs. This first verification allows unavailable console and mock server packages on historical desktop-only releases. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
+### GitHub KeyLocker setup
+
+Configure the `code-signing` GitHub environment with the dedicated KeyLocker API key and client credentials. Under **Deployment branches and tags**, choose **Selected branches and tags** and allow the `v*` tag pattern. Confirm that the repository ruleset restricts version-tag creation to trusted actors. [GitHub environment settings](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+- Environment secrets are `SM_API_KEY`, `SM_CLIENT_CERT_FILE_B64`, and `SM_CLIENT_CERT_PASSWORD`. The Base64-encoded PKCS#12 file authenticates the runner to DigiCert. The publisher certificate's signing key stays in KeyLocker.
+- Set `SM_HOST` to `https://clientauth.one.digicert.com` and `SM_CODE_SIGNING_CERT_SHA1_HASH` to the publisher certificate's 40-character hexadecimal thumbprint. Rotate the API key and client certificate secrets before they expire. Update the thumbprint when the publisher certificate is renewed.
+- The pinned DigiCert Software Trust Manager action installs the Windows Key Storage Provider. The workflow synchronizes the certificate with `smctl windows certsync` and uses the x64 Windows SDK SignTool with SHA-256 for both the Authenticode signature and timestamp. [DigiCert KeyLocker on GitHub Actions](https://docs.digicert.com/en/digicert-keylocker/ci-cd-integrations-and-deployment-pipelines/plugins/github/binary-signing-using-github-actions.html) · [SignTool options](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+
+For missing tools, check the DigiCert setup step and the runner's Windows SDK. For certificate sync failures, check `SM_HOST`, the API key and client certificate expiry, the PKCS#12 password, and the service user's access to the keypair. If the certificate is missing after sync, confirm its current thumbprint. For signing or verification failures, check the keypair's signing permission, certificate trust, and access to `http://timestamp.digicert.com` before rerunning. A successful release requests six signatures.
+
+### First live signing run
+
+1. After merging the signing PR, confirm **Enable release immutability** under **Settings → General → Releases**. Update your local `master` and push a fresh version tag, preferably a prerelease such as `v3.1.0-rc.1`. Pushing the tag authorizes automatic publication. [GitHub release immutability](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+2. In Actions, confirm the KeyLocker certificate sync succeeded, all six executables passed signing and timestamp verification, the signed x64 smoke tests passed, and the publication job completed.
+3. Confirm the release is immutable and has exactly 12 packages. Compare each download's SHA-256 with GitHub's `digest` from `gh api repos/clcdpc/sip-testing-tool/releases/tags/<tag>`. Extract each Windows ZIP and run `signtool verify /pa /all /tw /v <exe>`. Use `Get-AuthenticodeSignature -LiteralPath <exe>` to confirm `Valid` status, a timestamp certificate, and the configured signer thumbprint on all six executables.
+4. On native Windows x64 and ARM64, download the matching ZIPs and start the desktop and both command-line applications. Where an earlier prerelease is installed, use **Updates → Check for updates** and **Restart to update**, then confirm the desktop title shows the new version.
+
+### First stable combined release
+
+Deploy and verify the production Worker from PR #33 while the previous stable release is still current. Check all available Windows and Linux desktop downloads, HTTP 410 for all six retired macOS routes, and HTTP 200 for both ClickOnce URLs. The console and mock server packages may be unavailable on historical desktop-only releases. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
 
 After the first Worker verification succeeds, tag the merged commit with a fresh stable version. **Pushing the tag authorizes automatic publication.** The example version below is illustrative.
 
@@ -352,13 +373,12 @@ For screenshot testing, extract the mock server ZIP or `tar -xzf` archive into a
 
 Both packages include the .NET runtime in one executable. .NET loads managed assemblies from the bundle and extracts native libraries where needed. The launching account needs a writable per-user cache, normally `%TEMP%\.net` on Windows or `$HOME/.net` on Unix. For a restricted account, set `DOTNET_BUNDLE_EXTRACT_BASE_DIR` to a writable directory reserved for that account. Minimal Linux installations may need system libraries such as ICU and OpenSSL. [Single-file deployment](https://learn.microsoft.com/en-us/dotnet/core/deploying/single-file/) · [Linux system dependencies](https://learn.microsoft.com/en-us/dotnet/core/install/linux-ubuntu-decision#dependencies)
 
-The portable Windows builds ship unsigned. For future Authenticode signing, publish first and sign the final `.exe` before running `PackageCommandLineRelease.ps1`. The packager preserves the executable bytes and GitHub digest verification covers the finished archive.
+To package an existing local publish, run the packager against its output directory.
 
 ```powershell
 $product = 'sip-console' # Or sip-mock-server.
 $publish = "artifacts/cli/publish/$product/$rid" # Use a fresh publish directory.
 dotnet publish "src/$product" -c Release -r $rid -p:SipCommandLinePackage=true -p:DebugType=embedded -p:Version=$version -o $publish
-# Sign the published Windows EXE here when a signer is available.
 ./build/PackageCommandLineRelease.ps1 -Product $product -RuntimeIdentifier $rid -Version $version -PublishDirectory $publish -OutputDirectory "artifacts/cli/releases/$rid"
 ```
 

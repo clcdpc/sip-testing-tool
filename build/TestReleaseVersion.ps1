@@ -17,26 +17,55 @@ foreach ($product in $ReleaseProducts.Keys) {
 }
 $workflow = Get-Content -LiteralPath (Join-Path $repository '.github/workflows/release.yml') -Raw
 $readOnly, $publication = $workflow -csplit '(?m)^  release:\r?$'
+$native, $signing = $readOnly -csplit '(?m)^  sign:\r?$'
 $static, $publish = $publication -csplit '(?m)^      - name: Publish with GitHub-native digests\r?$'
 if ($readOnly -cnotmatch '(?m)^permissions:\r?\n  contents: read\r?$' -or $readOnly -cmatch '(?m)^ +permissions:') {
     throw 'Release builds and executable verification must inherit only contents: read.'
 }
-if ($static -cnotmatch '(?m)^    needs: \[version, build\]\r?$' -or $static -cmatch '(?m)^    if:' -or
+if ($static -cnotmatch '(?m)^    needs: \[version, build, sign\]\r?$' -or $static -cmatch '(?m)^    if:' -or
     $static -cnotmatch '(?m)^    permissions:\r?\n      contents: write\r?$' -or
     [regex]::Matches($publication, '(?m)^ +permissions:').Count -ne 1) {
-    throw 'Publication must require successful builds and use only contents: write.'
+    throw 'Publication must require successful builds and signing and use only contents: write.'
 }
-if ($readOnly -cnotmatch '(?s)run: xvfb-run --auto-servernum bash build/TestAppImage\.sh .*?\./build/TestCommandLineRelease\.ps1.*?uses: actions/upload-artifact@' -or
+if ($native -cnotmatch '(?s)run: xvfb-run --auto-servernum bash build/TestAppImage\.sh .*?\./build/TestCommandLineRelease\.ps1.*?uses: actions/upload-artifact@' -or
     $static -cnotmatch '(?s)uses: actions/download-artifact@.*?digest-mismatch: error.*?\./build/VerifyDesktopRelease\.ps1.*?\./build/VerifyCommandLineRelease\.ps1' -or
     $publication -cmatch 'TestAppImage\.sh|--appimage-extract|TestCommandLineRelease\.ps1') {
     throw 'Executable startup must precede artifact upload and publication must verify packages statically.'
 }
-if (($readOnly + $static) -cmatch 'GH_TOKEN|GITHUB_TOKEN|github\.token|secrets\.' -or
+if (($readOnly + $static) -cmatch 'GH_TOKEN|GITHUB_TOKEN|github\.token' -or
     $publish -cnotmatch '(?m)^          GH_TOKEN: \$\{\{ github\.token \}\}\r?$' -or
-    $publish -cnotmatch '(?m)^        run: \./build/PublishGitHubRelease\.ps1 ') {
+    $publish -cnotmatch '(?m)^          \./build/PublishGitHubRelease\.ps1 .* -SignedWindowsDigests \$windowsDigests\r?$') {
     throw 'The publication token must only be passed to the publication step.'
 }
-Write-Host 'Verified release workflow permissions, job dependencies and verification order.'
+if ($native -cnotmatch "(?m)^on:\r?\n  push:\r?\n    tags:\r?\n      - 'v\*'\r?\n\r?\npermissions:" -or
+    $native -cnotmatch '(?m)^          git merge-base --is-ancestor HEAD refs/remotes/origin/master\r?$' -or
+    $signing -cnotmatch '(?m)^    needs: \[version, build\]\r?$' -or
+    $signing -cnotmatch '(?m)^    runs-on: windows-2025\r?\n    environment: code-signing\r?$' -or
+    $signing -cmatch '(?m)^    if:') {
+    throw 'Only a tag on master with successful native builds can reach the Windows signing job.'
+}
+$desktopTests = Get-Content -LiteralPath (Join-Path $repository '.github/workflows/desktop-tests.yml') -Raw
+$beforeCredentials, $credentials, $afterCredentials = $signing -csplit '(?m)^      - name: (?:Sign, timestamp and verify the six Windows executables|Install .NET 10 for signed desktop startup)\r?$'
+$credentialEnv, $credentialRun = $credentials -csplit '(?m)^        run: \|\r?$'
+$outsideCredentials = $native + $beforeCredentials + $credentialRun + $afterCredentials + $publication + $desktopTests
+if ($outsideCredentials -cmatch 'secrets\.|vars\.SM_' -or ($native + $publication + $desktopTests) -cmatch 'environment: code-signing' -or
+    [regex]::Matches($credentialEnv, 'secrets\.').Count -ne 3) {
+    throw 'KeyLocker credentials must be scoped to the Windows signing step.'
+}
+foreach ($secret in 'SM_API_KEY', 'SM_CLIENT_CERT_FILE_B64', 'SM_CLIENT_CERT_PASSWORD') {
+    if ($credentialEnv -cnotmatch ('(?m)^          {0}: \$\{{\{{ secrets\.{0} \}}\}}\r?$' -f $secret)) {
+        throw "The signing step must receive $secret through its environment."
+    }
+}
+if ($native -cnotmatch "name: \$\{\{ runner\.os == 'Windows' && 'unsigned-release' \|\| 'release' \}\}-" -or
+    $signing -cnotmatch '(?m)^          pattern: unsigned-release-win-\*\r?\n.*\r?\n          digest-mismatch: error\r?$' -or
+    $signing -cnotmatch '(?m)^        uses: digicert/code-signing-software-trust-action@[0-9a-f]{40} ' -or
+    $signing -cnotmatch '(?sm)\./build/SignWindowsRelease\.ps1.*?name: release-win-x64\r?\n.*?name: release-win-arm64\r?$' -or
+    $static -cnotmatch '(?m)^          pattern: release-\*\r?$' -or
+    $publish -cnotmatch '(?m)^          SIGNED_WINDOWS_DIGESTS: \$\{\{ needs\.sign\.outputs\.windows-digests \}\}\r?$') {
+    throw 'Publication must consume only the final artifacts and require the Windows signing digests.'
+}
+Write-Host 'Verified release workflow permissions, trusted-tag gate, job dependencies and artifact handling.'
 
 $cases = Get-Content -LiteralPath (Join-Path $repository 'tests/release-version-cases.json') -Raw | ConvertFrom-Json
 foreach ($case in $cases) {
@@ -420,4 +449,5 @@ try {
 }
 & (Join-Path $PSScriptRoot 'TestClickOncePublish.ps1')
 & (Join-Path $PSScriptRoot 'TestGitHubRelease.ps1')
+if ($IsWindows) { & (Join-Path $PSScriptRoot 'TestWindowsReleaseSigning.ps1') }
 Write-Host "Verified $($cases.Count) version cases, tag-to-MSBuild injection, development defaults, all release profiles, embedded versions, and single-package outputs."
