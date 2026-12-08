@@ -197,8 +197,12 @@ jobs:
           path: ${{ runner.temp }}/sip-unsigned
           digest-mismatch: error
 
-      - name: Install verified DigiCert Windows tools
-        run: ./build/InstallDigiCertWindowsTools.ps1
+      - name: Install DigiCert Software Trust Manager and its Windows KSP
+        uses: digicert/code-signing-software-trust-action@fae23a455ba4bde62b64fd7cb2f81ade788f5a95 # v1.2.1
+        with:
+          simple-signing-mode: false
+          use-github-caching-service: false
+          use-binary-sha256-checksum: true
 
       - name: Sign, timestamp and verify the six Windows executables
         id: sign
