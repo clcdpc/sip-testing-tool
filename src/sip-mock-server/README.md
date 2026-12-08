@@ -6,6 +6,8 @@ Use the mock server for local development, testing, demos, and screenshots with 
 
 Official packages cover Windows and Linux on x64 and ARM64. Extract the Windows ZIP or Linux tar.gz for your architecture, then run `./sip-mock-server` from the extracted folder. On Windows PowerShell, run `.\sip-mock-server.exe`. The executable includes .NET 10. From a source checkout with the SDK, run `dotnet run --project src/sip-mock-server` from the repository root instead.
 
+For macOS, see the [unsupported source-build instructions](../../README.md#building-from-source-on-macos-unsupported).
+
 | Profile | Address | Port | Desktop settings |
 | --- | --- | --- | --- |
 | Standard SIP2 | `127.0.0.1` | `6001` | [standard.sipc](examples/standard.sipc) |

@@ -10,7 +10,7 @@ The main window's title shows the running release version, including prerelease 
 
 Open **`src/sip-testing-tool.sln`** in Visual Studio with .NET 10. The first project, **sip-testing-tool**, is the desktop startup project. Use **Build Solution** and **Start Debugging**. NuGet restores the dependencies. The Avalonia extension for Visual Studio is optional for XAML previewing. You can also run `dotnet build src/sip-testing-tool.sln` with the .NET 10 SDK.
 
-On macOS, you can attempt a build from source using the same .NET command. Compatibility is unverified. Automatic binary updates are available only for supported desktop packages.
+For local macOS builds, see [Building from source on macOS (unsupported)](#building-from-source-on-macos-unsupported).
 
 ## Projects
 
@@ -232,6 +232,79 @@ msbuild src/sip-testing-tool/sip-testing-tool.csproj /restore /t:Publish /p:Publ
 For an isolated Windows verification, add `/p:PublishDir=<temp-folder>/ /p:SignManifests=false /p:BootstrapperEnabled=false` to the MSBuild command. Run `pwsh -File build/TestClickOncePublish.ps1 -PublishDirectory <temp-folder> -Version 3.0.1` to inspect the generated manifests, version and payload. Run the script without arguments to check version validation, or use `-VerifyPublishing` from Developer PowerShell with ClickOnce Publishing installed to simulate consecutive unsigned publishes and check distribution switching. Windows desktop CI runs the same unsigned suite in temporary directories.
 
 For manual installation and upgrade tests, use a clean Windows VM and a staging URL. Publish a signed copy of the older Windows Forms release and the new Avalonia release with the same staging provider URL, signing identity, application name and `msil` architecture. First test a fresh installation of the Avalonia build. Then install the older Windows Forms build on a clean snapshot, replace the staging files with the newer deployment, and launch the installed shortcut. Confirm ClickOnce upgrades in place, the application opens with the three-component title, and no Updatum controls or status appear. Repeat from the previously installed Avalonia version if applicable. A recovery release must have a higher deployment version than the problematic release so affected clients pick it up on launch.
+
+## Building from source on macOS (unsupported)
+
+Official binary releases cover Windows and Linux. On macOS, you can try building all three applications from source with the [macOS .NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Install the native Arm64 SDK on Apple Silicon or the x64 SDK on Intel. The script detects the hardware even under Rosetta and checks that the selected SDK matches it.
+
+```sh
+git clone https://github.com/clcdpc/sip-testing-tool.git
+cd sip-testing-tool
+dotnet --list-sdks
+dotnet --version
+```
+
+`dotnet --list-sdks` shows the installed SDKs. `dotnet --version` shows which SDK the CLI selected. A newer SDK can be selected even when .NET 10 is installed. Follow any existing `global.json` configuration that applies to the checkout. If .NET 10 is installed, a different SDK is selected, and no `global.json` applies, create one in the repository root with these settings.
+
+```json
+{
+  "sdk": {
+    "version": "10.0.100",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+```
+
+These settings allow later installed stable .NET 10 feature bands and patches while excluding .NET 11. Keep this SDK configuration local to your checkout and leave it out of commits. Confirm that `dotnet --version` reports `10.0.x` before you build.
+
+```sh
+./build-macos.sh
+```
+
+Use `./build-macos.sh all` to build all three explicitly. To build one application or see usage, run one of these commands.
+
+```sh
+./build-macos.sh desktop
+./build-macos.sh console
+./build-macos.sh mock-server
+./build-macos.sh --help
+```
+
+Each successful build replaces the corresponding application directory under `artifacts/macos/osx-arm64/` on Apple Silicon or `artifacts/macos/osx-x64/` on Intel. If publishing fails or the executable is missing or invalid, the previous build for that application stays in place. If moving the new build into place fails, the script restores the previous build. If restoration fails, the script reports the location of the saved backup.
+
+Each application includes the .NET runtime. Launch the desktop app directly from its executable. For example, from the repository root on Apple Silicon, run the appropriate command.
+
+```sh
+./artifacts/macos/osx-arm64/desktop/sip-testing-tool
+./artifacts/macos/osx-arm64/console/sip-console --help
+./artifacts/macos/osx-arm64/mock-server/sip-mock-server --help
+```
+
+To try the console against the mock server on Apple Silicon, start the server from the repository root.
+
+```sh
+./artifacts/macos/osx-arm64/mock-server/sip-mock-server
+```
+
+In a separate terminal, run the console from the repository root with the checked-in example.
+
+```sh
+./artifacts/macos/osx-arm64/console/sip-console src/sip-console/Examples/mock-standard.json
+```
+
+On Intel, substitute `osx-x64` for `osx-arm64` in both commands. See the [SIP Console usage guide](src/sip-console/README.md) and [SIP Mock Server usage guide](src/sip-mock-server/README.md) for more examples.
+
+These are local development builds (`0.0.0-dev`). macOS is outside official CI and compatibility guarantees. Automatic binary updates are unavailable. Pull newer source and rebuild to update.
+
+```sh
+git pull --ff-only
+./build-macos.sh
+```
+
+### macOS rebuild recovery
+
+An interruption can leave a staging directory at `artifacts/macos/.publish` or an `<app>.backup` directory beside the app's output. Once the build has stopped, move any incomplete app directory aside and rename the backup to the original app name. If the replacement works, you can remove the leftover backup. Remove any leftover staging directory before retrying.
 
 ## GitHub release builds
 
