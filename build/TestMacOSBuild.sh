@@ -5,7 +5,12 @@ repo=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d)
 fixture=$(cd -P -- "$fixture" && pwd)
 trap 'rm -rf -- "$fixture"' EXIT
-trap 'printf "macOS build test failed on line %s\n" "$LINENO" >&2' ERR
+
+test_failed() {
+    printf 'macOS build test failed on line %s\n' "$1" >&2
+    exit 1
+}
+trap 'test_failed "$LINENO"' ERR
 
 checkout="$fixture/source checkout"
 mkdir -p -- "$fixture/bin" "$checkout" "$fixture/untouched"
@@ -84,49 +89,49 @@ backup="$console.backup"
 staging="$artifacts/.publish"
 
 build all || { cat "$fixture/log" >&2; exit 1; }
-[[ -x $rid/desktop/sip-testing-tool && -x $console/sip-console && -x $rid/mock-server/sip-mock-server ]]
+[[ -x $rid/desktop/sip-testing-tool && -x $console/sip-console && -x $rid/mock-server/sip-mock-server ]] || test_failed "$LINENO"
 touch "$rid/desktop/keep" "$rid/mock-server/keep" "$console/obsolete" "$fixture/untouched/keep"
 
 expect_failure publish-fails 32 'Publish failed'
 expect_failure invalid-executable 1 'Publish did not produce an executable'
 expect_failure replace-fails 42 'Simulated replacement failure'
-[[ -x $console/sip-console && -f $console/obsolete && ! -e $backup && ! -e $staging ]]
+[[ -x $console/sip-console && -f $console/obsolete && ! -e $backup && ! -e $staging ]] || test_failed "$LINENO"
 
 expect_failure restore-fails 42 "It is saved at '$backup'. Once '$console' is clear, move the backup there."
-[[ ! -e $console && -x $backup/sip-console && -f $backup/obsolete && ! -e $staging ]]
+[[ ! -e $console && -x $backup/sip-console && -f $backup/obsolete && ! -e $staging ]] || test_failed "$LINENO"
 expect_failure normal 1 "Backup path '$backup' already exists"
-[[ -f $backup/obsolete ]]
+[[ -f $backup/obsolete ]] || test_failed "$LINENO"
 mv -- "$backup" "$console"
 
 expect_failure partial-replacement 42 "It is saved at '$backup'."
-[[ -d $console && -f $backup/obsolete && ! -e $staging ]]
+[[ -d $console && -f $backup/obsolete && ! -e $staging ]] || test_failed "$LINENO"
 rmdir -- "$console"
 mv -- "$backup" "$console"
 
 mkdir -- "$staging"
 touch "$staging/keep"
 expect_failure normal 1 'Wait for any running build'
-[[ -f $staging/keep && -f $console/obsolete ]]
+[[ -f $staging/keep && -f $console/obsolete ]] || test_failed "$LINENO"
 rm -- "$staging/keep"
 rmdir -- "$staging"
 
 ln -s -- "$fixture/untouched" "$backup"
-[[ -L $backup ]]
+[[ -L $backup ]] || test_failed "$LINENO"
 expect_failure normal 1 "Backup path '$backup' already exists"
-[[ -L $backup && -f $console/obsolete ]]
+[[ -L $backup && -f $console/obsolete ]] || test_failed "$LINENO"
 rm -- "$backup"
 
 mv -- "$console" "$fixture/previous"
 ln -s -- "$fixture/untouched" "$console"
-[[ -L $console ]]
+[[ -L $console ]] || test_failed "$LINENO"
 expect_failure normal 1 "Use a real directory for '$console'"
 rm -- "$console"
 expect_failure post-publish-link 1 "Use a real directory for '$console'"
-[[ -L $console && -f $fixture/untouched/keep && ! -e $staging ]]
+[[ -L $console && -f $fixture/untouched/keep && ! -e $staging ]] || test_failed "$LINENO"
 rm -- "$console"
 mv -- "$fixture/previous" "$console"
 
 build console || { cat "$fixture/log" >&2; exit 1; }
-[[ -x $console/sip-console && ! -e $console/obsolete && ! -e $backup && ! -e $staging ]]
-[[ -f $rid/desktop/keep && -f $rid/mock-server/keep ]]
+[[ -x $console/sip-console && ! -e $console/obsolete && ! -e $backup && ! -e $staging ]] || test_failed "$LINENO"
+[[ -f $rid/desktop/keep && -f $rid/mock-server/keep ]] || test_failed "$LINENO"
 printf 'macOS build regression tests passed.\n'
