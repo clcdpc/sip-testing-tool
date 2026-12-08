@@ -250,14 +250,16 @@ After all native jobs succeed, the publication job verifies the workflow artifac
 
 Portable desktop updates still use Updatum and the matching `SIP-Testing-Tool` package, including on historical desktop-only releases and releases with additional macOS assets. Upgrade SIP Console and SIP Mock Server manually by extracting the newer package and switching to its executable. [Desktop publishing and updates](#desktop-publishing-and-updates)
 
-After testing the mock server and console packages manually and approving the PR, merge into `master` and tag the intended commit with a fresh version. **Pushing the tag authorizes automatic publication.** The example version below is illustrative. Wait for the first combined stable release to publish all 12 packages before deploying and verifying the Worker. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
+For the first combined release, test the mock server and console packages manually, then approve and merge PR #33. Run `git switch master` and `git pull --ff-only` to update your local checkout. Deploy and verify the Worker while the existing stable release is still current. Check all available Windows and Linux desktop downloads, HTTP 410 for all six retired macOS routes, and HTTP 200 for both ClickOnce URLs. This first verification allows unavailable console and mock server packages on historical desktop-only releases. [Worker rollout](deployment/cloudflare/README.md#first-combined-release)
+
+After the first Worker verification succeeds, tag the merged commit with a fresh stable version. **Pushing the tag authorizes automatic publication.** The example version below is illustrative.
 
 ```text
-git switch master
-git pull --ff-only
 git tag -a v3.1.0 -m "Release 3.1.0"
 git push origin v3.1.0
 ```
+
+Confirm GitHub publishes exactly 12 application packages, then allow up to 10 minutes for the Worker metadata cache to refresh. From `deployment/cloudflare`, run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64`. Manually confirm all 12 redirects point to their exact assets for the tag you pushed. Recheck the six retired macOS routes and both ClickOnce URLs.
 
 For a two-version beta update test on Windows or Linux, run the older prerelease for your architecture and choose **Updates → Check for updates**, then **Restart to update**. Confirm the restarted title shows the newer version.
 

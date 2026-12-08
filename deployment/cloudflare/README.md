@@ -62,7 +62,7 @@ Run `pwsh -File ./Deploy.ps1 -VerifyOnly` to repeat the HTTP checks. It checks b
 Complete these checks on production after deployment.
 
 - Open the landing page and check the available packages, current stable version, release notes and source links. Open `/download`, `/download/` and `/download/index.html` and confirm each redirects to `/`. [Landing page](https://siptool.clcohio.org/)
-- After the metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each advertised download. Expect HTTP 302, `Cache-Control: no-store`, and the versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow all 12 links to confirm GitHub serves the files from the same stable release.
+- After the metadata cache expires (about 10 minutes), send a HEAD request with `curl -I` to each advertised download. Expect HTTP 302, `Cache-Control: no-store`, and the versioned GitHub asset in `Location`. Repeat one with `?verify=1` and confirm the destination is identical. Follow each advertised link to confirm GitHub serves its asset.
 - Check that `/download/latest` redirects to the GitHub latest-release page and that an unknown path under `/download/` returns 404.
 - Confirm IIS still serves `/setup.exe` and `/sip-testing-tool.application` with HTTP 200 from HEAD requests.
 - On the actual PRTG probe, use **Scan Now** and confirm both the GitHub token health sensor and the native HTTP v2 download sensor work. [PRTG setup](../prtg/README.md)
@@ -104,10 +104,22 @@ The same Worker serves future releases automatically. Update it if the GitHub re
 
 ### First combined release
 
-1. Preview the Worker locally and run the package quick starts before approving the PR. [Local validation](#local-validation) · [Local package commands](../../README.md#local-command-line-packages)
-2. After approval and merge, push a fresh stable tag and wait for GitHub Actions to publish the combined release with all 12 application packages. [Release instructions](../../README.md#github-release-builds)
-3. From this directory, run `pwsh -File ./Deploy.ps1`, select the account if prompted, and type `DEPLOY` to confirm.
-4. Allow up to 10 minutes for the metadata cache to refresh. Run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` and confirm it reports 12 available application downloads. Follow all 12 links and confirm the ClickOnce installer and deployment manifest still return HTTP 200.
+Deploy and verify the updated Worker before publishing the first release without macOS packages. The previous Worker needs both macOS desktop ZIPs to cache release metadata.
+
+1. Preview the Worker locally and run the package quick starts, then approve and merge PR #33. [Local validation](#local-validation) · [Local package commands](../../README.md#local-command-line-packages)
+2. Update your local `master` checkout with `git pull --ff-only`.
+3. With the existing stable release still current, run `pwsh -File ./Deploy.ps1` from `deployment/cloudflare`. Select the account if prompted and type `DEPLOY` to confirm.
+4. Run `pwsh -File ./Deploy.ps1 -VerifyOnly` from the same directory and confirm the landing page shows the existing stable tag.
+
+   - Verify each available Windows and Linux desktop redirect against that tag. Add `-RequireArm64` if the existing release has both ARM64 desktop packages.
+   - This stage intentionally accepts unavailable console and mock server packages on historical desktop-only releases.
+   - Confirm all six retired macOS routes return HTTP 410 and both ClickOnce URLs, `/setup.exe` and `/sip-testing-tool.application`, return HTTP 200.
+
+5. After the first verification succeeds, push a fresh stable tag for the merged `master` commit. [Release instructions](../../README.md#github-release-builds)
+6. Wait for GitHub Actions to publish the release and confirm it contains exactly 12 application packages.
+7. Allow up to 10 minutes for the Worker metadata cache to refresh.
+8. Run `pwsh -File ./Deploy.ps1 -VerifyOnly -RequireArm64` and confirm it reports 12 available application downloads. Manually check that the landing page shows the tag you pushed and that all 12 redirects point to their exact GitHub assets for that tag. Follow each link to confirm GitHub serves the file.
+9. Confirm all six retired macOS routes still return HTTP 410 and both ClickOnce URLs still return HTTP 200.
 
 ## Local validation
 
