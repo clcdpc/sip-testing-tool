@@ -38,12 +38,6 @@ jobs:
           - runner: ubuntu-22.04-arm
             rid: linux-arm64
             profile: Linux-ARM64-AppImage
-          - runner: macos-15
-            rid: osx-arm64
-            profile: macOS-arm64
-          - runner: macos-15-intel
-            rid: osx-x64
-            profile: macOS-x64
     defaults:
       run:
         shell: pwsh
@@ -98,24 +92,11 @@ jobs:
           }
           ./build/TestClickOncePublish.ps1 -VerifyPublishing -MSBuildPath $msbuild
 
-      - name: Verify standalone Mac packaging
-        if: runner.os == 'macOS'
-        shell: bash
-        run: bash build/TestMacBuild.sh
-
       - name: Publish a development package without a release tag
         run: dotnet publish src/sip-testing-tool/sip-testing-tool.csproj --configuration Release -p:PublishProfile=$env:PUBLISH_PROFILE
 
-      - name: Package macOS download
-        if: runner.os == 'macOS'
-        run: ./build/PackageDesktop.ps1 -PublishDirectory "artifacts/avalonia/publish/$env:RELEASE_RID" -OutputDirectory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
-
       - name: Statically verify the package and embedded version
         run: ./build/VerifyDesktopRelease.ps1 -Directory "artifacts/avalonia/releases/$env:RELEASE_RID" -RuntimeIdentifier $env:RELEASE_RID -Version '0.0.0-dev'
-
-      - name: Exercise native macOS bundle updates and recovery
-        if: runner.os == 'macOS'
-        run: ./build/TestMacUpdate.ps1 -RuntimeIdentifier $env:RELEASE_RID
 
       - name: Verify Linux startup with the bundled .NET runtime
         if: runner.os == 'Linux'
@@ -170,8 +151,6 @@ jobs:
             platform: Linux
           - os: windows-latest
             platform: Windows
-          - os: macos-latest
-            platform: macOS
     timeout-minutes: 15
     steps:
       - name: Check out source

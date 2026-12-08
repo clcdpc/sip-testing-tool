@@ -1,6 +1,20 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
 $repository = Split-Path -Parent $PSScriptRoot
+$expectedRids = @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')
+if (Compare-Object $expectedRids @($DesktopReleaseExtensions.Keys) -CaseSensitive) {
+    throw 'Official releases must cover Windows and Linux on x64 and ARM64.'
+}
+foreach ($product in $ReleaseProducts.Keys) {
+    foreach ($rid in 'osx-x64', 'osx-arm64', 'linux-arm', 'win-x86') {
+        $rejected = $false
+        try { $null = Get-ReleaseAssetName -Product $product -RuntimeIdentifier $rid -Tag 'v3.0.0' } catch {
+            if ($_.Exception.Message -cnotlike "*Unsupported release product or runtime identifier: $product $rid*") { throw }
+            $rejected = $true
+        }
+        if (!$rejected) { throw "Accepted unsupported release runtime: $product $rid" }
+    }
+}
 $workflow = Get-Content -LiteralPath (Join-Path $repository '.github/workflows/release.yml') -Raw
 $readOnly, $publication = $workflow -csplit '(?m)^  release:\r?$'
 $static, $publish = $publication -csplit '(?m)^      - name: Publish with GitHub-native digests\r?$'
@@ -98,7 +112,7 @@ function Assert-InvalidPackageFiles {
         if (-not $rejected) { throw "Accepted invalid $RuntimeIdentifier package: $scenario" }
     }
 }
-foreach ($profile in @('Windows-Zip', 'Windows-ARM64-Zip', 'Linux-AppImage', 'Linux-ARM64-AppImage', 'macOS-arm64', 'macOS-x64')) {
+foreach ($profile in @('Windows-Zip', 'Windows-ARM64-Zip', 'Linux-AppImage', 'Linux-ARM64-AppImage')) {
     $properties = Get-ProjectVersionProperties -Properties @('-p:Version=3.0.0-beta.5+build.001', "-p:PublishProfile=$profile")
     if ($properties.Version -cne '3.0.0-beta.5+build.001' -or $properties.InformationalVersion -cne $properties.Version) {
         throw "The $profile profile must retain the explicitly supplied application version."
@@ -395,59 +409,6 @@ try {
             & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -ApplicationPath $assemblies['3.0.0-beta.10+build.001'] -Version $expected
         } catch { $rejected = $true }
         if (-not $rejected) { throw "Application verification ignored a prerelease or metadata mismatch: $expected" }
-    }
-    # Portable fixtures exercise architecture, runtime and embedded version rejection.
-    # Mac jobs verify real ditto archives and code signatures after publishing instead.
-    if (-not $IsMacOS) {
-        foreach ($rid in @('osx-arm64', 'osx-x64')) {
-            foreach ($version in @('0.0.0-dev', '3.0.0', '3.0.0-beta.5', '3.0.0-beta.10+build.001')) {
-                foreach ($scenario in @('valid', 'wrong-cpu', 'missing-helper', 'wrong-helper-cpu', 'missing-runtime', 'wrong-bundle-version', 'wrong-application-version')) {
-                    $output = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName "$rid/$version/$scenario")).FullName
-                    $asset = Join-Path $output "SIP-Testing-Tool_${rid}_v$version.zip"
-                    $cpu = if (($rid -eq 'osx-arm64') -xor ($scenario -eq 'wrong-cpu')) { 0x0c } else { 0x07 }
-                    $helperCpu = if (($rid -eq 'osx-arm64') -xor ($scenario -eq 'wrong-helper-cpu')) { 0x0c } else { 0x07 }
-                    $bundleVersion = if ($scenario -eq 'wrong-bundle-version') { '9.9.9' } else { ($version -split '[-+]', 2)[0] }
-                    $files = @{
-                        'Info.plist' = (Get-Content -LiteralPath (Join-Path $repository 'src/sip-testing-tool/Properties/macOS/Info.plist') -Raw).Replace('__APP_VERSION__', $bundleVersion)
-                        'MacOS/sip-testing-tool' = [byte[]]@(0xcf, 0xfa, 0xed, 0xfe, $cpu, 0, 0, 1)
-                        'MacOS/sip-update-files' = [byte[]]@(0xcf, 0xfa, 0xed, 0xfe, $helperCpu, 0, 0, 1)
-                        'Resources/app.icns' = 'icon fixture'
-                        'Resources/sip-testing-tool.dll' = [IO.File]::ReadAllBytes($assemblies[$version])
-                        'Resources/System.Private.CoreLib.dll' = 'runtime fixture'
-                        'Resources/sip-testing-tool.runtimeconfig.json' = '{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}'
-                        'Frameworks/libcoreclr.dylib' = 'runtime fixture'
-                        'Frameworks/libhostfxr.dylib' = 'runtime fixture'
-                        'Frameworks/libhostpolicy.dylib' = 'runtime fixture'
-                        '_CodeSignature/CodeResources' = 'signature fixture'
-                    }
-                    if ($scenario -eq 'missing-runtime') { $files.Remove('Resources/System.Private.CoreLib.dll') }
-                    if ($scenario -eq 'missing-helper') { $files.Remove('MacOS/sip-update-files') }
-                    if ($scenario -eq 'wrong-application-version') {
-                        $different = if ($version -eq '0.0.0-dev') { '3.0.0' } else { '0.0.0-dev' }
-                        $files['Resources/sip-testing-tool.dll'] = [IO.File]::ReadAllBytes($assemblies[$different])
-                    }
-                    $zip = [IO.Compression.ZipFile]::Open($asset, [IO.Compression.ZipArchiveMode]::Create)
-                    try {
-                        foreach ($file in $files.GetEnumerator()) {
-                            $stream = $zip.CreateEntry('SIP Testing Tool.app/Contents/' + $file.Key).Open()
-                            try {
-                                $bytes = if ($file.Value -is [byte[]]) { $file.Value } else { [Text.Encoding]::UTF8.GetBytes($file.Value) }
-                                $stream.Write($bytes, 0, $bytes.Length)
-                            } finally { $stream.Dispose() }
-                        }
-                    } finally { $zip.Dispose() }
-                    $rejected = $false
-                    try {
-                        & (Join-Path $PSScriptRoot 'VerifyDesktopRelease.ps1') -Directory $output -RuntimeIdentifier $rid -Version $version
-                    } catch {
-                        if ($scenario -eq 'valid') { throw }
-                        $rejected = $true
-                    }
-                    if (-not $rejected -and $scenario -ne 'valid') { throw "Accepted invalid macOS release: $rid/$version/$scenario" }
-                    if ($scenario -eq 'valid') { Assert-InvalidPackageFiles -ValidDirectory $output -RuntimeIdentifier $rid -Version $version }
-                }
-            }
-        }
     }
 } finally {
     $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar

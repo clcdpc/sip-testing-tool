@@ -3,8 +3,6 @@ $DesktopReleaseExtensions = [ordered]@{
     'win-arm64' = 'zip'
     'linux-x64' = 'AppImage'
     'linux-arm64' = 'AppImage'
-    'osx-arm64' = 'zip'
-    'osx-x64' = 'zip'
 }
 
 $ReleaseProducts = [ordered]@{

@@ -23,14 +23,12 @@ const ARM64_HINTS = { ...X64_HINTS, "Sec-CH-UA-Arch": '"arm"' };
 const PACKAGES = [
     ["/download/windows", "win-x64", "zip", "Windows", "x64 · ZIP"],
     ["/download/linux", "linux-x64", "AppImage", "Linux", "x64 · AppImage"],
-    ["/download/mac-arm64", "osx-arm64", "zip", "macOS", "Apple Silicon · ZIP"],
-    ["/download/mac-x64", "osx-x64", "zip", "macOS", "Intel · ZIP"],
 ];
 const ARM64_PACKAGES = [
     ["/download/windows-arm64", "win-arm64", "zip", "Windows", "ARM64 · ZIP"],
     ["/download/linux-arm64", "linux-arm64", "AppImage", "Linux", "ARM64 · AppImage"],
 ];
-const ALL_PACKAGES = [PACKAGES[0], ARM64_PACKAGES[0], PACKAGES[1], ARM64_PACKAGES[1], ...PACKAGES.slice(2)];
+const ALL_PACKAGES = [PACKAGES[0], ARM64_PACKAGES[0], PACKAGES[1], ARM64_PACKAGES[1]];
 const COMMAND_LINE_PACKAGES = [["console", "SIP-Console"], ["mock-server", "SIP-Mock-Server"]].flatMap(([product, prefix]) =>
     ALL_PACKAGES.map(([, rid, , platform]) => [`/download/${product}/${rid}`, rid, platform === "Windows" ? "zip" : "tar.gz", platform, null, prefix]));
 
@@ -137,10 +135,15 @@ function recommendationLinks(page) {
 }
 
 test("serves desktop-only releases from the shared cache and shows both CLI products as unavailable", async () => {
-    const historical = release("v3.0.3", ALL_PACKAGES);
+    const historical = release("v3.0.3", [
+        ...ALL_PACKAGES,
+        ["/download/mac-arm64", "osx-arm64", "zip"],
+        ["/download/mac-x64", "osx-x64", "zip"],
+    ]);
     github = async () => Response.json(historical);
     const page = await (await request("/")).text();
     assertDownloadCards(page, "historical desktop cards", ALL_PACKAGES);
+    assert.doesNotMatch(page, /href="\/download\/(?:mac-|(?:console|mock-server)\/osx-)/);
     assert.match(page, /<h2 id="console">SIP Console<\/h2>/);
     assert.match(page, /<h2 id="mock-server">SIP Mock Server<\/h2>/);
     assert.equal([...page.matchAll(/Stable downloads are currently unavailable\./g)].length, 2);
@@ -154,9 +157,10 @@ test("serves desktop-only releases from the shared cache and shows both CLI prod
     assert.equal(requests.length, 1);
 });
 
-test("serves every combined release product and architecture from one validated stable release", async () => {
+test("serves all 12 application packages from one validated stable release", async () => {
     const packages = [...ALL_PACKAGES, ...COMMAND_LINE_PACKAGES];
     const combined = release("v3.1.0+build.7", packages);
+    assert.equal(combined.assets.length, 12);
     github = async () => Response.json(combined);
     const page = await (await request("/", "GET", "ORD", { "User-Agent": WINDOWS_AGENT })).text();
     assertDownloadCards(page, "combined desktop cards", ALL_PACKAGES);
@@ -174,7 +178,7 @@ test("rejects missing, duplicate, mislabeled and malformed CLI assets without re
     const combined = release("v3.1.0", [...ALL_PACKAGES, ...COMMAND_LINE_PACKAGES]);
     const index = name => combined.assets.findIndex(asset => asset.name === name);
     combined.assets.splice(index("SIP-Console_win-arm64_v3.1.0.zip"), 1);
-    const duplicate = combined.assets[index("SIP-Mock-Server_osx-x64_v3.1.0.tar.gz")];
+    const duplicate = combined.assets[index("SIP-Mock-Server_linux-arm64_v3.1.0.tar.gz")];
     combined.assets.push(duplicate, null);
     const wrongProduct = combined.assets[index("SIP-Console_win-x64_v3.1.0.zip")];
     wrongProduct.browser_download_url = wrongProduct.browser_download_url.replace("SIP-Console", "SIP-Mock-Server");
@@ -183,7 +187,7 @@ test("rejects missing, duplicate, mislabeled and malformed CLI assets without re
     github = async () => Response.json(combined);
     const page = await (await request("/")).text();
     assert.match(page, /Some platforms are unavailable/);
-    for (const path of ["/download/console/win-arm64", "/download/console/win-x64", "/download/mock-server/osx-x64", "/download/mock-server/linux-x64"]) {
+    for (const path of ["/download/console/win-arm64", "/download/console/win-x64", "/download/mock-server/linux-arm64", "/download/mock-server/linux-x64"]) {
         assert.ok(!page.includes(`href="${path}"`), path);
         assertUnavailable(await request(path), 60, path);
     }
@@ -191,6 +195,29 @@ test("rejects missing, duplicate, mislabeled and malformed CLI assets without re
     const availableAsset = combined.assets[index("SIP-Mock-Server_win-x64_v3.1.0.zip")];
     assertRedirect(await request("/download/mock-server/win-x64"), availableAsset.browser_download_url);
     assert.equal(requests.length, 1);
+});
+
+test("retires every macOS URL without reading GitHub release metadata", async () => {
+    for (const path of [
+        "/download/mac-arm64", "/download/mac-x64",
+        "/download/console/osx-arm64", "/download/console/osx-x64",
+        "/download/mock-server/osx-arm64", "/download/mock-server/osx-x64",
+    ]) {
+        for (const method of ["GET", "HEAD"]) {
+            const response = await request(path + "?source=bookmark", method);
+            assert.equal(response.status, 410, path);
+            assert.equal(response.headers.get("Location"), null, path);
+            assert.equal(response.headers.get("Cache-Control"), "no-store", path);
+            if (method === "HEAD") {
+                assert.equal(response.body, null, path);
+            } else {
+                const body = await response.text();
+                assert.match(body, /Official macOS distributions have been discontinued\./);
+                assert.ok(body.includes('href="' + RELEASES + '">GitHub Releases'));
+            }
+        }
+    }
+    assert.equal(requests.length, 0);
 });
 
 test("never serves a prerelease through a permanent CLI download path", async () => {
@@ -202,7 +229,7 @@ test("never serves a prerelease through a permanent CLI download path", async ()
     assert.equal(writes.length, 0);
 });
 
-test("renders the latest stable version and four permanent links on the landing page", async () => {
+test("renders the stable version and the two x64 desktop links for an older release", async () => {
     const response = await request("/");
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Content-Type"), "text/html; charset=utf-8");
@@ -300,15 +327,11 @@ test("labels unconfirmed options from processor family hints or ARM64 user-agent
 });
 
 test("recommends the matching desktop packages and keeps all download cards", async () => {
-    const macOptions = [["/download/mac-arm64", "Apple Silicon", "ZIP"], ["/download/mac-x64", "Intel", "ZIP"]];
     const windowsOptions = [["/download/windows", "Download for Windows", "x64 · ZIP"]];
     const linuxOptions = [["/download/linux", "Download for Linux", "x64 · AppImage"]];
     const cases = [
         ["Windows", WINDOWS_AGENT, X64_HINTS, windowsOptions],
         ["Linux", CHROMIUM_LINUX_AGENT, X64_HINTS, linuxOptions],
-        ["macOS", MAC_AGENT, {}, macOptions],
-        ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"arm"' }, macOptions],
-        ["macOS", MAC_AGENT, { "Sec-CH-UA-Arch": '"x86"' }, macOptions],
     ];
     for (const [platform, agent, hints, expected] of cases) {
         const response = await request("/", "GET", "ORD", { "User-Agent": agent, ...hints });
@@ -320,7 +343,6 @@ test("recommends the matching desktop packages and keeps all download cards", as
         assert.ok(section?.includes(`<h2 id="recommended">Download for ${platform}</h2>`));
         assert.match(section, /Latest stable release <strong>v3\.0\.2<\/strong>/);
         assert.deepEqual(recommendationLinks(section), expected);
-        if (platform === "macOS") assert.match(section, /Choose the chip or processor listed in About This Mac\./);
         assert.match(page, /<\/header>\s*<section aria-labelledby="recommended">[\s\S]*<h2 id="downloads">All downloads<\/h2>/);
         assertDownloadCards(page);
     }
@@ -337,6 +359,9 @@ test("omits the recommendation for unsupported platforms and architectures or an
         ["ChromeOS", chromeAgent("X11; CrOS x86_64 14541.0.0")],
         ["ChromeOS platform hint", CHROMIUM_LINUX_AGENT, { ...X64_HINTS, "Sec-CH-UA-Platform": '"Chrome OS"' }],
         ["conflicting desktop platform hint", WINDOWS_AGENT, { "Sec-CH-UA-Platform": '"Linux"' }],
+        ["macOS", MAC_AGENT],
+        ["macOS with architecture hints", MAC_AGENT, { ...ARM64_HINTS, "Sec-CH-UA-Platform": '"macOS"' }],
+        ["FreeBSD", chromeAgent("X11; FreeBSD amd64"), X64_HINTS],
         ["mobile hint", MAC_AGENT, { "Sec-CH-UA-Mobile": "?1" }],
         ["Windows ARM64 with contradictory hints", FIREFOX_WINDOWS_ARM64_AGENT, X64_HINTS],
         ["Linux ARM64 with contradictory hints", FIREFOX_LINUX_ARM64_AGENT, X64_HINTS],
@@ -357,12 +382,14 @@ test("omits the recommendation for unsupported platforms and architectures or an
         assert.equal(response.headers.get("Critical-CH"), null, name);
         const page = await response.text();
         assert.doesNotMatch(page, /aria-labelledby="recommended"|class="recommended-download"/, name);
+        assert.match(page, /Official downloads are available for Windows and Linux\./, name);
+        assert.ok(page.includes('href="' + REPOSITORY + '">Source repository'), name);
         assert.match(page, /<\/header>\s*<section aria-labelledby="downloads">\s*<div class="section-heading">\s*<h2 id="downloads">Downloads<\/h2>/, name);
         assertDownloadCards(page, name, ALL_PACKAGES);
     }
 });
 
-test("serves all six stable downloads and recommends the matching package after the cached four-package release expires", async () => {
+test("offers both ARM64 downloads once the cached x64-only release expires", async () => {
     const tag = "v3.0.3+build.1";
     const metadata = release(tag, ALL_PACKAGES);
     for (const [agent, path, format] of [
@@ -389,7 +416,7 @@ test("serves all six stable downloads and recommends the matching package after 
         [CHROMIUM_LINUX_AGENT.replace("x86_64", "aarch64"), ARM64_HINTS, [["/download/linux-arm64", "Download for Linux", "ARM64 · AppImage"]]],
         [WINDOWS_AGENT, X64_HINTS, [["/download/windows", "Download for Windows", "x64 · ZIP"]]],
         [CHROMIUM_LINUX_AGENT, X64_HINTS, [["/download/linux", "Download for Linux", "x64 · AppImage"]]],
-        [MAC_AGENT, ARM64_HINTS, [["/download/mac-arm64", "Apple Silicon", "ZIP"], ["/download/mac-x64", "Intel", "ZIP"]]],
+        [MAC_AGENT, {}, []],
         [FIREFOX_WINDOWS_AGENT, {}, [["/download/windows", "x64", "ZIP"], ["/download/windows-arm64", "ARM64", "ZIP"]]],
         [FIREFOX_LINUX_AGENT, {}, [["/download/linux", "x64", "AppImage"], ["/download/linux-arm64", "ARM64", "AppImage"]]],
     ];
@@ -412,11 +439,9 @@ test("serves all six stable downloads and recommends the matching package after 
 
 test("only highlights validated packages from incomplete release metadata", async () => {
     const metadata = release("v3.0.3", ALL_PACKAGES);
-    const [, , linux, , appleSilicon, intel] = metadata.assets;
+    const [, , linux] = metadata.assets;
     metadata.assets.shift();
     linux.browser_download_url = "https://example.invalid/";
-    appleSilicon.state = "starter";
-    metadata.assets.push({ ...intel });
     github = async () => Response.json(metadata);
 
     const cases = [
@@ -489,7 +514,7 @@ test("keeps the recommendation and all links available when GitHub is unreachabl
     const cases = [
         [WINDOWS_AGENT, X64_HINTS, [["/download/windows", "Download for Windows", "x64 · ZIP"]]],
         [CHROMIUM_LINUX_AGENT, X64_HINTS, [["/download/linux", "Download for Linux", "x64 · AppImage"]]],
-        [MAC_AGENT, {}, [["/download/mac-arm64", "Apple Silicon", "ZIP"], ["/download/mac-x64", "Intel", "ZIP"]]],
+        [MAC_AGENT, {}, []],
         [FIREFOX_WINDOWS_AGENT, {}, []],
         [FIREFOX_LINUX_AGENT, {}, []],
         [FIREFOX_WINDOWS_ARM64_AGENT, {}, []],
@@ -723,9 +748,9 @@ test("refreshes an expired or corrupt cache entry", async () => {
     const next = release("v3.1.0");
     github = async () => Response.json(next);
     now += 599_000;
-    assertRedirect(await request("/download/mac-arm64"), release().assets[2].browser_download_url);
+    assertRedirect(await request("/download/linux"), release().assets[1].browser_download_url);
     now += 1000;
-    assertRedirect(await request("/download/mac-arm64"), next.assets[2].browser_download_url);
+    assertRedirect(await request("/download/linux"), next.assets[1].browser_download_url);
     assert.equal(requests.length, 2);
 
     for (const response of [new Response("{"), Response.json({ tag_name: next.tag_name }), Response.json({ ...next, assets: [] })]) {
@@ -800,10 +825,10 @@ test("waits for the 429 cooldown write and shares it across downloads and the la
     const next = release("v3.1.0");
     github = async () => Response.json(next);
     now += 99_749;
-    assertUnavailable(await request("/download/mac-arm64"), 1);
+    assertUnavailable(await request("/download/linux"), 1);
     assert.equal(requests.length, 1);
     now += 1;
-    assertRedirect(await request("/download/mac-arm64"), next.assets[2].browser_download_url);
+    assertRedirect(await request("/download/linux"), next.assets[1].browser_download_url);
     assert.match(await (await request("/")).text(), /Latest stable release <strong>v3\.1\.0<\/strong>/);
     assert.equal(requests.length, 2);
     assert.deepEqual(writes, [{ key: METADATA_KEY, cacheControl: "max-age=600" }]);
@@ -891,7 +916,7 @@ test("keeps a longer cooldown already recorded by another in-flight request", as
     assertUnavailable(await request("/download/linux"), 120);
     finish.resolve();
     assertUnavailable(await short, 120);
-    assertUnavailable(await request("/download/mac-x64"), 120);
+    assertUnavailable(await request("/download/windows"), 120);
     assert.equal(requests.length, 2);
 });
 
@@ -921,11 +946,11 @@ test("keeps the longer cooldown when two cold requests overlap", { timeout: 3000
     assertUnavailable(await short, 120);
 
     now += 30_000;
-    assertUnavailable(await request("/download/mac-x64"), 90);
+    assertUnavailable(await request("/download/windows"), 90);
     assert.equal(requests.length, 2);
 
     github = async () => Response.json(release());
-    assertRedirect(await request("/download/mac-x64", "GET", "IAD"), release().assets[3].browser_download_url);
+    assertRedirect(await request("/download/windows", "GET", "IAD"), release().assets[0].browser_download_url);
     assert.equal(requests.length, 3);
 });
 
@@ -944,7 +969,7 @@ test("preserves the GitHub retry interval when cache or cooldown storage fails",
     cooldown.fetch = (url, options) => JSON.parse(options.body) ? unavailable() : fetchCooldown(url, options);
     assertUnavailable(await request("/download/linux"), 120);
     cooldown.fetch = unavailable;
-    assertUnavailable(await request("/download/mac-x64"), 120);
+    assertUnavailable(await request("/download/windows"), 120);
     assert.equal(requests.length, 3);
 });
 

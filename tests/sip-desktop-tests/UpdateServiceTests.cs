@@ -83,23 +83,19 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
-    [DataRow("windows", Architecture.X64, "win-x64", ApplicationPackagingType.DotNetSingleFile, false, true)]
-    [DataRow("windows", Architecture.Arm64, "win-arm64", ApplicationPackagingType.DotNetSingleFile, false, true)]
-    [DataRow("windows", Architecture.Arm64, "win-arm64", ApplicationPackagingType.None, false, false)]
-    [DataRow("linux", Architecture.X64, "linux-x64", ApplicationPackagingType.LinuxAppImage, false, true)]
-    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.LinuxAppImage, false, true)]
-    [DataRow("linux", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.None, false, false)]
-    [DataRow("linux", Architecture.Arm, "linux-arm", ApplicationPackagingType.LinuxAppImage, false, false)]
-    [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, true, true)]
-    [DataRow("osx", Architecture.X64, "osx-x64", ApplicationPackagingType.None, true, true)]
-    [DataRow("osx", Architecture.Arm64, "osx-arm64", ApplicationPackagingType.None, false, false)]
-    [DataRow("osx", Architecture.X86, "osx-x86", ApplicationPackagingType.None, true, false)]
+    [DataRow("WINDOWS", Architecture.X64, "win-x64", ApplicationPackagingType.DotNetSingleFile)]
+    [DataRow("WINDOWS", Architecture.Arm64, "win-arm64", ApplicationPackagingType.DotNetSingleFile)]
+    [DataRow("LINUX", Architecture.X64, "linux-x64", ApplicationPackagingType.LinuxAppImage)]
+    [DataRow("LINUX", Architecture.Arm64, "linux-arm64", ApplicationPackagingType.LinuxAppImage)]
+    [DataRow("LINUX", Architecture.Arm, "linux-arm", null)]
+    [DataRow("OSX", Architecture.Arm64, "unsupported-arm64", null)]
+    [DataRow("OSX", Architecture.X64, "unsupported-x64", null)]
     public void UpdateEligibilityFollowsTheRunningArchitectureAndPackage(string os, Architecture architecture, string expected,
-        ApplicationPackagingType packaging, bool hasMacBundle, bool supported)
+        ApplicationPackagingType? packaging)
     {
-        var rid = UpdateService.GetRuntimeFolder(OSPlatform.Create(os.ToUpperInvariant()), architecture);
+        var rid = UpdateService.GetRuntimeFolder(OSPlatform.Create(os), architecture);
         Assert.AreEqual(expected, rid);
-        Assert.AreEqual(supported, UpdateService.SupportsDistribution(rid, packaging, hasMacBundle));
+        Assert.AreEqual(packaging, UpdateService.GetUpdatePackaging(rid));
     }
 
     [TestMethod]
@@ -131,34 +127,8 @@ public sealed class UpdateServiceTests
         var extension = OperatingSystem.IsLinux() ? ".AppImage" : ".zip";
         Assert.AreEqual(extension, fixture.Manager.AssetExtensionFilter);
         Assert.AreEqual($"/SIP-Testing-Tool_{UpdateService.RuntimeFolder}_v99.0.0{extension}", fixture.DownloadUri!.AbsolutePath);
-        if (!OperatingSystem.IsMacOS())
-        {
-            Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
-            Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
-        }
-    }
-
-    [TestMethod]
-    [DataRow("osx-arm64", "osx-x64", "2.1.2", "2.1.3")]
-    [DataRow("osx-x64", "osx-arm64", "2.1.2", "2.1.3")]
-    [DataRow("osx-arm64", "osx-x64", "2.1.2-beta.3", "2.1.4-beta.10")]
-    [DataRow("osx-x64", "osx-arm64", "2.1.2-beta.3", "2.1.4-beta.10")]
-    public async Task MacSelectsOnlyTheExactAssetForItsArchitectureAndChannel(string rid, string otherRid, string current, string expected)
-    {
-        using var fixture = new UpdateFixture(currentVersion: current, runtimeFolder: rid, releases:
-        [
-            new("3.0.0", Rid: otherRid),
-            new("2.9.0", Rid: rid.ToUpperInvariant()),
-            new("2.8.0", AssetVersion: "2.8.1"),
-            new("2.1.4-beta.2", Prerelease: true),
-            new("2.1.4-beta.10", Prerelease: true),
-            new("2.1.3")
-        ]);
-        using var updates = fixture.CreateService();
-        Assert.IsTrue(updates.CanCheckOnStartup);
-        await updates.CheckAndDownloadAsync();
-        Assert.AreEqual($"/SIP-Testing-Tool_{rid}_v{expected}.zip", fixture.DownloadUri!.AbsolutePath);
-        Assert.IsTrue(updates.IsReady && fixture.Download!.IsChecksumVerified);
+        Assert.AreEqual(UpdatumWindowsExeType.SingleFileApp, fixture.Manager.InstallUpdateWindowsExeType);
+        Assert.AreEqual(UpdatumSingleFileExecutableNameStrategy.CustomName, fixture.Manager.InstallUpdateSingleFileExecutableNameStrategy);
     }
 
     [TestMethod]
@@ -184,8 +154,6 @@ public sealed class UpdateServiceTests
     [DataRow("win-arm64", ".zip")]
     [DataRow("linux-x64", ".AppImage")]
     [DataRow("linux-arm64", ".AppImage")]
-    [DataRow("osx-x64", ".zip")]
-    [DataRow("osx-arm64", ".zip")]
     public async Task CombinedReleasesSelectOnlyTheMatchingDesktopAsset(string rid, string extension)
     {
         foreach (var (current, expected) in new[] { ("3.0.0", "3.0.4"), ("3.0.0-beta.1", "3.1.0-beta.10") })
@@ -194,7 +162,12 @@ public sealed class UpdateServiceTests
             [
                 new("3.2.0", AssetNames: CombinedAssets("3.2.0").Where(name => !name.StartsWith("SIP-Testing-Tool_", StringComparison.Ordinal)).ToArray()),
                 new("3.1.0-beta.10", Prerelease: true, AssetNames: CombinedAssets("3.1.0-beta.10")),
-                new("3.0.4", AssetNames: CombinedAssets("3.0.4"))
+                new("3.0.4", AssetNames:
+                [
+                    "SIP-Testing-Tool_osx-arm64_v3.0.4.zip",
+                    "SIP-Testing-Tool_osx-x64_v3.0.4.zip",
+                    .. CombinedAssets("3.0.4")
+                ])
             ]);
             using var updates = fixture.CreateService();
             await updates.CheckAndDownloadAsync();
@@ -204,7 +177,7 @@ public sealed class UpdateServiceTests
     }
 
     private static string[] CombinedAssets(string version) =>
-        (from rid in new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64" }
+        (from rid in new[] { "win-x64", "win-arm64", "linux-x64", "linux-arm64" }
          from product in new[] { "SIP-Console", "SIP-Mock-Server", "SIP-Testing-Tool" }
          let extension = product == "SIP-Testing-Tool" ? (rid.StartsWith("linux-", StringComparison.Ordinal) ? "AppImage" : "zip")
              : (rid.StartsWith("win-", StringComparison.Ordinal) ? "zip" : "tar.gz")
@@ -213,8 +186,6 @@ public sealed class UpdateServiceTests
     [TestMethod]
     [DataRow("win-arm64", "win-x64")]
     [DataRow("linux-arm64", "linux-x64")]
-    [DataRow("osx-arm64", "osx-x64")]
-    [DataRow("osx-x64", "osx-arm64")]
     public async Task UpdaterDoesNotFallBackToTheOtherArchitecture(string rid, string otherRid)
     {
         using var fixture = new UpdateFixture(runtimeFolder: rid, releases: [new("99.0.0", Rid: otherRid)]);
@@ -235,12 +206,22 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
-    public async Task MacWithoutAnIdentifiedBundleCanStartAndProvidesReopenGuidance()
+    [DataRow("OSX", Architecture.X64)]
+    [DataRow("OSX", Architecture.Arm64)]
+    [DataRow("FREEBSD", Architecture.X64)]
+    [DataRow("WINDOWS", Architecture.X86)]
+    [DataRow("LINUX", Architecture.Arm)]
+    public async Task UnsupportedPlatformsCannotDiscoverOrInstallUpdates(string os, Architecture architecture)
     {
-        using var updates = new UpdateService(_ => throw new AssertFailedException("Update check should be unavailable."),
-            supportsUpdates: false, currentVersion: "3.0.0", runtimeFolder: "osx-arm64");
+        using var updates = new UpdateService(_ => throw new AssertFailedException("Update discovery must be disabled."),
+            supportsUpdates: true, currentVersion: "3.0.0",
+            installUpdate: (_, _, _) => throw new AssertFailedException("Installation must be disabled."),
+            runtimeFolder: UpdateService.GetRuntimeFolder(OSPlatform.Create(os), architecture));
         Assert.IsFalse(updates.CanCheckOnStartup);
-        StringAssert.Contains(await updates.CheckAndDownloadAsync(), "Reopen the intended installed app in Finder");
+        Assert.AreEqual("Automatic updates are available for Windows and Linux on x64 and ARM64.",
+            await updates.CheckAndDownloadAsync());
+        Assert.IsFalse(updates.IsReady || updates.State.IsBusy);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => updates.PrepareRestartAsync());
     }
 
     [TestMethod]
@@ -271,19 +252,6 @@ public sealed class UpdateServiceTests
         await Assert.ThrowsAsync<InvalidDataException>(() => updates.PrepareRestartAsync());
         Assert.IsFalse(updates.IsReady);
         Assert.IsFalse(fixture.Download.FileExists);
-    }
-
-    [TestMethod]
-    [DataRow("osx-arm64")]
-    [DataRow("osx-x64")]
-    public async Task MacZipRequiresTheGitHubAssetDigest(string rid)
-    {
-        using var fixture = new UpdateFixture(digest: null, sidecar: "valid", runtimeFolder: rid);
-        using var updates = fixture.CreateService();
-        await Assert.ThrowsAsync<InvalidDataException>(() => updates.CheckAndDownloadAsync());
-        Assert.IsFalse(updates.IsReady);
-        Assert.AreEqual(0, fixture.SidecarDownloadCount);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => updates.PrepareRestartAsync());
     }
 
     [TestMethod]

@@ -40,31 +40,37 @@ function Test-ClickOnceOrigin {
 function Test-Production {
     Test-ClickOnceOrigin
     $stableTag = 'v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
-    $assets = [ordered]@{
-        'windows' = 'win-x64_{0}.zip'
-        'windows-arm64' = 'win-arm64_{0}.zip'
-        'linux' = 'linux-x64_{0}.AppImage'
-        'linux-arm64' = 'linux-arm64_{0}.AppImage'
-        'mac-arm64' = 'osx-arm64_{0}.zip'
-        'mac-x64' = 'osx-x64_{0}.zip'
+    $desktopRids = [ordered]@{
+        'windows' = 'win-x64'
+        'windows-arm64' = 'win-arm64'
+        'linux' = 'linux-x64'
+        'linux-arm64' = 'linux-arm64'
     }
+    $retiredPaths = @(
+        '/download/mac-arm64', '/download/mac-x64'
+        '/download/console/osx-arm64', '/download/console/osx-x64'
+        '/download/mock-server/osx-arm64', '/download/mock-server/osx-x64'
+    )
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         $retryAfter = $null
         try {
             $landing = Get-SiteResponse '/' 200 Get -RetryAfter ([ref]$retryAfter)
             $tag = if ($landing.Content -cmatch "Latest stable release <strong>($stableTag)</strong>") { $Matches[1] }
             $failure = if (!$tag) { 'The landing page has no stable release version.' }
-            $platforms = @($assets.Keys | Where-Object {
+            $platforms = @($desktopRids.Keys | Where-Object {
                 $_ -cnotin 'windows-arm64', 'linux-arm64' -or
                 $landing.Content.Contains("class=`"download`" href=`"/download/$_`"")
             })
-            if ($RequireArm64 -and $platforms.Count -ne $assets.Count) {
+            if ($RequireArm64 -and $platforms.Count -ne $desktopRids.Count) {
                 $failure = 'The landing page does not advertise both ARM64 downloads.'
             }
             foreach ($platform in $platforms) {
                 $path = "/download/$platform"
+                if (!$landing.Content.Contains("class=`"download`" href=`"$path`"")) {
+                    $failure = "The landing page is missing the $path link."
+                }
                 $download = Get-SiteResponse $path -RetryAfter ([ref]$retryAfter)
-                $asset = 'SIP-Testing-Tool_' + ($assets[$platform] -f $tag)
+                $asset = Get-ReleaseAssetName -Product sip-testing-tool -RuntimeIdentifier $desktopRids[$platform] -Tag $tag
                 $expected = "https://github.com/clcdpc/sip-testing-tool/releases/download/$tag/$asset"
                 if ($download.StatusCode -ne 302) {
                     $failure = "$path returned HTTP $($download.StatusCode). Expected HTTP 302."
@@ -96,7 +102,12 @@ function Test-Production {
                     }
                 }
             }
-            Write-Host "Verified the landing page and $redirects GitHub asset redirects. Unavailable command-line routes: $unavailable."
+            foreach ($path in $retiredPaths) {
+                if ($landing.Content.Contains("href=`"$path`"")) { throw "The landing page still advertises $path." }
+                $download = Get-SiteResponse $path 410 -RetryAfter ([ref]$retryAfter)
+                if ($download.Headers['Location']) { throw "$path must be retired without a redirect." }
+            }
+            Write-Host "Verified $redirects available application downloads and six retired macOS routes. Unavailable command-line routes: $unavailable."
             return
         } catch {
             if ($retryAfter -or $attempt -eq 4) { throw }

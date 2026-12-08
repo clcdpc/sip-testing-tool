@@ -1,7 +1,7 @@
 # Exercise the real publication scripts with fixture bytes and an in-process gh
 # transport. Native package verification runs separately.
 $ErrorActionPreference = 'Stop'
-$assetCount = 18
+$assetCount = 12
 $scratch = [IO.Directory]::CreateTempSubdirectory('sip-github-release-tests-')
 $global:SipReleaseTestState = $null
 
@@ -293,7 +293,7 @@ try {
     $defaultVersion = '3.0.0-beta.8+build.001'
     foreach ($version in @($defaultVersion, '3.0.0')) {
         $directory = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $version)).FullName
-        foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-arm64', 'osx-x64')) {
+        foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
             $extension = if ($rid -like 'linux-*') { 'AppImage' } else { 'zip' }
             [IO.File]::WriteAllText((Join-Path $directory "SIP-Testing-Tool_${rid}_v$version.$extension"), "Different fixture bytes for $rid")
             $extension = if ($rid -like 'win-*') { 'zip' } else { 'tar.gz' }
@@ -383,10 +383,10 @@ try {
         @{ Scenario = 'upload-check-failure'; Error = '*GitHub API failed*' },
         @{ Scenario = 'invalid-asset-pages'; Error = '*Invalid paginated GitHub asset list*'; NoWrites = $true },
         @{ Scenario = 'delete-failure'; Error = '*GitHub API failed*' },
-        @{ Scenario = 'missing-asset'; Error = '*exactly the 18 expected*' },
-        @{ Scenario = 'extra-asset'; Error = '*exactly the 18 expected*' },
-        @{ Scenario = 'duplicate-name'; Error = '*exactly the 18 expected*' },
-        @{ Scenario = 'duplicate-id'; Error = '*exactly the 18 expected*' },
+        @{ Scenario = 'missing-asset'; Error = '*exactly the 12 expected*' },
+        @{ Scenario = 'extra-asset'; Error = '*exactly the 12 expected*' },
+        @{ Scenario = 'duplicate-name'; Error = '*exactly the 12 expected*' },
+        @{ Scenario = 'duplicate-id'; Error = '*exactly the 12 expected*' },
         @{ Scenario = 'unexpected-name'; Error = '*Unexpected release asset*' },
         @{ Scenario = 'changed-local-bytes'; Error = '*SHA-256 mismatch*' },
         @{ Scenario = 'wrong-asset-name'; Error = '*metadata does not match*' },
@@ -408,7 +408,7 @@ try {
     foreach ($scenario in @('upload-no-id', 'upload-string-id', 'upload-zero-id', 'upload-wrong-name', 'upload-starter', 'upload-invalid-state', 'upload-invalid-name', 'upload-duplicate-id', 'upload-array-response')) {
         $cases += @{ Scenario = $scenario; Error = '*Invalid GitHub uploaded asset response*' }
     }
-    foreach ($target in 0, 5, 6, 11, 12, 17) {
+    foreach ($target in 0, 3, 4, 7, 8, 11) {
         foreach ($scenario in @('mismatch', 'missing-digest', 'null-digest', 'swapped-digests')) {
             $expectedError = if ($scenario -in @('mismatch', 'swapped-digests')) { '*SHA-256 mismatch*' } else { '*Missing or malformed*' }
             $cases += @{ Scenario = $scenario; Target = $target; Error = $expectedError }
@@ -486,14 +486,16 @@ try {
     $version = $defaultVersion
     $directory = Join-Path $scratch.FullName $version
     # Invalid local sets must fail before looking up or modifying any release.
-    $invalidSets = @('missing', 'desktop-only', 'extra', 'wrong-product', 'wrong-version', 'wrong-format', 'duplicate', 'empty')
+    $invalidSets = @('missing-windows', 'missing-linux', 'desktop-only', 'extra', 'macos-package', 'wrong-product', 'wrong-version', 'wrong-format', 'duplicate', 'empty')
     foreach ($scenario in $invalidSets) {
         $local = [IO.Directory]::CreateDirectory((Join-Path $scratch.FullName $scenario)).FullName
         foreach ($file in Get-ChildItem -LiteralPath $directory -File) { [IO.File]::Copy($file.FullName, (Join-Path $local $file.Name)) }
         $cliName = "SIP-Console_win-x64_v$version.zip"
         $first = Join-Path $local $cliName
         switch ($scenario) {
-            'missing' { [IO.File]::Delete($first) }
+            'missing-windows' { [IO.File]::Delete($first) }
+            'missing-linux' { [IO.File]::Delete((Join-Path $local "SIP-Testing-Tool_linux-x64_v$version.AppImage")) }
+            'macos-package' { [IO.File]::Move($first, (Join-Path $local "SIP-Console_osx-x64_v$version.tar.gz")) }
             'desktop-only' {
                 Get-ChildItem -LiteralPath $local -File | Where-Object Name -CNotLike 'SIP-Testing-Tool_*' |
                     ForEach-Object { [IO.File]::Delete($_.FullName) }

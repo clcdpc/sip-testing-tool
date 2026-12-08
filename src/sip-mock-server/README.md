@@ -4,9 +4,7 @@ Use the mock server for local development, testing, demos, and screenshots with 
 
 ## Run both profiles
 
-Extract the ZIP or tar.gz for your operating system and architecture, then run `./sip-mock-server` from the extracted folder. On Windows PowerShell, run `.\sip-mock-server.exe`. The executable includes .NET 10. From a source checkout with the SDK, run `dotnet run --project src/sip-mock-server` from the repository root instead.
-
-On macOS, Gatekeeper may block the first launch of a browser-downloaded executable because these builds ship without Developer ID signing or Apple notarization. Try `./sip-mock-server --version` in Terminal from the extracted folder. If Gatekeeper blocks the executable and you trust the download, choose **Open Anyway** for that file in **System Settings → Privacy & Security**, confirm if prompted, and rerun the command in Terminal. [Repository macOS guidance](https://github.com/clcdpc/sip-testing-tool/blob/master/README.md#local-command-line-packages) · [Apple first-launch instructions](https://support.apple.com/en-us/102445)
+Official packages cover Windows and Linux on x64 and ARM64. Extract the Windows ZIP or Linux tar.gz for your architecture, then run `./sip-mock-server` from the extracted folder. On Windows PowerShell, run `.\sip-mock-server.exe`. The executable includes .NET 10. From a source checkout with the SDK, run `dotnet run --project src/sip-mock-server` from the repository root instead.
 
 | Profile | Address | Port | Desktop settings |
 | --- | --- | --- | --- |

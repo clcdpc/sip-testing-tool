@@ -42,32 +42,6 @@ if ($windowsZip) {
         } finally { $stream.Dispose() }
         [IO.File]::Move($temporaryAsset, $asset, $true)
     } finally { [IO.File]::Delete($temporaryAsset) }
-} elseif ($RuntimeIdentifier.StartsWith('osx-', [StringComparison]::Ordinal)) {
-    if (-not $IsMacOS) { throw 'App bundle packaging requires macOS.' }
-    $config = Get-Content -LiteralPath (Join-Path $publishPath 'sip-testing-tool.runtimeconfig.json') -Raw | ConvertFrom-Json
-    if (-not $config.runtimeOptions.includedFrameworks -or $config.runtimeOptions.framework -or $config.runtimeOptions.frameworks) {
-        throw 'The macOS app must include its .NET runtime.'
-    }
-    $asset = Join-Path $outputPath "$baseName.zip"
-    $temporaryAsset = Join-Path $outputPath (".package-" + [Guid]::NewGuid().ToString('N') + '.zip')
-    $scratch = [IO.Directory]::CreateTempSubdirectory('sip-macos-package-')
-    try {
-        $app = Join-Path $scratch.FullName 'SIP Testing Tool.app'
-        & bash (Join-Path $PSScriptRoot 'PackageMacOS.sh') $publishPath $app $Version $RuntimeIdentifier
-        if ($LASTEXITCODE -ne 0) { throw 'macOS app packaging failed.' }
-        # ditto preserves the bundle's relative links, executable bits and signature.
-        & ditto -c -k --sequesterRsrc --keepParent $app $temporaryAsset
-        if ($LASTEXITCODE -ne 0) { throw 'macOS ZIP creation failed.' }
-        [IO.File]::Move($temporaryAsset, $asset, $true)
-    } finally {
-        [IO.File]::Delete($temporaryAsset)
-        $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-        if (-not $scratch.FullName.StartsWith($temporaryRoot, [StringComparison]::Ordinal) -or
-            -not $scratch.Name.StartsWith('sip-macos-package-', [StringComparison]::Ordinal)) {
-            throw 'The package scratch directory is outside the expected temporary location.'
-        }
-        $scratch.Delete($true)
-    }
 } else {
     & (Join-Path $PSScriptRoot 'VerifyLinuxPublish.ps1') -Directory $publishPath -RuntimeIdentifier $RuntimeIdentifier
     if (-not $IsLinux) { throw 'AppImage packaging requires Linux.' }
