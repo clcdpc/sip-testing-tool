@@ -271,7 +271,9 @@ Use `./build-macos.sh all` to build all three explicitly. To build one applicati
 ./build-macos.sh --help
 ```
 
-Each successful build replaces the corresponding application directory under `artifacts/macos/osx-arm64/` on Apple Silicon or `artifacts/macos/osx-x64/` on Intel. If publishing fails or the executable is missing or invalid, the previous build for that application stays in place. Each application includes the .NET runtime. Launch the desktop app directly from its executable. For example, from the repository root on Apple Silicon, run the appropriate command.
+Each successful build replaces the corresponding application directory under `artifacts/macos/osx-arm64/` on Apple Silicon or `artifacts/macos/osx-x64/` on Intel. If publishing fails or the executable is missing or invalid, the previous build for that application stays in place. If moving the new build into place fails, the script restores the previous build. If restoration fails, the script reports the location of the saved backup.
+
+Each application includes the .NET runtime. Launch the desktop app directly from its executable. For example, from the repository root on Apple Silicon, run the appropriate command.
 
 ```sh
 ./artifacts/macos/osx-arm64/desktop/sip-testing-tool
@@ -279,7 +281,19 @@ Each successful build replaces the corresponding application directory under `ar
 ./artifacts/macos/osx-arm64/mock-server/sip-mock-server --help
 ```
 
-See the [SIP Console usage guide](src/sip-console/README.md) and [SIP Mock Server usage guide](src/sip-mock-server/README.md) for examples.
+To try the console against the mock server on Apple Silicon, start the server from the repository root.
+
+```sh
+./artifacts/macos/osx-arm64/mock-server/sip-mock-server
+```
+
+In a separate terminal, run the console from the repository root with the checked-in example.
+
+```sh
+./artifacts/macos/osx-arm64/console/sip-console src/sip-console/Examples/mock-standard.json
+```
+
+On Intel, substitute `osx-x64` for `osx-arm64` in both commands. See the [SIP Console usage guide](src/sip-console/README.md) and [SIP Mock Server usage guide](src/sip-mock-server/README.md) for more examples.
 
 These are local development builds (`0.0.0-dev`). macOS is outside official CI and compatibility guarantees. Automatic binary updates are unavailable. Pull newer source and rebuild to update.
 
@@ -287,6 +301,10 @@ These are local development builds (`0.0.0-dev`). macOS is outside official CI a
 git pull --ff-only
 ./build-macos.sh
 ```
+
+### macOS rebuild recovery
+
+An interruption can leave a staging directory at `artifacts/macos/.publish` or an `<app>.backup` directory beside the app's output. Once the build has stopped, move any incomplete app directory aside and rename the backup to the original app name. If the replacement works, you can remove the leftover backup. Remove any leftover staging directory before retrying.
 
 ## GitHub release builds
 

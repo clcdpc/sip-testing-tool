@@ -108,8 +108,26 @@ for app in "${apps[@]}"; do
     executable="$staging/$target/$app"
     [[ -f $executable && -x $executable ]] || fail "Publish did not produce an executable at '$executable'."
     validate_output_path "$output"
-    rm -rf -- "$output"
-    mv -- "$staging/$target" "$output"
+    # Keep the backup outside staging so exit cleanup cannot remove it.
+    backup="$output.backup"
+    [[ ! -e $backup && ! -L $backup ]] ||
+        fail "Backup path '$backup' already exists. See the macOS rebuild recovery instructions in README.md."
+    if [[ -d $output ]]; then
+        mv -- "$output" "$backup"
+    fi
+    mv -- "$staging/$target" "$output" || {
+        status=$?
+        if [[ -d $backup ]]; then
+            if [[ -e $output || -L $output ]] || ! mv -- "$backup" "$output"; then
+                printf "Error: Could not restore the previous build. It is saved at '%s'. Once '%s' is clear, move the backup there.\n" \
+                    "$backup" "$output" >&2
+            fi
+        fi
+        exit "$status"
+    }
+    if [[ -d $backup ]]; then
+        rm -rf -- "$backup"
+    fi
     printf 'Launch with %q%s\n' "$output/$app" "$launch_args"
 done
 
