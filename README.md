@@ -240,6 +240,25 @@ Official binary releases cover Windows and Linux. On macOS, you can try building
 ```sh
 git clone https://github.com/clcdpc/sip-testing-tool.git
 cd sip-testing-tool
+dotnet --list-sdks
+dotnet --version
+```
+
+`dotnet --list-sdks` shows the installed SDKs. `dotnet --version` shows which SDK the CLI selected. A newer SDK can be selected even when .NET 10 is installed. Follow any existing `global.json` configuration that applies to the checkout. If .NET 10 is installed, a different SDK is selected, and no `global.json` applies, create one in the repository root with these settings.
+
+```json
+{
+  "sdk": {
+    "version": "10.0.100",
+    "rollForward": "latestFeature",
+    "allowPrerelease": false
+  }
+}
+```
+
+These settings allow later installed stable .NET 10 feature bands and patches while excluding .NET 11. Keep this SDK configuration local to your checkout and leave it out of commits. Confirm that `dotnet --version` reports `10.0.x` before you build.
+
+```sh
 ./build-macos.sh
 ```
 
@@ -252,7 +271,7 @@ Use `./build-macos.sh all` to build all three explicitly. To build one applicati
 ./build-macos.sh --help
 ```
 
-Each build replaces the corresponding application directory under `artifacts/macos/osx-arm64/` on Apple Silicon or `artifacts/macos/osx-x64/` on Intel. Each application includes the .NET runtime. Launch the desktop app directly from its executable. For example, from the repository root on Apple Silicon, run the appropriate command.
+Each successful build replaces the corresponding application directory under `artifacts/macos/osx-arm64/` on Apple Silicon or `artifacts/macos/osx-x64/` on Intel. If publishing fails or the executable is missing or invalid, the previous build for that application stays in place. Each application includes the .NET runtime. Launch the desktop app directly from its executable. For example, from the repository root on Apple Silicon, run the appropriate command.
 
 ```sh
 ./artifacts/macos/osx-arm64/desktop/sip-testing-tool

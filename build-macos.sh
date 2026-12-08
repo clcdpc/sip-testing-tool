@@ -11,6 +11,14 @@ fail() {
     exit 1
 }
 
+validate_output_path() {
+    local directory
+    for directory in "$PWD/artifacts" "$artifacts" "$output_root" "$@"; do
+        [[ ! -L $directory && ( ! -e $directory || -d $directory ) ]] ||
+            fail "Use a real directory for '$directory'."
+    done
+}
+
 if (( $# > 1 )); then
     usage >&2
     fail 'Choose a single application, all, or --help.'
@@ -46,8 +54,10 @@ if [[ $arch == arm64 ]]; then platform='Apple Silicon'; else platform='Intel'; f
 
 sdk_url=https://dotnet.microsoft.com/download/dotnet/10.0
 command -v dotnet >/dev/null || fail "Install the macOS $arch .NET 10 SDK and add dotnet to PATH. $sdk_url"
-sdk_version=$(dotnet --version) || fail "Select a macOS $arch .NET 10 SDK. $sdk_url"
-[[ $sdk_version == 10.0.[0-9]* ]] || fail "Select a .NET 10 SDK in this checkout. Found '$sdk_version'. $sdk_url"
+sdk_selection_help='Run dotnet --list-sdks and dotnet --version from the repository root. See the README for selecting .NET 10 with a local global.json.'
+sdk_version=$(dotnet --version) || fail "Cannot determine the selected .NET SDK. $sdk_selection_help"
+[[ $sdk_version == 10.0.[0-9]* ]] ||
+    fail "This build requires .NET 10. The selected SDK is '$sdk_version'. $sdk_selection_help"
 sdk_info=$(DOTNET_CLI_UI_LANGUAGE=en-US dotnet --info) || fail "Cannot inspect the selected .NET SDK. $sdk_url"
 sdk_arch=$(awk '/^Host:$/ { host = 1 } host && $1 == "Architecture:" { print $2; exit }' <<< "$sdk_info")
 if [[ $sdk_arch != "$arch" ]]; then
@@ -61,9 +71,7 @@ done
 
 artifacts="$PWD/artifacts/macos"
 output_root="$artifacts/$rid"
-for directory in "$PWD/artifacts" "$artifacts" "$output_root"; do
-    [[ ! -L $directory ]] || fail "Use a real directory in place of the symbolic link '$directory'."
-done
+validate_output_path
 mkdir -p -- "$output_root"
 
 # One staging directory keeps concurrent runs from sharing intermediate build files.
@@ -88,8 +96,7 @@ for app in "${apps[@]}"; do
     fi
 
     output="$output_root/$target"
-    [[ ! -L $output && ( ! -e $output || -d $output ) ]] || fail "Use a real directory for '$output'."
-    rm -rf -- "$output"
+    validate_output_path "$output"
 
     printf '\nBuilding %s...\n' "$app"
     dotnet publish "src/$app/$app.csproj" --configuration Release --runtime "$rid" \
@@ -100,6 +107,8 @@ for app in "${apps[@]}"; do
     }
     executable="$staging/$target/$app"
     [[ -f $executable && -x $executable ]] || fail "Publish did not produce an executable at '$executable'."
+    validate_output_path "$output"
+    rm -rf -- "$output"
     mv -- "$staging/$target" "$output"
     printf 'Launch with %q%s\n' "$output/$app" "$launch_args"
 done
