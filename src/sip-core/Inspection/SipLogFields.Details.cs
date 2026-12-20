@@ -28,12 +28,12 @@ public static partial class SipLogFields
         if (offset < 0)
         {
             name = "Unknown message (" + message[..2] + ")";
-            fields.Add(new(0, 2, "Message ID", "This message ID is not in the built-in SIP2 reference.", message[..2]));
+            fields.Add(new(0, 2, "Message ID", "This message ID has no known SIP2 layout.", message[..2]));
             var delimiter = message.IndexOf('|');
             var headerEnd = delimiter < 0 ? message.Length : delimiter;
             if (headerEnd > 2)
             {
-                fields.Add(new(2, headerEnd - 2, "Unrecognized header", "The fixed layout is unknown; this data is shown without guessing its fields.", message[2..headerEnd]));
+                fields.Add(new(2, headerEnd - 2, "Unrecognized header", "The header is shown as received because its field boundaries are unknown.", message[2..headerEnd]));
             }
             offset = delimiter < 0 ? message.Length : delimiter + 1;
         }
@@ -45,7 +45,7 @@ public static partial class SipLogFields
             {
                 if (end - offset < 2 || !IsFieldIdentifier(message.AsSpan(offset, 2)))
                 {
-                    fields.Add(new(offset, end - offset, "Unrecognized data", "Expected a field identifier: a letter followed by a letter or digit.", message[offset..end],
+                    fields.Add(new(offset, end - offset, "Unrecognized data", "A field tag must start with an uppercase letter followed by an uppercase letter or digit.", message[offset..end],
                         State: SipLogValueState.Invalid));
                 }
                 else
@@ -80,7 +80,7 @@ public static partial class SipLogFields
             return detail;
         }
         var reference = descriptions.GetValueOrDefault(identifier,
-            "Unrecognized field\nNo built-in definition; this may be a server-specific extension.");
+            "Unrecognized field\nThis may be a server-specific extension.");
         var parts = reference.Split('\n', 2);
         return new(offset, value.Length + 2, identifier + " · " + parts[0], parts.Length > 1 ? parts[1] : "", value);
     }

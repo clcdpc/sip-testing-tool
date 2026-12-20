@@ -61,8 +61,8 @@ public sealed class PolarisLogFieldTests
     [DataRow("01", "Hold for another library")]
     [DataRow("02", "Hold for this library")]
     [DataRow("04", "Send to another library")]
-    [DataRow("03", "listed as unused")]
-    [DataRow("99", "listed as unused")]
+    [DataRow("03", "unused")]
+    [DataRow("99", "unused")]
     [DataRow("07", "Unrecognized Polaris alert")]
     public void CheckinAlertCodesHaveSpecificMeanings(string value, string explanation)
     {
@@ -108,18 +108,18 @@ public sealed class PolarisLogFieldTests
         StringAssert.Contains(SipLogFields.Find("--> " + message, 8).Description, explanation);
     }
 
-    [TestMethod(DisplayName = "Polaris 8.1 extensions retain wire values and expose qualified definitions in field help")]
-    [DataRow("64", "DB", "-25", "Patron credit balance", "Monetary units have not been confirmed")]
-    [DataRow("42", "DB", "0", "Patron credit balance", "refreshed patron data")]
+    [TestMethod(DisplayName = "Polaris extension help preserves exact wire values and message context")]
+    [DataRow("64", "DB", "-0025", "Patron credit balance", "EnvisionWare")]
+    [DataRow("42", "DB", "0", "Patron credit balance", "omit")]
     [DataRow("64", "SI", "000123", "Internal patron ID", "EnvisionWare")]
-    [DataRow("24", "FA", "17", "Accrued fines total", "truncates")]
-    [DataRow("64", "FA", "0.00", "Accrued fines total", "Monetary units have not been confirmed")]
-    [DataRow("24", "PC", "000123", "Internal patron ID", "PatronID")]
-    [DataRow("64", "PC", "000123", "Internal patron ID", "PatronID")]
+    [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "fractional")]
+    [DataRow("64", "FA", "0.00", "Accrued fines total", "integer")]
+    [DataRow("24", "PC", "000123", "Internal patron ID", "barcode")]
+    [DataRow("64", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("24", "PB", "001234567890", "Resolved patron barcode", "username")]
     [DataRow("64", "PB", "001234567890", "Resolved patron barcode", "username")]
-    [DataRow("42", "TX", "0", "Deposit response value", "literal decimal 0")]
-    [DataRow("42", "TX", "vendor-specific", "Deposit response value", "business meaning has not been established")]
+    [DataRow("42", "TX", "0", "Deposit response value", "deposit")]
+    [DataRow("42", "TX", "vendor-specific", "Deposit response value", "deposit")]
     public void UpdatedReferenceFieldsPreserveRawValues(string messageId, string identifier, string value, string name, string qualification)
     {
         var header = messageId switch { "64" => patronHeader, "24" => statusHeader, "42" => "42Y", _ => throw new ArgumentException(messageId) };
@@ -128,13 +128,19 @@ public sealed class PolarisLogFieldTests
         StringAssert.Contains(detail.Name, name);
         StringAssert.Contains(detail.Name, "Polaris");
         StringAssert.Contains(detail.Description, qualification);
+        if (identifier is "FA" or "DB")
+        {
+            StringAssert.Contains(detail.Description, "integer");
+            Assert.IsFalse(detail.Description.Contains("cent", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain("$", detail.Description);
+        }
         Assert.AreEqual(value, detail.Value);
         Assert.AreEqual(value, detail.DisplayValue, "Numeric identifiers, balances and opaque values must not be reformatted.");
         Assert.AreEqual(identifier + value, message.Substring(detail.Offset, detail.Length));
         Assert.AreEqual(SipLogValueState.Normal, detail.State);
         Assert.IsNull(detail.Meaning, "Units and additional business meanings must not be inferred.");
         var help = SipLogFields.Find("<-- " + message, 4 + detail.Offset);
-        StringAssert.Contains(help.Description, qualification);
+        StringAssert.Contains(help.Description, detail.Description);
         Assert.AreEqual(identifier, help.Identifier);
         Assert.AreEqual(detail.Length, help.Length);
         Assert.AreEqual(help, SipLogFields.Find("<-- " + message, 6 + detail.Offset));
@@ -197,7 +203,7 @@ public sealed class PolarisLogFieldTests
         Assert.AreEqual("request-reference", echo.Value);
         StringAssert.Contains(echo.Name, "Echoed request value");
         StringAssert.Contains(echo.Description, "unchanged");
-        StringAssert.Contains(echo.Description, "business meaning is unconfirmed");
+        Assert.IsNull(echo.Meaning);
         StringAssert.Contains(SipLogFields.Find("<-- " + message, 4 + echo.Offset).Description, "unchanged");
         Assert.AreEqual("AO · Institution ID", details.Fields[2].Name, "The first identified field must not be swallowed as an unknown header.");
     }
@@ -212,17 +218,18 @@ public sealed class PolarisLogFieldTests
         Assert.AreEqual("BK · Transaction ID", payment.Name);
     }
 
-    [TestMethod(DisplayName = "Polaris expiration flags preserve processing and end-of-day qualifications")]
-    [DataRow("Y", "when evaluated")]
-    [DataRow("N", "may have been skipped")]
+    [TestMethod(DisplayName = "Polaris expiration flags distinguish expiration from a skipped check")]
+    [DataRow("Y", "expired")]
+    [DataRow("N", "skipped")]
     public void ExpirationFlagDoesNotClaimAnUnevaluatedPatronIsCurrent(string value, string qualification)
     {
         var message = patronHeader + "PY" + value + "|";
         var field = SipLogFields.DescribeMessage(message).Fields.Last();
         StringAssert.Contains(field.Description, "23:59:59");
-        StringAssert.Contains(field.Description, "EnvisionWare");
+        var help = SipLogFields.Find("<-- " + message, 6 + patronHeader.Length);
+        StringAssert.Contains(help.Description, field.Description);
         StringAssert.Contains(field.Meaning, qualification);
-        StringAssert.Contains(SipLogFields.Find("<-- " + message, 6 + patronHeader.Length).Description, qualification);
+        StringAssert.Contains(help.Description, field.Meaning);
     }
 
     [TestMethod(DisplayName = "Incomplete proprietary response headers and request 41 keep their unknown data intact")]
@@ -282,7 +289,7 @@ public sealed class PolarisLogFieldTests
         var entry = SipLogFields.DescribeMessage(message).Fields.Last();
         CollectionAssert.AreEqual(new[] { "Outstanding amount", "Fine type", "Fee description / title" }, entry.Children.Select(child => child.Name).ToArray());
         Assert.AreEqual("Overdue fine for a book", entry.Children[^1].Value);
-        StringAssert.Contains(entry.Description, "post-4.1");
+        StringAssert.Contains(entry.Description, "3M");
         AssertPartOffsets(message, entry);
     }
 
