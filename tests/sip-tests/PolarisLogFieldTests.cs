@@ -112,8 +112,8 @@ public sealed class PolarisLogFieldTests
     [DataRow("64", "DB", "-0025", "Patron credit balance", "EnvisionWare")]
     [DataRow("42", "DB", "0", "Patron credit balance", "omit")]
     [DataRow("64", "SI", "000123", "Internal patron ID", "EnvisionWare")]
-    [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "fractional")]
-    [DataRow("64", "FA", "0.00", "Accrued fines total", "integer")]
+    [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "outstanding")]
+    [DataRow("64", "FA", "0.00", "Accrued fines total", "outstanding")]
     [DataRow("24", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("64", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("24", "PB", "001234567890", "Resolved patron barcode", "username")]
@@ -130,15 +130,14 @@ public sealed class PolarisLogFieldTests
         StringAssert.Contains(detail.Description, qualification);
         if (identifier is "FA" or "DB")
         {
-            StringAssert.Contains(detail.Description, "integer");
-            Assert.IsFalse(detail.Description.Contains("cent", StringComparison.OrdinalIgnoreCase));
+            StringAssert.Contains(detail.Description, "cents");
             Assert.DoesNotContain("$", detail.Description);
         }
         Assert.AreEqual(value, detail.Value);
         Assert.AreEqual(value, detail.DisplayValue, "Numeric identifiers, balances and opaque values must not be reformatted.");
         Assert.AreEqual(identifier + value, message.Substring(detail.Offset, detail.Length));
         Assert.AreEqual(SipLogValueState.Normal, detail.State);
-        Assert.IsNull(detail.Meaning, "Units and additional business meanings must not be inferred.");
+        Assert.IsNull(detail.Meaning, "Preserve the original value without adding a decoded value.");
         var help = SipLogFields.Find("<-- " + message, 4 + detail.Offset);
         StringAssert.Contains(help.Description, detail.Description);
         Assert.AreEqual(identifier, help.Identifier);

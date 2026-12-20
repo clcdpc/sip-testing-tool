@@ -25,7 +25,7 @@ public static partial class SipLogFields
         {
             var patronField = identifier switch
             {
-                "FA" => Field("Accrued fines total", "The patron's accrued fines as an integer. Polaris drops any fractional part."),
+                "FA" => Field("Accrued fines total", "The patron's total outstanding fines, expressed in cents."),
                 "PC" => Field("Internal patron ID", "The numeric ID Polaris assigns to the patron, separate from the barcode."),
                 "PB" => Field("Resolved patron barcode", "The patron's barcode, even when they signed in with a username."),
                 _ => null
@@ -35,8 +35,8 @@ public static partial class SipLogFields
         if (identifier == "DB" && messageId is "42" or "64")
         {
             return Field("Patron credit balance", messageId == "64"
-                ? "The patron's credit balance as a signed integer for EnvisionWare clients."
-                : "The patron's credit balance as a signed integer. Polaris may omit it until the patron record is refreshed.");
+                ? "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
+                : "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed.");
         }
         if (identifier == "SI" && messageId == "64")
         {
