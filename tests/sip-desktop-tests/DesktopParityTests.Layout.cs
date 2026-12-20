@@ -63,7 +63,9 @@ public sealed partial class DesktopParityTests
                     window.LogInspection.ExpandMessageAtOffset(model.LogDocument.GetLineByNumber(line).Offset);
                     Layout(window);
                     var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
-                    Assert.IsTrue(panel.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text?.StartsWith(caption + " · ", StringComparison.Ordinal) == true));
+                    Assert.IsTrue(panel.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == caption));
+                    var title = line == 1 ? "Patron status request" : "Patron information response";
+                    Assert.IsTrue(panel.GetVisualDescendants().OfType<TextBlock>().Any(block => block is not SelectableTextBlock && block.Text == title));
                     var headers = panel.GetVisualDescendants().OfType<TextBlock>()
                         .Where(text => text.Text is "Field" or "Description" or "Value").ToArray();
                     var cells = panel.GetVisualDescendants().OfType<SelectableTextBlock>().Take(3).ToArray();

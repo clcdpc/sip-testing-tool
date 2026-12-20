@@ -12,6 +12,178 @@ namespace Clc.Sip.Desktop.Tests;
 
 public sealed partial class DesktopParityTests
 {
+    [TestMethod]
+    public Task DetailHoverRevealsAnOffscreenMatchAndReturnsToNormalLogHover() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            model.LogDocument.Text = string.Join("\n", Enumerable.Repeat("--> 9300CNuser|COtest|", 60));
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var inspection = window.LogInspection;
+            inspection.ExpandMessageAtOffset(log.Document.TextLength);
+            Layout(window);
+            log.ScrollToHome();
+            Layout(window);
+            Assert.IsTrue(view.VisualLines.Last().LastDocumentLine.LineNumber < 60);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var label = panel.GetVisualDescendants().OfType<SelectableTextBlock>().Single(cell => cell.Text == "CN · Login user ID");
+            window.MouseMove(label.TranslatePoint(new Point(6, 6), window)!.Value);
+            Layout(window);
+            Assert.AreEqual(log.Text.LastIndexOf("CNuser", StringComparison.Ordinal), inspection.HoveredField?.Offset);
+            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            Assert.IsTrue(panel.IsKeyboardFocusWithin);
+            Assert.AreEqual(60, view.VisualLines.Last().LastDocumentLine.LineNumber);
+            var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(60, 10), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+            window.MouseMove(view.TranslatePoint(position - view.ScrollOffset + new Vector(1, 0), window)!.Value);
+            Assert.AreEqual("CN", inspection.HoveredField?.Identifier);
+            Assert.IsTrue(ToolTip.GetIsOpen(log));
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task DetailHoverTracksRepeatedFieldsAndTheirPartsWithoutOpeningATip() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            const string fine = "AV25116288 $5.00";
+            model.AppendTransaction(new() { Message = "9300CNuser|", Response = response });
+            var header = response[..response.IndexOf("AO145", StringComparison.Ordinal)];
+            model.AppendTransaction(new() { Message = "9300CNuser|", Response = header + fine + "|" + fine + "|" });
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var raw = log.Text;
+            var inspection = window.LogInspection;
+            inspection.ExpandMessageAtOffset(log.Document.TextLength);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            var amount = panel.Rows.Last(row => row.Field.Name == "Outstanding amount");
+            var entry = panel.Rows.Last(row => row.Field.Name.StartsWith("AV · ", StringComparison.Ordinal));
+            table.ScrollIntoView(amount);
+            Layout(window);
+            void Hover(MessageFieldRow row, double x)
+            {
+                var item = table.ContainerFromIndex(table.Items.IndexOf(row))!;
+                window.MouseMove(item.TranslatePoint(new Point(item.Bounds.Width * x, item.Bounds.Height / 2), window)!.Value);
+                Layout(window);
+            }
+
+            var start = raw.LastIndexOf(fine, StringComparison.Ordinal);
+            inspection.InspectOffset(4, true);
+            var pin = inspection.PinnedField;
+            Assert.IsNotNull(pin);
+            foreach (var x in new[] { 0.1, 0.45, 0.8 })
+            {
+                Hover(entry, x);
+                var field = inspection.HoveredField;
+                Assert.IsNotNull(field);
+                Assert.AreEqual(start, field.Offset);
+                Assert.AreEqual(fine.Length, field.Length);
+                Assert.IsFalse(ToolTip.GetIsOpen(log));
+                Assert.IsNull(ToolTip.GetTip(log));
+            }
+            Hover(amount, 0.8);
+            Assert.AreEqual(raw.LastIndexOf("$5.00", StringComparison.Ordinal), inspection.HoveredField?.Offset);
+            Assert.AreEqual("$5.00".Length, inspection.HoveredField?.Length);
+            SaveFrame(window, "detail-hover-amount");
+            window.MouseMove(panel.TranslatePoint(new Point(15, 10), window)!.Value);
+            Assert.IsNull(inspection.HoveredField);
+            Assert.AreEqual(pin, inspection.PinnedField);
+            log.Select(0, 3);
+            Hover(entry, 0.1);
+            Assert.AreEqual(start, inspection.HoveredField?.Offset);
+            inspection.Collapse();
+            Assert.IsNull(inspection.HoveredField);
+            Assert.AreEqual("-->", log.SelectedText);
+            Assert.AreEqual(raw, log.Text);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    [DataRow("<-- 24", "              ", "00120261022    083815AOCLC|", "Patron status", "0 of 14 flags set.", false)]
+    [DataRow("<-- 24", "Y ?           ", "00120261022    083815AOCLC|", "Patron status", "1 of 14 flags set.", true)]
+    [DataRow("--> 6300120261022    083815", "Y         ", "AOCLC|", "Summary", "1 of 6 flags set.", false)]
+    [DataRow("<-- 941BX", "YNNNNNNNNNNNNNNN", "|AOCLC|", "BX · Supported messages", "1 of 16 flags set.", true)]
+    public Task FlagGroupsExpandInPlaceWithoutChangingCopiedDetails(string prefix, string flags, string suffix, string name, string count, bool dark) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            model.LogDocument.Text = prefix + flags + suffix;
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            var collapsedCount = table.ItemCount;
+            var copy = panel.CopyText();
+            StringAssert.Contains(copy, $"Flag {flags.Length} (position {flags.Length - 1})");
+            Assert.IsFalse(table.Items.Cast<MessageFieldRow>().Any(row => row.Field.IsFlag));
+            var cells = table.GetVisualDescendants().OfType<SelectableTextBlock>().Select(cell => cell.Text).ToArray();
+            CollectionAssert.Contains(cells, count);
+            if (flags.Contains('?'))
+            {
+                Assert.IsTrue(cells.Any(text => text != null && text.Contains("Invalid flag 3") && text.Contains("Borrowing privileges denied")));
+            }
+            var button = table.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Expand " + name);
+            var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(point);
+            var group = window.LogInspection.HoveredField;
+            Assert.IsNotNull(group);
+            var codeLength = prefix.EndsWith("BX", StringComparison.Ordinal) ? 2 : 0;
+            Assert.AreEqual(prefix.Length - codeLength, group.Offset);
+            Assert.AreEqual(flags.Length + codeLength, group.Length);
+            Assert.IsFalse(ToolTip.GetIsOpen(window.FindControl<TextEditor>("MessageLog")!));
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Layout(window);
+            Assert.AreEqual(collapsedCount + flags.Length, table.ItemCount);
+            Assert.AreEqual(name, ((MessageFieldRow)table.SelectedItem!).Name);
+            Assert.IsTrue(table.IsKeyboardFocusWithin);
+            Assert.AreEqual(copy, panel.CopyText());
+            Assert.IsTrue(table.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Collapse " + name));
+            if (name == "Patron status") { SaveFrame(window, dark ? "dark-status-expanded" : "light-status-expanded"); }
+            Press(window, Key.Down);
+            Assert.IsTrue(((MessageFieldRow)table.SelectedItem!).Field.IsFlag);
+            Layout(window);
+            var item = table.ContainerFromIndex(table.SelectedIndex)!;
+            window.MouseMove(item.TranslatePoint(new Point(80, item.Bounds.Height / 2), window)!.Value);
+            var flag = window.LogInspection.HoveredField;
+            Assert.IsNotNull(flag);
+            Assert.AreEqual(prefix.Length, flag.Offset);
+            Assert.AreEqual(1, flag.Length);
+            Assert.AreEqual(flags, flag.FlagGroup?.Value);
+            Press(window, Key.Left);
+            Assert.AreEqual(name, ((MessageFieldRow)table.SelectedItem!).Name);
+            Press(window, Key.Left);
+            Layout(window);
+            Assert.AreEqual(collapsedCount, table.ItemCount);
+            Press(window, Key.Right);
+            Layout(window);
+            Assert.AreEqual(collapsedCount + flags.Length, table.ItemCount);
+            Press(window, Key.Enter);
+            Layout(window);
+            Assert.AreEqual(collapsedCount, table.ItemCount);
+            Assert.AreEqual(copy, panel.CopyText());
+            Press(window, Key.Escape);
+            Assert.IsFalse(panel.IsVisible);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
     private static string MessageLogState(TextEditor log)
     {
         var view = log.TextArea.TextView;
