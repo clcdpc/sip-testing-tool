@@ -1,6 +1,7 @@
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -16,44 +17,75 @@ namespace Clc.Sip.Desktop.Views;
 public sealed record MessageFieldRow(SipLogDetail Field, int Depth)
 {
     public string Name => new string(' ', Depth * 2) + (Depth > 0 ? "↳ " : "") + Field.Name;
+    public bool IsFlagGroup => Field.Children is { Count: > 0 } children && children[0].IsFlag;
+    public bool Expanded { get; init; }
+
+    internal string FlagSummary()
+    {
+        if (Field.Children is not { } flags) { return Field.Description; }
+        var invalid = Enumerable.Range(1, flags.Count).Where(i => flags[i - 1].State == SipLogValueState.Invalid).ToArray();
+        var names = flags.Where(flag => flag.State == SipLogValueState.Set).Select(flag => flag.Description).ToArray();
+        var parts = new List<string>();
+        if (invalid.Length > 0) { parts.Add((invalid.Length == 1 ? "Invalid flag " : "Invalid flags ") + string.Join(", ", invalid)); }
+        parts.AddRange(names.Take(2));
+        if (parts.Count == 0) { return Field.Description; }
+        var remaining = names.Length > 2 ? $"  +{names.Length - 2}\u00A0more" : "";
+        return string.Join(" · ", parts) + remaining;
+    }
 }
 
 public sealed class MessageFieldsPanel : UserControl
 {
     private const string Columns = "28*,41*,31*";
-    private readonly TextBlock title = new() { FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock title = new() { FontWeight = FontWeight.SemiBold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock context = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75, Margin = new Thickness(10, 0, 0, 0) };
+    private readonly Border metadata;
     private readonly ListBox table = new() { Classes = { "messageFields" }, Padding = new Thickness(0), BorderThickness = new Thickness(0), Focusable = true, IsTabStop = true };
+    private AvaloniaList<MessageFieldRow> visibleRows = [];
+    private Border? hoveredRow;
     public IReadOnlyList<MessageFieldRow> Rows { get; private set; } = [];
     public event Action? CollapseRequested;
+    internal event Action<SipLogDetail?>? DetailHovered;
 
     public MessageFieldsPanel()
     {
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(8, 4) };
-        var copy = new Button { Content = "Copy table", Margin = new Thickness(6, 0) };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(10, 5, 6, 5) };
+        var caption = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left };
+        metadata = new Border { Child = context, BorderThickness = new Thickness(1, 0, 0, 0), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        metadata.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("LineBrush"));
+        DockPanel.SetDock(metadata, Dock.Right);
+        caption.Children.Add(metadata);
+        caption.Children.Add(title);
+        var copy = new Button { Content = "Copy table", Margin = new Thickness(6, 0), MinHeight = 26, Padding = new Thickness(9, 2) };
         copy.Click += async (_, _) =>
         {
             if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) { await clipboard.SetTextAsync(CopyText()); }
         };
-        var collapse = new Button { Content = "− Collapse" };
+        var collapse = new Button { Content = "Collapse", MinHeight = 26, Padding = new Thickness(9, 2), Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+        ToolTip.SetTip(collapse, "Collapse message details (Esc)");
         collapse.Click += (_, _) => CollapseRequested?.Invoke();
         Grid.SetColumn(copy, 1);
         Grid.SetColumn(collapse, 2);
-        header.Children.Add(title);
+        header.Children.Add(caption);
         header.Children.Add(copy);
         header.Children.Add(collapse);
         layout.Children.Add(header);
-        var labels = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new Thickness(2, 4), HorizontalAlignment = HorizontalAlignment.Left };
+        var labels = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new Thickness(2, 5), HorizontalAlignment = HorizontalAlignment.Left };
         foreach (var (name, column) in new[] { ("Field", 0), ("Description", 1), ("Value", 2) })
         {
-            var label = new TextBlock { Text = name, FontWeight = FontWeight.SemiBold, Margin = new Thickness(4, 0, 8, 0) };
+            var label = new TextBlock { Text = name, FontSize = 12, FontWeight = FontWeight.SemiBold, Margin = new Thickness(8, 0, 8, 0) };
             Grid.SetColumn(label, column);
             labels.Children.Add(label);
         }
-        Grid.SetRow(labels, 1);
-        layout.Children.Add(labels);
+        var headings = new Border { Child = labels, BorderThickness = new Thickness(0, 1) };
+        headings.Bind(Border.BackgroundProperty, new DynamicResourceExtension("InspectorHeadingBrush"));
+        headings.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("LineBrush"));
+        Grid.SetRow(headings, 1);
+        layout.Children.Add(headings);
         table.Bind(BackgroundProperty, new DynamicResourceExtension("LogBrush"));
         AutomationProperties.SetName(table, "Expanded message properties");
+        AutomationProperties.SetHelpText(table, "Use Up and Down to select a row. Press Enter to expand or collapse a flag group.");
         table.TemplateApplied += (_, args) =>
         {
             if (args.NameScope.Find<ScrollViewer>("PART_ScrollViewer") is not { } scroll) { return; }
@@ -64,27 +96,8 @@ public sealed class MessageFieldsPanel : UserControl
             };
             AlignHeader();
         };
-        table.ItemTemplate = new FuncDataTemplate<MessageFieldRow>((row, _) =>
-        {
-            if (row == null) { return new TextBlock(); }
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new Thickness(2, 4) };
-            foreach (var (text, column) in new[] { (row.Name, 0), (row.Field.Description, 1), (row.Field.DisplayValue, 2) })
-            {
-                var cell = new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 0, 8, 0) };
-                if (row.Field.Children != null) { cell.FontWeight = FontWeight.SemiBold; }
-                if (column == 2 && row.Field.State != SipLogValueState.Normal)
-                {
-                    cell.FontWeight = FontWeight.SemiBold;
-                    cell.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension(row.Field.State == SipLogValueState.Set ? "InspectorSetBrush" : "InspectorInvalidBrush"));
-                }
-                Grid.SetColumn(cell, column);
-                grid.Children.Add(cell);
-            }
-            var border = new Border { Child = grid, BorderThickness = new Thickness(0, 0, 0, 1) };
-            border.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("LineBrush"));
-            if (row.Field.Children != null) { border.Bind(Border.BackgroundProperty, new DynamicResourceExtension("InspectorGroupBrush")); }
-            return border;
-        });
+        table.ItemTemplate = new FuncDataTemplate<MessageFieldRow>((row, _) => row == null ? new TextBlock() : BuildRow(row));
+        table.AddHandler(InputElement.KeyDownEvent, TableKeyDown, RoutingStrategies.Tunnel);
         ScrollViewer.SetHorizontalScrollBarVisibility(table, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
         Grid.SetRow(table, 2);
         layout.Children.Add(table);
@@ -93,6 +106,103 @@ public sealed class MessageFieldsPanel : UserControl
         {
             if (args.Key == Key.Escape) { CollapseRequested?.Invoke(); args.Handled = true; }
         }, RoutingStrategies.Tunnel);
+    }
+
+    private Control BuildRow(MessageFieldRow row)
+    {
+        var field = row.Field;
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new Thickness(2, 0) };
+        var summary = row.IsFlagGroup && !row.Expanded;
+        var description = summary ? row.FlagSummary() : field.Description;
+        var value = summary ? field.Meaning : field.DisplayValue;
+        if (field.Name == "Message ID" && field.Meaning != null)
+        {
+            description = field.Meaning;
+            value = field.Value;
+        }
+        foreach (var (text, column) in new[] { (row.Name, 0), (description, 1), (value, 2) })
+        {
+            var cell = new SelectableTextBlock
+            {
+                Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (column == 0 && field.Children != null) { cell.FontWeight = FontWeight.SemiBold; }
+            if (column == 2 && field.State != SipLogValueState.Normal)
+            {
+                cell.FontWeight = FontWeight.SemiBold;
+                cell.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension(field.State == SipLogValueState.Set ? "InspectorSetBrush" : "InspectorInvalidBrush"));
+            }
+            Control content = column == 0 && row.IsFlagGroup ? GroupLabel(row, cell) : cell;
+            Grid.SetColumn(content, column);
+            grid.Children.Add(content);
+        }
+        var border = new Border { Child = grid, BorderThickness = new Thickness(0, 0, 0, 1) };
+        border.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("LineBrush"));
+        if (field.Children != null) { border.Bind(Border.BackgroundProperty, new DynamicResourceExtension("InspectorGroupBrush")); }
+        else { border.Background = Brushes.Transparent; }
+        border.PointerEntered += (_, _) =>
+        {
+            hoveredRow = border;
+            DetailHovered?.Invoke(field);
+        };
+        border.PointerExited += ClearRowHover;
+        border.DetachedFromVisualTree += ClearRowHover;
+        return border;
+    }
+
+    private void ClearRowHover(object? sender, EventArgs args)
+    {
+        if (sender != hoveredRow) { return; }
+        hoveredRow = null;
+        DetailHovered?.Invoke(null);
+    }
+
+    private Control GroupLabel(MessageFieldRow row, SelectableTextBlock label)
+    {
+        var icon = new PathIcon { Width = 10, Height = 6, RenderTransform = new RotateTransform(row.Expanded ? 0 : -90) };
+        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("DropDownChevron"));
+        var button = new Button
+        {
+            Content = icon, Width = 26, MinHeight = 26, Padding = new Thickness(0), IsTabStop = false,
+            BorderThickness = new Thickness(0), Background = Brushes.Transparent
+        };
+        var action = (row.Expanded ? "Collapse " : "Expand ") + row.Field.Name;
+        AutomationProperties.SetName(button, action);
+        ToolTip.SetTip(button, action + " (Enter)");
+        button.Click += (_, _) => ToggleGroup(row);
+        label.Margin = new Thickness(0, 4, 8, 4);
+        return new DockPanel { Children = { button, label } };
+    }
+
+    private void ToggleGroup(MessageFieldRow row)
+    {
+        var index = visibleRows.IndexOf(row);
+        if (index < 0) { return; }
+        var flags = row.Field.Children!;
+        if (row.Expanded) { visibleRows.RemoveRange(index + 1, flags.Count); }
+        else { visibleRows.InsertRange(index + 1, flags.Select(flag => new MessageFieldRow(flag, row.Depth + 1))); }
+        visibleRows[index] = row with { Expanded = !row.Expanded };
+        table.SelectedIndex = index;
+        table.Focus(NavigationMethod.Tab);
+    }
+
+    private void TableKeyDown(object? sender, KeyEventArgs args)
+    {
+        if (args.KeyModifiers != KeyModifiers.None || table.SelectedItem is not MessageFieldRow row) { return; }
+        if (row.IsFlagGroup && (args.Key is Key.Enter or Key.Space || args.Key == (row.Expanded ? Key.Left : Key.Right)))
+        {
+            args.Handled = true;
+            ToggleGroup(row);
+        }
+        else if (row.Field.IsFlag && args.Key == Key.Left)
+        {
+            args.Handled = true;
+            var index = table.SelectedIndex;
+            while (index > 0 && visibleRows[index].Field.IsFlag) { index--; }
+            table.SelectedIndex = index;
+            table.ScrollIntoView(visibleRows[index]);
+        }
     }
 
     public void ShowMessage(SipLogMessageDetails details, string? messageLabel = null)
@@ -107,10 +217,13 @@ public sealed class MessageFieldsPanel : UserControl
             }
         }
         Add(details.Fields, 0);
-        title.Text = messageLabel == null ? details.Name : messageLabel + " · " + details.Name;
+        title.Text = details.Name;
+        context.Text = messageLabel;
+        metadata.IsVisible = messageLabel != null;
         Rows = rows;
-        // Assign once so expanding a long response does not repeatedly size existing rows.
-        table.ItemsSource = rows;
+        // Copy table includes every flag even when its group is collapsed.
+        visibleRows = new AvaloniaList<MessageFieldRow>(rows.Where(row => !row.Field.IsFlag));
+        table.ItemsSource = visibleRows;
         table.SelectedIndex = -1;
         if (rows.Count > 0) { table.ScrollIntoView(rows[0]); }
     }

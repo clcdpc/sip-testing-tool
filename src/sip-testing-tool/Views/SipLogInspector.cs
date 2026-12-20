@@ -21,6 +21,7 @@ public sealed class SipLogInspector : IDisposable
     private readonly InspectionLayer overlay;
     private TextDocument? document;
     private SipLogField? hover;
+    private bool previewingDetail;
     private SipLogField? pinned;
     private DocumentLine? expandedLine;
     private string? expandedText;
@@ -52,6 +53,7 @@ public sealed class SipLogInspector : IDisposable
         editor.AddHandler(InputElement.KeyDownEvent, EditorKeyDown, RoutingStrategies.Tunnel);
         editor.DocumentChanged += DocumentChanged;
         panel.CollapseRequested += Collapse;
+        panel.DetailHovered += DetailHovered;
         DocumentChanged(this, EventArgs.Empty);
     }
 
@@ -80,6 +82,7 @@ public sealed class SipLogInspector : IDisposable
         var text = document.GetText(line);
         if (!IsMessage(text)) { return; }
         if (expandedLine == line && expandedText == text) { Collapse(); return; }
+        SetHover(null);
         expandedLine = line;
         expandedText = text;
         var number = document.Lines.Take(line.LineNumber).Count(candidate => candidate.Length >= 4 && IsMessage(document.GetText(candidate.Offset, 4)));
@@ -94,6 +97,7 @@ public sealed class SipLogInspector : IDisposable
     {
         var restoreFocus = panel.IsKeyboardFocusWithin;
         var messageLine = expandedLine;
+        if (previewingDetail) { SetHover(null); }
         expandedLine = null;
         expandedText = null;
         ExpansionChanged?.Invoke(false);
@@ -129,39 +133,79 @@ public sealed class SipLogInspector : IDisposable
 
     public void InspectOffset(int offset, bool pin = false)
     {
-        SipLogField? field = null;
-        if (document != null && offset >= 0 && offset < document.TextLength)
-        {
-            var line = document.GetLineByOffset(offset);
-            if (cachedLine == null || cachedLineNumber != line.LineNumber)
-            {
-                cachedLineNumber = line.LineNumber;
-                cachedLine = document.GetText(line);
-            }
-            var relative = SipLogFields.Find(cachedLine, offset - line.Offset);
-            if (relative != null)
-            {
-                field = relative with
-                {
-                    Offset = relative.Offset + line.Offset,
-                    FlagGroup = relative.FlagGroup == null ? null : relative.FlagGroup with { Offset = relative.FlagGroup.Offset + line.Offset }
-                };
-            }
-        }
+        var field = FindField(offset);
         if (pin)
         {
-            pinned = field?.IsFixed == true ? field : null;
+            pinned = field;
             RefreshTheme();
         }
         SetHover(field);
     }
 
-    private void SetHover(SipLogField? field)
+    private string LineText(DocumentLine line)
     {
-        if (hover == field) { return; }
+        if (cachedLine == null || cachedLineNumber != line.LineNumber)
+        {
+            cachedLineNumber = line.LineNumber;
+            cachedLine = editor.Document.GetText(line);
+        }
+        return cachedLine;
+    }
+
+    private SipLogField? FindField(int offset)
+    {
+        if (document == null || offset < 0 || offset >= document.TextLength) { return null; }
+        var line = document.GetLineByOffset(offset);
+        var relative = SipLogFields.Find(LineText(line), offset - line.Offset);
+        if (relative == null) { return null; }
+        return relative with
+        {
+            Offset = relative.Offset + line.Offset,
+            FlagGroup = relative.FlagGroup == null ? null : relative.FlagGroup with { Offset = relative.FlagGroup.Offset + line.Offset }
+        };
+    }
+
+    private void DetailHovered(SipLogDetail? detail)
+    {
+        if (detail == null || detail.Length == 0 || expandedLine is not { IsDeleted: false } line ||
+            document == null || LineText(line) != expandedText)
+        {
+            if (previewingDetail) { SetHover(null); }
+            return;
+        }
+
+        // Detail offsets exclude the four-character sent/received prefix. The table can
+        // describe a whole flag group or just one component of a larger field.
+        var messageStart = line.Offset + 4;
+        var offset = messageStart + detail.Offset;
+        var field = detail.Children is [{ IsFlag: true } first, ..]
+            ? FindField(messageStart + first.Offset)
+            : FindField(offset);
+        if (field == null || field.Offset != offset || field.Length != detail.Length)
+        {
+            field = new SipLogField(offset, detail.Name, detail.Description, detail.Length, FlagGroup: field?.FlagGroup);
+        }
+        var view = editor.TextArea.TextView;
+        var viewport = new Rect(view.Bounds.Size);
+        if (view.VisualLinesValid && !Rects(view, offset, detail.Length).Any(rect => viewport.Intersects(rect)))
+        {
+            editor.ScrollTo(line.LineNumber, offset - line.Offset + 1);
+        }
+        SetHover(field, fromDetails: true);
+    }
+
+    private void SetHover(SipLogField? field, bool fromDetails = false)
+    {
+        if (hover == field && previewingDetail == fromDetails) { return; }
         hover = field;
+        previewingDetail = fromDetails;
         ToolTip.SetIsOpen(editor, false);
-        if (field != null)
+        if (field == null || fromDetails)
+        {
+            // Avalonia can reopen an attached tip when the pointer re-enters anywhere in the editor.
+            ToolTip.SetTip(editor, null);
+        }
+        else
         {
             ToolTip.SetTip(editor, new TextBlock { Text = field.Description, MaxWidth = 520, TextWrapping = TextWrapping.Wrap });
             ToolTip.SetPlacement(editor, PlacementMode.Pointer);
@@ -172,8 +216,15 @@ public sealed class SipLogInspector : IDisposable
 
     private int? PointerOffset(PointerEventArgs args)
     {
-        var position = editor.GetPositionFromPoint(args.GetPosition(editor));
-        return position.HasValue && document != null ? document.GetOffset(position.Value.Location) : null;
+        var view = editor.TextArea.TextView;
+        if (document == null || !view.VisualLinesValid) { return null; }
+        var point = args.GetPosition(view);
+        // Use the character under the pointer, even on the right half of its cell.
+        var position = view.GetPositionFloor(point + view.ScrollOffset);
+        if (!position.HasValue) { return null; }
+        var offset = document.GetOffset(position.Value.Location);
+        // A wrapped row's empty tail can map to the first character of the next row.
+        return offset < document.TextLength && Rects(view, offset, 1).Any(rect => rect.Contains(point)) ? offset : null;
     }
 
     private void PointerMoved(object? sender, PointerEventArgs args)
@@ -218,7 +269,7 @@ public sealed class SipLogInspector : IDisposable
 
     private void Scrolled(object? sender, EventArgs args)
     {
-        SetHover(null);
+        if (!previewingDetail) { SetHover(null); }
         overlay.InvalidateVisual();
         // ScrollOffsetChanged still exposes the previous visual lines. Update
         // the expander controls in VisualLinesChanged, after the new viewport is measured.
@@ -227,11 +278,12 @@ public sealed class SipLogInspector : IDisposable
     public void Draw(TextView textView, DrawingContext context)
     {
         if (!textView.VisualLinesValid) { return; }
-        var field = pinned ?? (hover?.IsFixed == true ? hover : null);
+        var pin = previewingDetail ? null : pinned;
+        var field = pin ?? hover;
         if (field == null || field.Offset + field.Length > (document?.TextLength ?? 0)) { return; }
         var dark = Application.Current?.ActualThemeVariant == ThemeVariant.Dark;
         var outline = new Pen(dark ? Brushes.LightSteelBlue : Brushes.SteelBlue, 1,
-            pinned == null ? new DashStyle([2, 2], 0) : null);
+            pin == null ? new DashStyle([2, 2], 0) : null);
         if (field.FlagGroup is { } group)
         {
             var cellPen = new Pen(dark ? new SolidColorBrush(Color.FromArgb(75, 160, 180, 200)) : new SolidColorBrush(Color.FromArgb(65, 60, 85, 110)), 1);
@@ -266,11 +318,12 @@ public sealed class SipLogInspector : IDisposable
         editor.TextArea.SelectionChanged -= SelectionChanged;
         editor.RemoveHandler(InputElement.KeyDownEvent, EditorKeyDown);
         panel.CollapseRequested -= Collapse;
+        panel.DetailHovered -= DetailHovered;
         editor.TextArea.TextView.VisualLinesChanged -= GeometryChanged;
         editor.TextArea.TextView.ScrollOffsetChanged -= Scrolled;
         editor.TextArea.TextView.Layers.Remove(overlay);
         editor.TextArea.LeftMargins.Remove(margin);
-        ToolTip.SetIsOpen(editor, false);
+        SetHover(null);
     }
 
     // Keep outlines in their own layer so moving the pointer never rewrites or

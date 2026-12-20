@@ -37,8 +37,8 @@ public sealed class FixedFieldLogTests
         var variable = SipLogFields.Find(transcript, offset);
         Assert.AreEqual("AO", variable?.Identifier);
         Assert.IsFalse(variable.IsFixed);
-        Assert.AreEqual(2, variable.Length);
-        Assert.IsNull(SipLogFields.Find(transcript, offset + 2), "Variable values must keep their previous behavior.");
+        Assert.AreEqual("AOlibrary".Length, variable.Length);
+        Assert.AreEqual(variable, SipLogFields.Find(transcript, offset + 2));
     }
 
     [TestMethod(DisplayName = "Fixed values explain status codes, dates, flags and counts")]

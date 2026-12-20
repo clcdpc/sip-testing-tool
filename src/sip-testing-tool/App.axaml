@@ -12,7 +12,8 @@
           <SolidColorBrush x:Key="SurfaceBrush" Color="#F0F0F0" />
           <SolidColorBrush x:Key="LogBrush" Color="#FFFFFF" />
           <SolidColorBrush x:Key="InputBrush" Color="#FFFFFF" />
-          <SolidColorBrush x:Key="InspectorGroupBrush" Color="#F0F0F0" />
+          <SolidColorBrush x:Key="InspectorGroupBrush" Color="#0F000000" />
+          <SolidColorBrush x:Key="InspectorHeadingBrush" Color="#E5E8EC" />
           <SolidColorBrush x:Key="LineBrush" Color="#D6D6D6" />
           <SolidColorBrush x:Key="ErrorBrush" Color="#FFF0F0" />
           <SolidColorBrush x:Key="ErrorTextBrush" Color="#A62929" />
@@ -27,7 +28,8 @@
           <SolidColorBrush x:Key="SurfaceBrush" Color="#1E2024" />
           <SolidColorBrush x:Key="LogBrush" Color="#17191D" />
           <SolidColorBrush x:Key="InputBrush" Color="#2F333A" />
-          <SolidColorBrush x:Key="InspectorGroupBrush" Color="#26292E" />
+          <SolidColorBrush x:Key="InspectorGroupBrush" Color="#10FFFFFF" />
+          <SolidColorBrush x:Key="InspectorHeadingBrush" Color="#30343B" />
           <SolidColorBrush x:Key="LineBrush" Color="#474E59" />
           <SolidColorBrush x:Key="ErrorBrush" Color="#452C2C" />
           <SolidColorBrush x:Key="ErrorTextBrush" Color="#FFB5B5" />
