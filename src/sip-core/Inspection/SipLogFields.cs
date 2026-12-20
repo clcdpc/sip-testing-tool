@@ -144,20 +144,22 @@ public static partial class SipLogFields
 
         while (fieldStart + 2 <= message.Length && fieldStart <= index)
         {
-            var identifiedFixedField = SipFixedFields.FindIdentified(message, fieldStart, index, lineStart + 4);
-            if (identifiedFixedField != null)
+            var fieldEnd = VariableFieldEnd(message, fieldStart);
+            if (index < fieldEnd)
             {
-                return identifiedFixedField;
-            }
-            if (index < fieldStart + 2 && IsFieldIdentifier(message.Slice(fieldStart, 2)))
-            {
+                if (!IsFieldIdentifier(message.Slice(fieldStart, 2))) { return null; }
+                var fixedValue = SipFixedFields.FindIdentified(message, fieldStart, fieldEnd, index, lineStart + 4);
+                if (fixedValue != null) { return fixedValue; }
+
                 var identifier = message.Slice(fieldStart, 2).ToString();
-                var end = VariableFieldEnd(message, fieldStart);
-                var detail = ReadVariableDetail(message[..2].ToString(), identifier, message.Slice(fieldStart + 2, end - fieldStart - 2).ToString(), fieldStart);
-                return new SipLogField(lineStart + 4 + fieldStart, identifier, VariableHelp(detail));
+                var detail = ReadVariableDetail(message[..2].ToString(), identifier, message[(fieldStart + 2)..fieldEnd].ToString(), fieldStart);
+                // Keep identifier help for incomplete fixed values without guessing their range.
+                var length = detail.State == SipLogValueState.Invalid ? 2 : detail.Length;
+                return index < fieldStart + length
+                    ? new SipLogField(lineStart + 4 + fieldStart, identifier, VariableHelp(detail), length)
+                    : null;
             }
 
-            var fieldEnd = VariableFieldEnd(message, fieldStart);
             fieldStart = fieldEnd < message.Length && message[fieldEnd] == '|' ? fieldEnd + 1 : fieldEnd;
         }
         return null;

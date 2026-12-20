@@ -79,13 +79,13 @@ public sealed class MessageLogTests
         }
     }
 
-    [TestMethod(DisplayName = "Variable values and delimiters have no help")]
-    public void VariableValuesDelimitersAndBlankLinesHaveNoHelp()
+    [TestMethod(DisplayName = "Variable field help spans the value and stops at the delimiter")]
+    public void VariableValuesBelongToTheirFieldEvenWhenTheyContainIdentifiers()
     {
         const string transcript = "--> 93AOCNAOvalue AA AB AY0AZFACE|CO|AY0AZABCD\n\n<-- 941";
         var ranges = new[]
         {
-            (Offset: transcript.IndexOf("CN", StringComparison.Ordinal), Length: 2),
+            (Offset: transcript.IndexOf("CN", StringComparison.Ordinal), Length: "CNAOvalue AA AB AY0AZFACE".Length),
             (Offset: transcript.IndexOf("CO|", StringComparison.Ordinal), Length: 2),
             (Offset: transcript.LastIndexOf("AY", StringComparison.Ordinal), Length: 3),
             (Offset: transcript.LastIndexOf("AZ", StringComparison.Ordinal), Length: 6)
@@ -99,6 +99,13 @@ public sealed class MessageLogTests
             if (fixedValue)
             {
                 Assert.IsTrue(field.IsFixed);
+            }
+            else if (field != null)
+            {
+                var range = ranges.Single(range => index >= range.Offset && index < range.Offset + range.Length);
+                Assert.AreEqual(range.Offset, field.Offset);
+                Assert.AreEqual(range.Length, field.Length);
+                Assert.AreEqual(transcript.Substring(range.Offset, 2), field.Identifier);
             }
         }
         Assert.IsNull(SipLogFields.Find(transcript, -1));

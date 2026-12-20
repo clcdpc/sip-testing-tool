@@ -510,6 +510,38 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task WrappedFieldHoverSkipsTheGapAtTheEndOfTheRow() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            // Each word fits on a row, but the two words cannot fit together.
+            var word = new string('a', (int)(view.Bounds.Width * 0.65 / view.WideSpaceWidth));
+            model.AppendTransaction(new() { Message = "9300CNuser|", Response = $"941AF{word} {word}|" });
+            Layout(window);
+            var firstColumn = "<-- 941AF".Length + 1;
+            var first = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(2, firstColumn + 1), VisualYPosition.LineMiddle);
+            var second = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(2, firstColumn + word.Length + 2), VisualYPosition.LineMiddle);
+            Assert.IsTrue(second.Y > first.Y);
+            var gap = new Point(view.Bounds.Width - 8, first.Y);
+            window.MouseMove(view.TranslatePoint(first - view.ScrollOffset, window)!.Value);
+            var field = window.LogInspection.HoveredField;
+            Assert.AreEqual("AF", field?.Identifier);
+            window.MouseMove(view.TranslatePoint(gap - view.ScrollOffset, window)!.Value);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            window.MouseMove(view.TranslatePoint(second - view.ScrollOffset, window)!.Value);
+            Assert.AreEqual(field, window.LogInspection.HoveredField);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task NativeHoverClickAndMarginExpansionKeepRawTextIntact() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
@@ -522,18 +554,40 @@ public sealed partial class DesktopParityTests
             var log = window.FindControl<TextEditor>("MessageLog")!;
             var raw = log.Text;
             var view = log.TextArea.TextView;
-            Point At(int offset)
+            Point At(int offset, double fraction = 0.2)
             {
                 var location = log.Document.GetLocation(offset);
                 var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(location.Line, location.Column), VisualYPosition.LineMiddle);
-                return view.TranslatePoint(position - view.ScrollOffset + new Vector(1, 0), window)!.Value;
+                return view.TranslatePoint(position - view.ScrollOffset + new Vector(view.WideSpaceWidth * fraction, 0), window)!.Value;
             }
-            var institution = raw.IndexOf("AO145", StringComparison.Ordinal);
-            window.MouseMove(At(institution));
-            Assert.AreEqual("AO", window.LogInspection.HoveredField?.Identifier);
-            var tip = ToolTip.GetTip(log);
-            window.MouseMove(At(institution + 1));
-            Assert.AreSame(tip, ToolTip.GetTip(log), "Moving within an identifier should reuse its tooltip.");
+            foreach (var token in new[] { "AO145", "BHUSD" })
+            {
+                var start = raw.IndexOf(token, StringComparison.Ordinal);
+                window.MouseMove(At(start));
+                var field = window.LogInspection.HoveredField;
+                Assert.IsNotNull(field);
+                Assert.AreEqual(token[..2], field.Identifier);
+                Assert.AreEqual(start, field.Offset);
+                Assert.AreEqual(token.Length, field.Length);
+                var tip = ToolTip.GetTip(log);
+                window.MouseMove(At(start + 1));
+                Assert.AreSame(tip, ToolTip.GetTip(log), "Moving within an identifier should reuse its tooltip.");
+                var value = At(start + token.Length - 1, 0.75);
+                window.MouseMove(value);
+                Assert.AreEqual(field, window.LogInspection.HoveredField);
+                Assert.AreSame(tip, ToolTip.GetTip(log), "Moving over the value should reuse the identifier tooltip.");
+                SaveFrame(window, "hover-" + field.Identifier);
+                window.MouseDown(value, MouseButton.Left);
+                window.MouseUp(value, MouseButton.Left);
+                var delimiter = At(start + token.Length);
+                window.MouseMove(delimiter);
+                Assert.IsNull(window.LogInspection.HoveredField);
+                Assert.IsFalse(ToolTip.GetIsOpen(log));
+                Assert.AreEqual(field, window.LogInspection.PinnedField);
+                window.MouseDown(delimiter, MouseButton.Left);
+                window.MouseUp(delimiter, MouseButton.Left);
+                Assert.IsNull(window.LogInspection.PinnedField);
+            }
             var flag = log.Document.GetLineByNumber(2).Offset + 6;
             window.MouseMove(At(flag));
             window.MouseDown(At(flag), MouseButton.Left);

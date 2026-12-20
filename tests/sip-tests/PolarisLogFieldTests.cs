@@ -136,7 +136,8 @@ public sealed class PolarisLogFieldTests
         var help = SipLogFields.Find("<-- " + message, 4 + detail.Offset);
         StringAssert.Contains(help.Description, qualification);
         Assert.AreEqual(identifier, help.Identifier);
-        Assert.IsNull(SipLogFields.Find("<-- " + message, 6 + detail.Offset), "Variable field values retain their existing hover behavior.");
+        Assert.AreEqual(detail.Length, help.Length);
+        Assert.AreEqual(help, SipLogFields.Find("<-- " + message, 6 + detail.Offset));
     }
 
     [TestMethod(DisplayName = "Polaris 8.1 fields are only defined in documented reply contexts")]
@@ -253,7 +254,8 @@ public sealed class PolarisLogFieldTests
             var help = SipLogFields.Find("<-- " + message, entry.Offset + 4);
             StringAssert.Contains(help.Description, "Fine transaction ID: " + entry.Children[0].Value);
             StringAssert.Contains(help.Description, "Outstanding amount: " + entry.Children[1].Value);
-            Assert.IsNull(SipLogFields.Find("<-- " + message, entry.Offset + 6), "AV remains variable data in the raw transcript.");
+            Assert.AreEqual(entry.Length, help.Length);
+            Assert.AreEqual(help, SipLogFields.Find("<-- " + message, entry.Offset + 3 + entry.Length));
         }
     }
 

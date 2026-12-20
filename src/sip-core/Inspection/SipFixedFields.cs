@@ -288,35 +288,24 @@ internal static class SipFixedFields
         return null;
     }
 
-    public static SipLogField FindIdentified(ReadOnlySpan<char> message, int fieldStart, int index, int messageOffset)
+    public static SipLogField FindIdentified(ReadOnlySpan<char> message, int fieldStart, int fieldEnd, int index, int messageOffset)
     {
         var identifier = message.Slice(fieldStart, 2).ToString();
         if (identifier == "BX" && index >= fieldStart + 2)
         {
-            var end = message[fieldStart..].IndexOf('|');
-            var flagValues = message.Slice(fieldStart + 2, (end < 0 ? message.Length - fieldStart : end) - 2);
-            if (flagValues.Length >= supportedMessageNames.Length && index < fieldStart + 2 + flagValues.Length)
+            var flagValues = message[(fieldStart + 2)..fieldEnd];
+            if (flagValues.Length >= supportedMessageNames.Length)
             {
                 return DescribeFlag("Supported messages (BX)", "Y means supported; N means not supported.", supportedMessageNames, flagValues.ToString(),
                     index - fieldStart - 2, messageOffset, fieldStart + 2, 'N', reservedRemainder: false);
             }
         }
         var definition = GetIdentifiedDefinition(identifier, message[..2]);
-        if (index >= fieldStart + 20 || definition == null)
+        if (definition == null || fieldEnd - fieldStart != definition.Length + 2)
         {
             return null;
         }
-        var delimiter = message[fieldStart..].IndexOf('|');
-        var fieldEnd = delimiter < 0 ? message.Length : fieldStart + delimiter;
-        if (identifier == "AY" && fieldStart + 5 <= message.Length && message.Slice(fieldStart + 3, 2).SequenceEqual("AZ"))
-        {
-            fieldEnd = fieldStart + 3;
-        }
-        var length = definition.Length + 2;
-        if (fieldEnd - fieldStart != length || index >= fieldEnd)
-        {
-            return null;
-        }
+        var length = fieldEnd - fieldStart;
         var value = message.Slice(fieldStart + 2, definition.Length).ToString();
         return new SipLogField(messageOffset + fieldStart, identifier, identifier + " — " + Describe(definition, value, fieldStart, length), length, true);
     }

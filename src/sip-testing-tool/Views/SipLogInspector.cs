@@ -150,7 +150,7 @@ public sealed class SipLogInspector : IDisposable
         }
         if (pin)
         {
-            pinned = field?.IsFixed == true ? field : null;
+            pinned = field;
             RefreshTheme();
         }
         SetHover(field);
@@ -177,8 +177,15 @@ public sealed class SipLogInspector : IDisposable
 
     private int? PointerOffset(PointerEventArgs args)
     {
-        var position = editor.GetPositionFromPoint(args.GetPosition(editor));
-        return position.HasValue && document != null ? document.GetOffset(position.Value.Location) : null;
+        var view = editor.TextArea.TextView;
+        if (document == null || !view.VisualLinesValid) { return null; }
+        var point = args.GetPosition(view);
+        // Use the character under the pointer, even on the right half of its cell.
+        var position = view.GetPositionFloor(point + view.ScrollOffset);
+        if (!position.HasValue) { return null; }
+        var offset = document.GetOffset(position.Value.Location);
+        // A wrapped row's empty tail can map to the first character of the next row.
+        return offset < document.TextLength && Rects(view, offset, 1).Any(rect => rect.Contains(point)) ? offset : null;
     }
 
     private void PointerMoved(object? sender, PointerEventArgs args)
@@ -232,7 +239,7 @@ public sealed class SipLogInspector : IDisposable
     public void Draw(TextView textView, DrawingContext context)
     {
         if (!textView.VisualLinesValid) { return; }
-        var field = pinned ?? (hover?.IsFixed == true ? hover : null);
+        var field = pinned ?? hover;
         if (field == null || field.Offset + field.Length > (document?.TextLength ?? 0)) { return; }
         var dark = Application.Current?.ActualThemeVariant == ThemeVariant.Dark;
         var outline = new Pen(dark ? Brushes.LightSteelBlue : Brushes.SteelBlue, 1,
