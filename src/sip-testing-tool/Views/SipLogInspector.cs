@@ -161,7 +161,12 @@ public sealed class SipLogInspector : IDisposable
         if (hover == field) { return; }
         hover = field;
         ToolTip.SetIsOpen(editor, false);
-        if (field != null)
+        if (field == null)
+        {
+            // Avalonia can reopen an attached tip when the pointer re-enters anywhere in the editor.
+            ToolTip.SetTip(editor, null);
+        }
+        else
         {
             ToolTip.SetTip(editor, new TextBlock { Text = field.Description, MaxWidth = 520, TextWrapping = TextWrapping.Wrap });
             ToolTip.SetPlacement(editor, PlacementMode.Pointer);
@@ -270,7 +275,7 @@ public sealed class SipLogInspector : IDisposable
         editor.TextArea.TextView.ScrollOffsetChanged -= Scrolled;
         editor.TextArea.TextView.Layers.Remove(overlay);
         editor.TextArea.LeftMargins.Remove(margin);
-        ToolTip.SetIsOpen(editor, false);
+        SetHover(null);
     }
 
     // Keep outlines in their own layer so moving the pointer never rewrites or

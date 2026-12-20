@@ -474,6 +474,42 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task LogTooltipStaysClosedOverEmptySpace() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            model.AppendTransaction(new() { Message = "9300CNuser|", Response = "941" });
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            ToolTip.SetShowDelay(log, 0);
+            var view = log.TextArea.TextView;
+            var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(2, 5), VisualYPosition.LineMiddle);
+            var identifier = view.TranslatePoint(position - view.ScrollOffset + new Vector(1, 0), window)!.Value;
+            var pastEnd = identifier + new Vector(100, 0);
+            var below = identifier + new Vector(0, 2 * view.DefaultLineHeight);
+
+            window.MouseMove(identifier);
+            Assert.IsTrue(ToolTip.GetIsOpen(log));
+            window.MouseMove(pastEnd);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsFalse(ToolTip.GetIsOpen(log));
+
+            window.MouseMove(identifier);
+            Assert.IsTrue(ToolTip.GetIsOpen(log));
+            window.MouseMove(new Point(2, 2));
+            window.MouseMove(below);
+            Layout(window);
+            Assert.IsTrue(view.IsPointerOver);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsFalse(ToolTip.GetIsOpen(log));
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task NativeHoverClickAndMarginExpansionKeepRawTextIntact() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
