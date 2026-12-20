@@ -23,6 +23,8 @@ A valid lookup or a successful transaction can create a record for a new barcode
 
 Each profile starts with the same seed data and shares its own loans, payments, notices, and generated records across connections. Each can retain up to 1,024 new patrons and 1,024 new items. When a limit is reached, the server refuses requests that need another record of that type and continues to serve existing records. Press Ctrl+C to stop. Restarting restores the seed data with dates relative to startup and clears generated records.
 
+Both profiles ignore case by default for institution `AO` and branch codes in login `CP` and checkin `AP`. Replies use `DEMO`, `MAIN`, and `WILLOW`. With `--strict-auth`, enter these codes exactly as shown. Polaris authentication overrides always require exact spelling and case.
+
 Run `./sip-mock-server --strict-auth` (Windows `.\sip-mock-server.exe --strict-auth`) to require the demo SIP login and known barcodes on all enabled profiles. In strict mode, `AC` may be omitted or blank, or set to `desk`. Patron commands check the seeded PIN or password. Notice Update uses terminal authentication. In both modes, a successful Login is required for circulation and account requests. Seeded blocks, expired registrations, lost cards, and unavailable items still affect circulation after authentication succeeds.
 
 ## Command-line options

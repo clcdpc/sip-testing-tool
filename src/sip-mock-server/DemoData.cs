@@ -107,8 +107,6 @@ internal sealed class DemoData
             FormattableString.Invariant($"F {cutter} {volume}")) { Barcode = barcode };
     }
 
-    internal static bool IsBranch(string code) => code is MainBranch or Annex;
-
     internal static CirculationAction CheckInAction(string branch) => branch == MainBranch
         ? CirculationAction.CheckInMain : CirculationAction.CheckInWillow;
 }

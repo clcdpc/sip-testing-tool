@@ -48,7 +48,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             var now = LocalNow(clock);
             var date = now.DateTime.ToSipString();
             var terminalError = !terminal.LoggedIn ? "Log in to the mock server first."
-                : request["AO"] != DemoData.Institution ? "Unknown institution."
+                : !DemoData.Institution.Equals(request["AO"], IdentifierComparison) ? "Unknown institution."
                 : strictAuth && request["AC"] is not ("" or DemoData.TerminalPassword) ? "Incorrect terminal password." : null;
             var notice = Polaris && request.Code == "43";
             var usesPatron = notice || request.Code is "23" or "63" or "11" or "29" or "65" or "35" or "37";
@@ -115,16 +115,34 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         }
     }
 
+    private StringComparison IdentifierComparison => strictAuth ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    private bool TryResolveBranch(string code, string fallback, out string branch)
+    {
+        if (code == "")
+        {
+            branch = fallback;
+            return true;
+        }
+        if (DemoData.Annex.Equals(code, IdentifierComparison))
+        {
+            branch = DemoData.Annex;
+            return true;
+        }
+        branch = DemoData.MainBranch;
+        return DemoData.MainBranch.Equals(code, IdentifierComparison);
+    }
+
     private CommandReply Login(SipRequest request, TerminalSession terminal)
     {
         var location = request["CP"];
         var overridePin = Polaris && location is "AUTHENTICATE" or "AUTHENTICATE_INSENSITIVE";
+        var validBranch = TryResolveBranch(location, DemoData.MainBranch, out var branch);
         var validCredentials = strictAuth ? request["CN"] == DemoData.User && request["CO"] == DemoData.Password
             : request["CN"] != "" && request["CO"] != "";
-        var loggedIn = request.Header == "00" && validCredentials
-            && (location == "" || DemoData.IsBranch(location) || overridePin);
+        var loggedIn = request.Header == "00" && validCredentials && (validBranch || overridePin);
         terminal.LoggedIn = loggedIn;
-        terminal.Location = loggedIn && DemoData.IsBranch(location) ? location : DemoData.MainBranch;
+        terminal.Location = loggedIn && validBranch ? branch : DemoData.MainBranch;
         terminal.PinComparison = loggedIn && overridePin && location == "AUTHENTICATE_INSENSITIVE"
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var vendor = request["VP"].ToUpperInvariant();
@@ -336,13 +354,13 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     {
         var noBlock = request.Header[0] == 'Y';
         var effectiveDate = noBlock ? request.TransactionDate : now;
-        var location = request["AP"] == "" ? terminal.Location : request["AP"];
+        var validBranch = TryResolveBranch(request["AP"], terminal.Location, out var location);
         var action = DemoData.CheckInAction(location);
         var returned = request.OptionalDate!.Value;
         var loan = item?.Loan;
         error ??= request["BI"] == "Y" ? "Cancellation is unsupported. No circulation change was made."
             : request["BI"] is not ("" or "N") ? "Invalid cancellation flag."
-            : !DemoData.IsBranch(location) ? "Unknown return location."
+            : !validBranch ? "Unknown return location."
             : item is null ? "Unknown item." : item.Missing ? "Item is marked missing."
             : effectiveDate > now.AddMinutes(5) ? "Transaction date is in the future."
             : noBlock ? OfflineCirculationError(item, effectiveDate,
