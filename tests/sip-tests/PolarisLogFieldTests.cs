@@ -109,10 +109,12 @@ public sealed class PolarisLogFieldTests
     }
 
     [TestMethod(DisplayName = "Polaris extension help preserves exact wire values and message context")]
+    [DataRow("64", "DB", "0.00", "Patron credit balance", "EnvisionWare")]
     [DataRow("64", "DB", "-0025", "Patron credit balance", "EnvisionWare")]
     [DataRow("42", "DB", "0", "Patron credit balance", "omit")]
     [DataRow("64", "SI", "000123", "Internal patron ID", "EnvisionWare")]
     [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "outstanding")]
+    [DataRow("64", "FA", "1.23", "Accrued fines total", "outstanding")]
     [DataRow("64", "FA", "0.00", "Accrued fines total", "outstanding")]
     [DataRow("24", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("64", "PC", "000123", "Internal patron ID", "barcode")]
@@ -130,7 +132,7 @@ public sealed class PolarisLogFieldTests
         StringAssert.Contains(detail.Description, qualification);
         if (identifier is "FA" or "DB")
         {
-            StringAssert.Contains(detail.Description, "cents");
+            Assert.IsFalse(detail.Description.Contains("cents", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain("$", detail.Description);
         }
         Assert.AreEqual(value, detail.Value);

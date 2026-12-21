@@ -91,8 +91,8 @@ public sealed class PermissiveTests
             Assert.AreEqual(Reader, Field(details, "PB"));
             Assert.AreEqual(Field(status, "PC"), Field(details, "PC"));
             Assert.AreEqual(Field(details, "PC"), Field(details, "SI"));
-            Assert.AreEqual("0", Field(details, "DB"));
-            Assert.AreEqual("0", Field(details, "FA"));
+            Assert.AreEqual("0.00", Field(details, "DB"));
+            Assert.AreEqual("0.00", Field(details, "FA"));
             Assert.AreEqual("1992-03-12", Fields(details, "BC").Single().Meaning);
             Assert.AreEqual("20291020    235959", Field(details, "PX"));
             Assert.AreEqual("N", Field(details, "PY"));

@@ -479,7 +479,7 @@
                 "42"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed."
+            "description": "The patron's available credit balance. Polaris may omit it until the patron record is refreshed."
         },
         {
             "code": "DB",
@@ -487,7 +487,7 @@
                 "64"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
+            "description": "The patron's available credit balance. Polaris includes this field for EnvisionWare clients."
         },
         {
             "code": "DE",
@@ -501,7 +501,7 @@
                 "64"
             ],
             "name": "Accrued fines total (Polaris)",
-            "description": "The patron's total outstanding fines, expressed in cents."
+            "description": "The patron's total outstanding fines."
         },
         {
             "code": "PA",

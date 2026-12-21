@@ -191,7 +191,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         reply.Add("BH", Currency).Add("BV", Money(balance));
         if (Polaris)
         {
-            reply.Add("FA", Cents(balance)).Add("PC", patron!.Id).Add("PB", patron.Barcode);
+            reply.Add("FA", Money(balance)).Add("PC", patron!.Id).Add("PB", patron.Barcode);
         }
         if (info)
         {
@@ -242,7 +242,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             .Add("U3", "English").Add("U4", "YES Computer Access").Add("U5", "Email reminders");
         if (terminal.Vendor == "ENVISIONWARE")
         {
-            reply.Add("DB", Cents(patron.Credit)).Add("SI", patron.Id);
+            reply.Add("DB", Money(patron.Credit)).Add("SI", patron.Id);
         }
     }
 
@@ -654,7 +654,6 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string Magnetic(Item? item) => item?.Magnetic.ToY_N() ?? "U";
     private static bool ValidAcknowledgement(SipRequest request) => request["BO"] is "" or "N" or "Y";
     private static string Money(decimal amount) => amount.ToString("0.00", CultureInfo.InvariantCulture);
-    private static string Cents(decimal amount) => (amount * 100).ToString("0", CultureInfo.InvariantCulture);
     private static string Count(int count) => count.ToString("0000", CultureInfo.InvariantCulture);
 
     private static DateTimeOffset LocalNow(TimeProvider clock)

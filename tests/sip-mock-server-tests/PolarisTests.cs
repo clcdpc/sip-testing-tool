@@ -23,7 +23,7 @@ public sealed class PolarisTests
         Assert.AreEqual(PatronBarcode, Field(response, "AA"));
         Assert.AreEqual(PatronBarcode, Field(response, "PB"));
         Assert.AreEqual("42001", Field(response, "PC"));
-        Assert.AreEqual("2089", Field(response, "FA"));
+        Assert.AreEqual("20.89", Field(response, "FA"));
         Assert.AreEqual("1987-04-18", Fields(response, "BC").Single().Meaning);
         Assert.AreEqual("20271020    235959", Field(response, "PX"));
         Assert.AreEqual("N", Field(response, "PY"));
@@ -47,9 +47,9 @@ public sealed class PolarisTests
         if (vendor == "ENVISIONWARE")
         {
             Assert.AreEqual("42001", Field(response, "SI"));
-            Assert.AreEqual("0", Field(response, "DB"));
+            Assert.AreEqual("0.00", Field(response, "DB"));
             var credit = Reply(client.PatronInformation("10000000000005", "5678"), "64");
-            Assert.AreEqual("725", Field(credit, "DB"));
+            Assert.AreEqual("7.25", Field(credit, "DB"));
             Assert.AreEqual("0.00", Field(credit, "BV"));
         }
         else
@@ -170,7 +170,10 @@ public sealed class PolarisTests
         Reply(client.FeePaid(4, 0, 2.25m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38Y");
         var info = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
         Assert.AreEqual("18.64", Field(info, "BV"));
-        Assert.AreEqual("1864", Field(info, "FA"));
+        Assert.AreEqual("18.64", Field(info, "FA"));
         Assert.AreEqual("$2.75", Fields(info, "AV")[0].Children![1].Value);
+        var status = Reply(client.PatronStatus(PatronBarcode, "1234"), "24");
+        Assert.AreEqual("18.64", Field(status, "FA"));
+        Assert.IsEmpty(Fields(status, "DB"));
     }
 }

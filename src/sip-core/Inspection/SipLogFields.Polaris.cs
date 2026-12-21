@@ -12,8 +12,8 @@ public static partial class SipLogFields
     //   binary-derived reference: monetary units, processing gates and unproven
     //   business meanings remain qualified rather than inferred from tag names.
     // SIPService 8.1.7065.1 truncates FA to Int32 and emits DB as a signed
-    // integer (CreditBalance). Neither establishes a currency scale. The mock
-    // uses cents by convention. Polaris PAPI's decimal balances are a separate API.
+    // integer (CreditBalance). Live SIP responses also include decimal values.
+    // Preserve the wire text without assuming a currency scale.
     // EnvisionWare SI duplicates PC. Deposit responses can omit DB until patron
     // data is refreshed. TX was always 0, with no established result mapping.
     // Notice BK is copied verbatim, with no evidence of a generated notice ID.
@@ -25,7 +25,7 @@ public static partial class SipLogFields
         {
             var patronField = identifier switch
             {
-                "FA" => Field("Accrued fines total", "The patron's total outstanding fines, expressed in cents."),
+                "FA" => Field("Accrued fines total", "The patron's total outstanding fines."),
                 "PC" => Field("Internal patron ID", "The numeric ID Polaris assigns to the patron, separate from the barcode."),
                 "PB" => Field("Resolved patron barcode", "The patron's barcode, even when they signed in with a username."),
                 _ => null
@@ -35,8 +35,8 @@ public static partial class SipLogFields
         if (identifier == "DB" && messageId is "42" or "64")
         {
             return Field("Patron credit balance", messageId == "64"
-                ? "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
-                : "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed.");
+                ? "The patron's available credit balance. Polaris includes this field for EnvisionWare clients."
+                : "The patron's available credit balance. Polaris may omit it until the patron record is refreshed.");
         }
         if (identifier == "SI" && messageId == "64")
         {
