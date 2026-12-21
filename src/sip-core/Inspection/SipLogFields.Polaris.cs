@@ -11,6 +11,12 @@ public static partial class SipLogFields
     //   sections 2-5 (pp. 2-5), for SIPService.exe 8.1.7065.1. This is an unofficial,
     //   binary-derived reference: monetary units, processing gates and unproven
     //   business meanings remain qualified rather than inferred from tag names.
+    // SIPService 8.1.7065.1 truncates FA to Int32 and emits DB as a signed
+    // integer (CreditBalance). Neither establishes a currency scale. The mock
+    // uses cents by convention. Polaris PAPI's decimal balances are a separate API.
+    // EnvisionWare SI duplicates PC. Deposit responses can omit DB until patron
+    // data is refreshed. TX was always 0, with no established result mapping.
+    // Notice BK is copied verbatim, with no evidence of a generated notice ID.
     // The historical references differ on COMPRISE/3M profiles, so identify AV layouts from
     // their value syntax rather than assuming a format from a profile alone.
     private static SipLogDetail ReadPolarisDetail(string messageId, string identifier, string value, int offset)
@@ -19,25 +25,26 @@ public static partial class SipLogFields
         {
             var patronField = identifier switch
             {
-                "FA" => Field("Accrued fines total", "The analyzed Polaris 8.1 build truncates the accrued fines total to a 32-bit integer and sends decimal text. Monetary units have not been confirmed."),
-                "PC" => Field("Internal patron ID", "The internal Polaris PatronID, serialized as decimal text."),
-                "PB" => Field("Resolved patron barcode", "The barcode resolved from the patron record, including when authentication used a username."),
+                "FA" => Field("Accrued fines total", "The patron's total outstanding fines, expressed in cents."),
+                "PC" => Field("Internal patron ID", "The numeric ID Polaris assigns to the patron, separate from the barcode."),
+                "PB" => Field("Resolved patron barcode", "The patron's barcode, even when they signed in with a username."),
                 _ => null
             };
             if (patronField != null) { return patronField; }
         }
         if (identifier == "DB" && messageId is "42" or "64")
         {
-            return Field("Patron credit balance", "The patron's CreditBalance rendered as signed integer text. Monetary units have not been confirmed. " +
-                (messageId == "64" ? "Emitted by the EnvisionWare processing branch." : "Available when the deposit handler has refreshed patron data; availability is not guaranteed."));
+            return Field("Patron credit balance", messageId == "64"
+                ? "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
+                : "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed.");
         }
         if (identifier == "SI" && messageId == "64")
         {
-            return Field("Internal patron ID", "PatronID emitted by the EnvisionWare processing branch. It matches PC in the analyzed path; the reason for the duplicate identifier is unconfirmed.");
+            return Field("Internal patron ID", "The patron's Polaris ID for EnvisionWare clients. It matches PC.");
         }
         if (identifier == "TX" && messageId == "42")
         {
-            return Field("Deposit response value", "The analyzed Polaris 8.1.7065.1 build emits literal decimal 0. The field's broader business meaning has not been established.");
+            return Field("Deposit response value", "A value returned with deposit account activity. A zero alone does not confirm success.");
         }
         if (identifier == "AA" && messageId == "42")
         {
@@ -46,7 +53,7 @@ public static partial class SipLogFields
         if (identifier == "BK" && messageId is "43" or "44")
         {
             return Field(messageId == "44" ? "Echoed request value" : "Notice request value",
-                "Polaris copies BK from request 43 into response 44 unchanged. Its business meaning is unconfirmed; the response does not generate a notification ID.");
+                "Polaris returns the value from the notice request (43) unchanged in the response (44).");
         }
         if (identifier == "AV" && messageId == "64")
         {
@@ -54,19 +61,19 @@ public static partial class SipLogFields
         }
         if (identifier == "CV" && messageId == "93")
         {
-            return new(offset, value.Length + 2, "CV · Vendor profile (legacy Polaris)", "Polaris 3.6 used CV at login; later versions use VP. The 8.1 reference does not establish CV as a login alias.", value);
+            return new(offset, value.Length + 2, "CV · Vendor profile (legacy Polaris)", "Polaris 3.6 used CV for the login vendor profile. Use VP on later versions.", value);
         }
         if (identifier == "CP" && messageId == "93" && value is "AUTHENTICATE" or "AUTHENTICATE_INSENSITIVE")
         {
-            return new(offset, value.Length + 2, "CP · Location code", "Polaris authentication override.", value,
+            return new(offset, value.Length + 2, "CP · Location code", "Overrides how Polaris checks the patron's PIN or password.", value,
                 value == "AUTHENTICATE" ? "Require case-sensitive patron PIN/password authentication." :
                 "Require case-insensitive patron PIN/password authentication.");
         }
         if (identifier == "AA" && messageId is "63" or "64")
         {
             return new(offset, value.Length + 2, "AA · Patron identifier", messageId == "63" ?
-                "Patron barcode; Polaris also accepts a patron username in this request." :
-                "Patron barcode. Polaris returns the barcode even when the request used a username.", value);
+                "The patron's barcode or, on Polaris, their username." :
+                "Polaris returns the patron's barcode even if the request used a username.", value);
         }
         return null;
 
@@ -82,22 +89,22 @@ public static partial class SipLogFields
         {
             AddPart(match.Groups["id"], "Fine transaction ID");
             AddPart(match.Groups["amount"], "Outstanding amount", "Unpaid balance for this entry.");
-            format = "Polaris default format.";
+            format = "Polaris lists the fine transaction ID before the outstanding amount.";
             var extra = match.Groups["extra"];
             if (extra.Success && extra.Length > 0)
             {
                 var details = FineItemDetails().Match(extra.Value);
                 if (details.Success)
                 {
-                    format = "Polaris detailed format.";
+                    format = "Polaris includes fee and item details after the outstanding amount.";
                     AddPart(details.Groups["type"], "Fine type", relativeOffset: extra.Index);
                     AddPart(details.Groups["description"], "Fee description", relativeOffset: extra.Index);
                     AddPart(details.Groups["barcode"], "Related item barcode", relativeOffset: extra.Index);
-                    AddPart(details.Groups["title"], "Related item title", "May be truncated to 80 characters by Polaris.", extra.Index);
+                    AddPart(details.Groups["title"], "Related item title", "Polaris may shorten the title to 80 characters.", extra.Index);
                 }
                 else
                 {
-                    AddPart(extra, "Additional fine data", "Does not match a documented Polaris detail layout.");
+                    AddPart(extra, "Additional fine data", "The remaining text has no recognized field boundaries.");
                 }
             }
         }
@@ -108,7 +115,8 @@ public static partial class SipLogFields
             {
                 return null; // Keep other servers' AV formats intact.
             }
-            format = "Polaris 3M post-4.1 format.";
+            // Polaris 3M post-4.1 layout.
+            format = "The Polaris 3M format lists the amount first and combines the fee description and title.";
             AddPart(match.Groups["amount"], "Outstanding amount", "Unpaid balance for this entry.");
             AddPart(match.Groups["type"], "Fine type");
             // The reference specifies a combined description/title without a

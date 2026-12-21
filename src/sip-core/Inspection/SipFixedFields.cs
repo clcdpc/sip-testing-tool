@@ -10,51 +10,53 @@ internal static class SipFixedFields
         public int HeaderLength { get; } = 2 + Fields.Sum(field => field.Length);
     }
 
-    private static readonly Definition transactionDate = new(18, "Transaction date/time", "When this SIP transaction took place. Format: YYYYMMDDZZZZHHMMSS.", DateValue);
+    private static readonly Definition transactionDate = new(18, "Transaction date/time", "When the transaction took place, in YYYYMMDDZZZZHHMMSS format. Four spaces in the time zone mean local time.", DateValue);
     private static readonly Definition dueDate = new(18, "No-block due date/time", "Due date assigned during offline operation. Eighteen spaces indicate no date was supplied.", DateValue);
     private static readonly Definition returnDate = new(18, "Return date/time", "When the item was returned, which may differ from the transaction time.", DateValue);
     private static readonly Definition language = new(3, "Language", "Language requested for screen messages and printed text.", value => Code(value,
         ["Unspecified", "English", "French", "German", "Italian", "Dutch", "Swedish", "Finnish", "Spanish", "Danish", "Portuguese", "Canadian French", "Norwegian", "Hebrew", "Japanese", "Russian", "Arabic", "Polish", "Greek", "Chinese", "Korean", "North American Spanish", "Tamil", "Malay", "United Kingdom", "Icelandic", "Belgian", "Taiwanese"]));
-    private static readonly Definition noBlock = Flag("No block", "Whether this reports a transaction already performed while the server was offline.", "Already completed offline; do not block the transaction.", "Normal online transaction.");
+    private static readonly Definition noBlock = Flag("No block", "Indicates whether the terminal already completed the transaction offline.", "Already completed offline. Do not block the transaction.", "Normal online transaction.");
     private static readonly Definition renewalPolicy = Flag("SC renewal policy", "Whether this terminal is configured to allow renewals.", "Renewals allowed.", "Renewals not allowed.");
     private static readonly Definition thirdParty = Flag("Third-party renewals allowed", "Whether someone other than the original borrower may renew the item.", "Third-party renewals allowed.", "Third-party renewals not allowed.");
-    private static readonly Definition ok = new(1, "OK", "Whether the requested action completed successfully. 1 = success; 0 = failure.", value => value switch { "1" => "Action completed successfully.", "0" => "Action failed or was refused.", _ => "Unrecognized result code." });
+    private static readonly Definition ok = new(1, "OK", "1 means the action succeeded. 0 means it failed or was refused.", value => value switch { "1" => "Action completed successfully.", "0" => "Action failed or was refused.", _ => "Unrecognized result code." });
     private static readonly Definition renewalOk = Flag("Renewal OK", "Whether this checkout is a renewal for the same patron.", "The item was already checked out to this patron.", "The item was not already checked out to this patron.");
     private static readonly Definition magneticMedia = Flag("Magnetic media", "Whether special handling is needed for magnetic media.", "Item is magnetic media.", "Item is not magnetic media.", "The server does not identify magnetic media.");
-    private static readonly Definition desensitize = Flag("Desensitize", "Whether the terminal should deactivate the item's security marker.", "Deactivate the security marker.", "Leave the security marker active.", "Security action unknown; treated as N.");
+    private static readonly Definition desensitize = Flag("Desensitize", "Whether the terminal should deactivate the item's security marker.", "Deactivate the security marker.", "Leave the security marker active.", "Treat an unknown security action as N.");
     private static readonly Definition resensitize = Flag("Resensitize", "Whether the terminal should reactivate the returned item's security marker.", "Reactivate the security marker.", "Do not reactivate the security marker.");
     private static readonly Definition alert = Flag("Alert", "Whether this return needs staff attention or an audible alert.", "Alert requested.", "No alert requested.");
-    private static readonly Definition patronStatus = new(14, "Patron status", "Y sets a restriction or condition; a space means it is not set.", FlagNames:
+    private static readonly Definition patronStatus = new(14, "Patron status", "Each Y marks a restriction or condition on the patron's account. A space means it is not set.", FlagNames:
         ["Borrowing privileges denied", "Renewal privileges denied", "Recall privileges denied", "Hold privileges denied", "Card reported lost", "Too many items checked out", "Too many overdue items", "Too many renewals", "Too many claims of items returned", "Too many lost items", "Excessive outstanding fines", "Excessive outstanding fees", "Overdue recall", "Too many billed items"]);
-    private static readonly Definition summary = new(10, "Summary", "Y requests detailed items; a space requests counts only. The last four positions are reserved.", FlagNames:
+    private static readonly Definition summary = new(10, "Summary", "Y requests item details for a category and a space requests only its count. The last four positions are reserved.", FlagNames:
         ["Hold items", "Overdue items", "Checked-out items", "Fine items", "Recall items", "Unavailable holds"]);
     private static readonly string[] supportedMessageNames =
         ["Patron status request", "Checkout", "Checkin", "Block patron", "SC/ACS status", "SC/ACS resend", "Login", "Patron information", "End patron session", "Fee paid", "Item information", "Item status update", "Patron enable", "Hold", "Renew", "Renew all"];
     private static readonly Definition feeType = new(2, "Fee type", "The type of fee being paid or charged.", value => Code(value,
         ["Other / unknown", "Administrative", "Damage", "Overdue", "Processing", "Rental", "Replacement", "Computer access", "Hold fee"], 1));
     private static readonly Definition paymentType = new(2, "Payment type", "How the patron paid the fee.", value => Code(value, ["Cash", "VISA", "Credit card"]));
-    private static readonly Definition currency = new(3, "Currency type", "Three-letter currency code for this payment, such as USD.");
-    private static readonly Definition protocolVersion = new(4, "Protocol version", "SIP protocol version in x.xx format, such as 2.00.");
+    private static readonly Definition currency = new(3, "Currency type", "The three-letter currency code for the amount.");
+    private static readonly Definition protocolVersion = new(4, "Protocol version", "The SIP version in x.xx format.");
     private static readonly Definition uidAlgorithm = new(1, "UID algorithm", "Encoding agreed with the server for the login user ID. The tool sends the entered value without encrypting it.", AlgorithmValue);
     private static readonly Definition pwdAlgorithm = new(1, "PWD algorithm", "Encoding agreed with the server for the login password. The tool sends the entered value without encrypting it.", AlgorithmValue);
     private static readonly Definition holdMode = new(1, "Hold mode", "The operation requested on the patron's hold.", value => value switch { "+" => "Add a hold.", "-" => "Delete a hold.", "*" => "Change a hold.", _ => "Unrecognized hold mode." });
-    private static readonly Definition polarisBirthDate = new(18, "Birth date (Polaris)", "Disclosure of the patron's birth date depends on server configuration.", value =>
+    private static readonly Definition polarisBirthDate = new(18, "Birth date (Polaris)", "Polaris returns the patron's birth date only if the server allows it.", value =>
         string.IsNullOrWhiteSpace(value) ? "No birth date supplied." : DateTime.TryParseExact(value[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "Unrecognized birth date.");
-    private static readonly Definition polarisExpiration = new(18, "Patron expiration date (Polaris)", "", DateValue);
+    private static readonly Definition polarisExpiration = new(18, "Patron expiration date (Polaris)", "When the patron's registration expires, in SIP date/time format.", DateValue);
+    // Polaris 8.1 compares local 23:59:59 with the expiration timestamp. Some patron
+    // states and EnvisionWare requests can bypass the check. Equality is unverified.
     private static readonly Definition polarisExpired = Flag("Patron expired (Polaris)",
-        "The analyzed Polaris 8.1 build compares local end of day (23:59:59) with the patron's expiration timestamp. Evaluation can be skipped for some patron states and in the EnvisionWare path; exact boundary behavior is unverified.",
-        "Expiration flag set: local end of day is later than expiration when evaluated.",
-        "Expiration flag clear; the calculation may have been skipped, so N does not establish that registration is current.");
-    private static readonly Definition polarisAlert = new(2, "Checkin alert type (Polaris)", "", value => value switch
+        "Polaris checks whether the patron's registration has expired as of the end of the local day (23:59:59).",
+        "The patron's registration has expired.",
+        "Registration had not expired at the time of the check, or Polaris skipped the check.");
+    private static readonly Definition polarisAlert = new(2, "Checkin alert type (Polaris)", "Indicates how to route a returned item. Two spaces mean no alert.", value => value switch
     {
-        "  " => "Normal checkin; no alert.",
+        "  " => "Normal checkin with no alert.",
         "00" => "Unknown alert.",
         "01" => "Hold for another library.",
         "02" => "Hold for this library.",
         "04" => "Send to another library.",
-        "03" => "Hold for interlibrary loan; listed as unused in the Polaris reference.",
-        "99" => "Other alert; listed as unused in the Polaris reference.",
+        "03" => "Hold for interlibrary loan (normally unused).",
+        "99" => "Other alert (normally unused).",
         _ => "Unrecognized Polaris alert type."
     });
 
@@ -89,21 +91,21 @@ internal static class SipFixedFields
         // Only these response headers are established by the supplied 8.1 reference.
         // Request 41's positional layout and response 44's result-code meanings remain unknown.
         ["42"] = new("Deposit-account activity response (Polaris)",
-            Flag("Deposit result (Polaris)", "One-character Y/N result in Polaris response 42. Exact success/failure conditions are unverified.", "Result flag set (Y).", "Result flag clear (N).")),
+            Flag("Deposit result (Polaris)", "The Y/N flag for deposit account activity. Check the account before assuming the transaction succeeded.", "Result flag set (Y).", "Result flag clear (N).")),
         ["43"] = new("Notice update (extension)",
-            new(2, "Delivery status", "Delivery result in this tool's server-specific Notice update command.", value => Code(value, ["Unsuccessful delivery", "Successful delivery", "Intercepted / rejected"])),
+            new(2, "Delivery status", "The outcome of the notice delivery attempt.", value => Code(value, ["Unsuccessful delivery", "Successful delivery", "Intercepted / rejected"])),
             transactionDate, new(18, "Delivery date/time", "When the notice was delivered or delivery was attempted.", DateValue),
-            new(3, "Delivery medium", "How this server-specific notice was delivered.", value => Code(value, ["Any / unknown", "Mail", "Phone", "Fax", "Email", "SMS"])),
-            new(3, "Notice type", "The category of this server-specific notice.", value => Code(value, ["Any / unknown", "Overdue", "Recall", "Hold", "Fine / billing"]))),
+            new(3, "Delivery medium", "The channel used to send the notice.", value => Code(value, ["Any / unknown", "Mail", "Phone", "Fax", "Email", "SMS"])),
+            new(3, "Notice type", "The reason for sending the notice.", value => Code(value, ["Any / unknown", "Overdue", "Recall", "Hold", "Fine / billing"]))),
         ["44"] = new("Notice update response (Polaris)",
-            new Definition(1, "Notice result (Polaris)", "One-character result in Polaris response 44. Its code meanings have not been established by the supplied 8.1 reference.")),
+            new Definition(1, "Notice result (Polaris)", "The result code for the notice update. Check the server's documentation to interpret it.")),
         ["63"] = new("Patron information", language, transactionDate, summary),
         ["64"] = new("Patron information response", patronStatus, language, transactionDate,
             Count("Hold items count"), Count("Overdue items count"), Count("Charged items count"), Count("Fine items count"), Count("Recall items count"), Count("Unavailable holds count")),
         ["65"] = new("Renew all", transactionDate),
         ["66"] = new("Renew all response", ok, Count("Renewed count"), Count("Unrenewed count"), transactionDate),
         ["93"] = new("Login", uidAlgorithm, pwdAlgorithm),
-        ["94"] = new("Login response", new Definition(1, "Login OK", "Whether the server accepted the login. 1 = accepted; 0 = rejected.", value => value switch { "1" => "Login accepted.", "0" => "Login rejected.", _ => "Unrecognized login result." })),
+        ["94"] = new("Login response", new Definition(1, "Login OK", "1 means the server accepted the login. 0 means it rejected the login.", value => value switch { "1" => "Login accepted.", "0" => "Login rejected.", _ => "Unrecognized login result." })),
         ["96"] = new("Request SC resend"),
         ["97"] = new("Request ACS resend"),
         ["98"] = new("ACS status",
@@ -113,7 +115,7 @@ internal static class SipFixedFields
             Flag("ACS renewal policy", "Whether the server permits the terminal to process renewals.", "Renewals allowed.", "Renewals not allowed."),
             Flag("Status update OK", "Whether the terminal may update patron status.", "Status updates allowed.", "Status updates not allowed."),
             Flag("Offline OK", "Whether the server supports the terminal's offline transactions.", "Offline operation supported.", "Offline operation not supported."),
-            new(3, "Timeout period", "Wait before aborting a transaction, in tenths of a second. 000 = offline; 999 = unknown.", value => value switch
+            new(3, "Timeout period", "How long to wait before giving up, in tenths of a second. 000 means offline and 999 means unknown.", value => value switch
             {
                 "000" => "Server offline.",
                 "999" => "Timeout unknown.",
@@ -132,14 +134,14 @@ internal static class SipFixedFields
         ["AY"] = new(1, "Sequence number", "A digit from 0 to 9 used to match messages for SIP error detection.", value => char.IsAsciiDigit(value[0]) ? "Sequence " + value + "." : "Unrecognized sequence digit."),
         ["AZ"] = new(4, "Checksum", "Four hexadecimal digits used to detect transmission errors.", value => value.All(Uri.IsHexDigit) ? "Hexadecimal checksum: " + value + "." : "Unrecognized checksum; expected four hexadecimal digits."),
         ["BH"] = currency,
-        ["BI"] = Flag("Cancel", "Whether this cancels the earlier transaction.", "Cancellation requested.", "No cancellation requested."),
+        ["BI"] = Flag("Cancel", "Indicates whether the terminal requests cancellation of an earlier transaction.", "Cancellation requested.", "No cancellation requested."),
         ["BL"] = Flag("Valid patron", "Whether the library system recognizes the patron.", "Patron recognized.", "Patron not recognized."),
         ["BO"] = Flag("Fee acknowledged", "Whether the patron accepts the transaction's fee.", "Fee acknowledged.", "Fee not acknowledged."),
         ["BT"] = feeType,
         ["BW"] = new(18, "Expiration date/time", "When the hold expires.", DateValue),
         ["BY"] = new(1, "Hold type", "Whether the hold applies to a title or a particular copy.", value => Code(value, ["Other", "Any copy of the title", "A specific copy", "Any copy at one branch or location"], 1)),
         ["BZ"] = new(4, "Hold items limit", "Maximum number of holds allowed for this patron."),
-        ["CA"] = new(4, "Overdue items limit", "The patron's permitted overdue-item limit."),
+        ["CA"] = new(4, "Overdue items limit", "The maximum number of overdue items allowed for this patron."),
         ["CB"] = new(4, "Charged items limit", "Maximum number of items the patron may have checked out."),
         ["CI"] = Flag("Security inhibit", "Whether the terminal should leave the item's security state unchanged.", "Leave the security state unchanged.", "Normal security handling."),
         ["CJ"] = new(18, "Recall date/time", "When the recall was issued.", DateValue),
@@ -183,7 +185,7 @@ internal static class SipFixedFields
     {
         if (identifier == "BX")
         {
-            return ReadFlagDetail("BX · Supported messages", "Y means supported; N means not supported.", supportedMessageNames,
+            return ReadFlagDetail("BX · Supported messages", "Each position identifies a command and response pair. Y means supported and N means unsupported.", supportedMessageNames,
                 value, offset, 2, 'N', reservedRemainder: false);
         }
         var definition = GetIdentifiedDefinition(identifier, messageId);
@@ -296,7 +298,7 @@ internal static class SipFixedFields
             var flagValues = message[(fieldStart + 2)..fieldEnd];
             if (flagValues.Length >= supportedMessageNames.Length)
             {
-                return DescribeFlag("Supported messages (BX)", "Y means supported; N means not supported.", supportedMessageNames, flagValues.ToString(),
+                return DescribeFlag("Supported messages (BX)", "Each position identifies a command and response pair. Y means supported and N means unsupported.", supportedMessageNames, flagValues.ToString(),
                     index - fieldStart - 2, messageOffset, fieldStart + 2, 'N', reservedRemainder: false);
             }
         }
@@ -329,7 +331,7 @@ internal static class SipFixedFields
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var code) && code >= firstCode && code - firstCode < labels.Length
             ? labels[code - firstCode] + "." : "Unrecognized or server-specific code.";
 
-    private static string AlgorithmValue(string value) => value == "0" ? "Plain text; no encryption." : "Server-specific encoding identifier; no encryption is performed by the tool.";
+    private static string AlgorithmValue(string value) => value == "0" ? "Plain text without encryption." : "Server-specific encoding. The tool sends the value without encryption.";
 
     private static string DateValue(string value)
     {

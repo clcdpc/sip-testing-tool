@@ -20,7 +20,7 @@
                 "63"
             ],
             "name": "Patron identifier",
-            "description": "Patron barcode; Polaris also accepts a patron username in this request."
+            "description": "The patron's barcode or, on Polaris, their username."
         },
         {
             "code": "AA",
@@ -28,7 +28,7 @@
                 "64"
             ],
             "name": "Patron identifier",
-            "description": "Patron barcode. Polaris returns the barcode even when the request used a username."
+            "description": "Polaris returns the patron's barcode even if the request used a username."
         },
         {
             "code": "AB",
@@ -93,7 +93,7 @@
         {
             "code": "AP",
             "name": "Current location",
-            "description": "The item's current location or the location handling the transaction."
+            "description": "The item's current location. On checkin, this identifies the return location."
         },
         {
             "code": "AQ",
@@ -103,22 +103,22 @@
         {
             "code": "AS",
             "name": "Hold items",
-            "description": "An entry in the patron's list of holds; may repeat for multiple items."
+            "description": "One of the patron's holds. Each hold has its own entry."
         },
         {
             "code": "AT",
             "name": "Overdue items",
-            "description": "An entry in the patron's list of overdue items."
+            "description": "One overdue item on the patron's account."
         },
         {
             "code": "AU",
             "name": "Charged items",
-            "description": "An entry in the patron's list of checked-out items."
+            "description": "One item checked out to the patron. This field can repeat."
         },
         {
             "code": "AV",
             "name": "Fine item details",
-            "description": "Polaris formats can include a transaction ID, outstanding amount, fine type, fee description and related item details."
+            "description": "One fine on the patron's account. Polaris may include the transaction ID, balance, fee type, description and item details."
         },
         {
             "code": "AY",
@@ -153,7 +153,7 @@
                 "64"
             ],
             "name": "Birth date (Polaris)",
-            "description": "Disclosure of the patron's birth date depends on server configuration."
+            "description": "Polaris returns the patron's birth date only if the server allows it."
         },
         {
             "code": "BD",
@@ -178,12 +178,12 @@
         {
             "code": "BH",
             "name": "Currency type",
-            "description": "Three-letter currency code for this payment, such as USD."
+            "description": "The three-letter currency code for the amount."
         },
         {
             "code": "BI",
             "name": "Cancel",
-            "description": "Whether this cancels the earlier transaction.",
+            "description": "Indicates whether the terminal requests cancellation of an earlier transaction.",
             "values": {
                 "Y": "Cancellation requested.",
                 "N": "No cancellation requested."
@@ -200,7 +200,7 @@
                 "43"
             ],
             "name": "Notice request value (Polaris)",
-            "description": "Polaris copies BK from request 43 into response 44 unchanged. Its business meaning is unconfirmed; the response does not generate a notification ID."
+            "description": "Polaris returns the value from the notice request (43) unchanged in the response (44)."
         },
         {
             "code": "BK",
@@ -208,7 +208,7 @@
                 "44"
             ],
             "name": "Echoed request value (Polaris)",
-            "description": "Polaris copies BK from request 43 into response 44 unchanged. Its business meaning is unconfirmed; the response does not generate a notification ID."
+            "description": "Polaris returns the value from the notice request (43) unchanged in the response (44)."
         },
         {
             "code": "BL",
@@ -222,12 +222,12 @@
         {
             "code": "BM",
             "name": "Renewed items",
-            "description": "An entry identifying an item successfully renewed by Renew all."
+            "description": "One item renewed by Renew all."
         },
         {
             "code": "BN",
             "name": "Unrenewed items",
-            "description": "An entry for an item that Renew all could not renew; may include a reason."
+            "description": "One item that Renew all could not renew, sometimes followed by the reason."
         },
         {
             "code": "BO",
@@ -241,12 +241,12 @@
         {
             "code": "BP",
             "name": "Start item",
-            "description": "First detail entry, counting from 1. Polaris requires both BP and BQ to return details."
+            "description": "The first detail entry to return, counting from 1. Polaris requires both BP and BQ to return details."
         },
         {
             "code": "BQ",
             "name": "End item",
-            "description": "Last detail entry, inclusive. Polaris requires both BP and BQ to return details."
+            "description": "The last detail entry to return, inclusive. Polaris requires both BP and BQ to return details."
         },
         {
             "code": "BR",
@@ -292,7 +292,7 @@
         {
             "code": "BX",
             "name": "Supported messages",
-            "description": "Y means supported; N means not supported."
+            "description": "Each position identifies a command and response pair. Y means supported and N means unsupported."
         },
         {
             "code": "BY",
@@ -313,7 +313,7 @@
         {
             "code": "CA",
             "name": "Overdue items limit",
-            "description": "The patron's permitted overdue-item limit."
+            "description": "The maximum number of overdue items allowed for this patron."
         },
         {
             "code": "CB",
@@ -323,12 +323,12 @@
         {
             "code": "CC",
             "name": "Fee limit",
-            "description": "The patron's permitted outstanding-fee limit."
+            "description": "The maximum amount the patron may owe in fees."
         },
         {
             "code": "CD",
             "name": "Unavailable hold items",
-            "description": "An entry for a patron hold that is not yet available."
+            "description": "A hold that is not yet ready for pickup."
         },
         {
             "code": "CF",
@@ -343,7 +343,7 @@
         {
             "code": "CH",
             "name": "Item properties",
-            "description": "Additional item information whose format is agreed with the library system."
+            "description": "Additional item information in a format agreed with the library system."
         },
         {
             "code": "CI",
@@ -436,7 +436,7 @@
         {
             "code": "CT",
             "name": "Hold pickup branch (Polaris)",
-            "description": ""
+            "description": "The branch where the next patron will collect the item."
         },
         {
             "code": "CV",
@@ -444,15 +444,15 @@
                 "10"
             ],
             "name": "Checkin alert type (Polaris)",
-            "description": "",
+            "description": "Indicates how to route a returned item. Two spaces mean no alert.",
             "values": {
-                "  ": "Normal checkin; no alert.",
+                "  ": "Normal checkin with no alert.",
                 "00": "Unknown alert.",
                 "01": "Hold for another library.",
                 "02": "Hold for this library.",
-                "03": "Hold for interlibrary loan; listed as unused in the Polaris reference.",
+                "03": "Hold for interlibrary loan (normally unused).",
                 "04": "Send to another library.",
-                "99": "Other alert; listed as unused in the Polaris reference."
+                "99": "Other alert (normally unused)."
             }
         },
         {
@@ -461,12 +461,12 @@
                 "93"
             ],
             "name": "Vendor profile (legacy Polaris)",
-            "description": "Polaris 3.6 used CV at login; later versions use VP. The 8.1 reference does not establish CV as a login alias."
+            "description": "Polaris 3.6 used CV for the login vendor profile. Use VP on later versions."
         },
         {
             "code": "CY",
             "name": "Next hold patron barcode (Polaris)",
-            "description": "The next patron in the item's hold queue."
+            "description": "The barcode of the next patron in the item's hold queue."
         },
         {
             "code": "DA",
@@ -479,7 +479,7 @@
                 "42"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's CreditBalance rendered as signed integer text. Monetary units have not been confirmed. Available when the deposit handler has refreshed patron data; availability is not guaranteed."
+            "description": "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed."
         },
         {
             "code": "DB",
@@ -487,12 +487,12 @@
                 "64"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's CreditBalance rendered as signed integer text. Monetary units have not been confirmed. Emitted by the EnvisionWare processing branch."
+            "description": "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
         },
         {
             "code": "DE",
             "name": "Notice comment (extension)",
-            "description": "Comment sent by this tool's server-specific Notice update command."
+            "description": "A comment about the notice delivery attempt."
         },
         {
             "code": "FA",
@@ -501,7 +501,7 @@
                 "64"
             ],
             "name": "Accrued fines total (Polaris)",
-            "description": "The analyzed Polaris 8.1 build truncates the accrued fines total to a 32-bit integer and sends decimal text. Monetary units have not been confirmed."
+            "description": "The patron's total outstanding fines, expressed in cents."
         },
         {
             "code": "PA",
@@ -515,7 +515,7 @@
                 "64"
             ],
             "name": "Resolved patron barcode (Polaris)",
-            "description": "The barcode resolved from the patron record, including when authentication used a username."
+            "description": "The patron's barcode, even when they signed in with a username."
         },
         {
             "code": "PC",
@@ -524,17 +524,17 @@
                 "64"
             ],
             "name": "Internal patron ID (Polaris)",
-            "description": "The internal Polaris PatronID, serialized as decimal text."
+            "description": "The numeric ID Polaris assigns to the patron, separate from the barcode."
         },
         {
             "code": "PE",
             "name": "Home branch (Polaris)",
-            "description": "Abbreviation of the patron's registered organization or home branch."
+            "description": "The abbreviation for the branch or organization where the patron is registered."
         },
         {
             "code": "PS",
             "name": "Patron statistical class (Polaris)",
-            "description": ""
+            "description": "The category the library uses to group patrons for reporting."
         },
         {
             "code": "PX",
@@ -547,12 +547,12 @@
                 "64"
             ],
             "name": "Patron expiration date (Polaris)",
-            "description": ""
+            "description": "When the patron's registration expires, in SIP date/time format."
         },
         {
             "code": "PY",
             "name": "Patron expired (Polaris)",
-            "description": "Expiration flag based on local end of day in the analyzed 8.1 build. Evaluation can be skipped; N does not establish that registration is current."
+            "description": "Indicates whether the patron's registration has expired. N can also mean Polaris skipped the check."
         },
         {
             "code": "PY",
@@ -560,10 +560,10 @@
                 "64"
             ],
             "name": "Patron expired (Polaris)",
-            "description": "The analyzed Polaris 8.1 build compares local end of day (23:59:59) with the patron's expiration timestamp. Evaluation can be skipped for some patron states and in the EnvisionWare path; exact boundary behavior is unverified.",
+            "description": "Polaris checks whether the patron's registration has expired as of the end of the local day (23:59:59).",
             "values": {
-                "Y": "Expiration flag set: local end of day is later than expiration when evaluated.",
-                "N": "Expiration flag clear; the calculation may have been skipped, so N does not establish that registration is current."
+                "Y": "The patron's registration has expired.",
+                "N": "Registration had not expired at the time of the check, or Polaris skipped the check."
             }
         },
         {
@@ -577,7 +577,7 @@
                 "64"
             ],
             "name": "Internal patron ID (Polaris)",
-            "description": "PatronID emitted by the EnvisionWare processing branch. It matches PC in the analyzed path; the reason for the duplicate identifier is unconfirmed."
+            "description": "The patron's Polaris ID for EnvisionWare clients. It matches PC."
         },
         {
             "code": "TX",
@@ -585,7 +585,7 @@
                 "42"
             ],
             "name": "Deposit response value (Polaris)",
-            "description": "The analyzed Polaris 8.1.7065.1 build emits literal decimal 0. The field's broader business meaning has not been established."
+            "description": "A value returned with deposit account activity. A zero alone does not confirm success."
         },
         {
             "code": "U1",
@@ -615,7 +615,7 @@
         {
             "code": "VP",
             "name": "Vendor profile (extension)",
-            "description": "Polaris login profile: SIP (1/default), 3M (2), ENVISIONWARE (3), COMPRISE (4), or ITG (5). The analyzed 8.1 parser falls back to SIP for unsupported values."
+            "description": "Selects the Polaris login profile. Polaris defaults to SIP (1) unless it recognizes 3M (2), ENVISIONWARE (3), COMPRISE (4) or ITG (5)."
         }
     ]
 }

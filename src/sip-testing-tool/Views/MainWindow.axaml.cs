@@ -78,6 +78,7 @@ public partial class MainWindow : Window
             }
             InspectorDivider.IsVisible = MessageFields.IsVisible = expanded;
         };
+        MessageLog.Options.AllowScrollBelowDocument = false;
         MessageLog.Options.EnableEmailHyperlinks = false;
         MessageLog.TextArea.TextView.LineTransformers.Add(colorizer);
         DataContextChanged += (_, _) =>
@@ -138,7 +139,14 @@ public partial class MainWindow : Window
 
     private void ScrollLog()
     {
-        if (MessageLog.SearchPanel?.IsOpened != true) { MessageLog.ScrollToEnd(); }
+        if (MessageLog.SearchPanel?.IsOpened == true) { return; }
+
+        // ScrollTo measures the wrapped lines that fill the last viewport.
+        // ScrollToEnd alone uses estimated heights for offscreen messages.
+        var last = MessageLog.Document.GetLineByNumber(MessageLog.Document.LineCount);
+        MessageLog.ScrollTo(last.LineNumber, last.Length + 1, AvaloniaEdit.Rendering.VisualYPosition.LineBottom,
+            MessageLog.TextArea.TextView.Bounds.Height, 0);
+        MessageLog.ScrollToEnd();
     }
 
     private bool WindowActionsAvailable => !filePickerOpen && CanShowConfirmation;

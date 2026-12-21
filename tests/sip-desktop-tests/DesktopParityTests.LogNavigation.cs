@@ -13,6 +13,95 @@ namespace Clc.Sip.Desktop.Tests;
 public sealed partial class DesktopParityTests
 {
     [TestMethod]
+    public Task AppendedTransactionsFollowTheMeasuredEndOfTheLog() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var grid = window.FindControl<Grid>("LogContent")!;
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            const string request = "6300020261020    121500   Y      AODEMO|AA10000000000001|BP1|BQ50|";
+            const string header = "64              00020261020    121500000100000002000200000000AODEMO|AA10000000000001|AENora Vélin|";
+            const string fine = "AV2516100 $12.34 \"04 Overdue charge\" 20000000000002 A Cartographer of Rain|";
+            var wrapped = header + string.Concat(Enumerable.Repeat(fine, 6));
+            var tall = header + string.Concat(Enumerable.Repeat(fine, 80));
+
+            void Append(string response, string message = request)
+            {
+                model.AppendTransaction(new() { Message = message, Response = response });
+                Layout(window);
+                var last = view.VisualLines.Last();
+                var height = ((Avalonia.Controls.Primitives.IScrollable)view).Viewport.Height;
+                var bottom = last.VisualTop + last.Height;
+                var state = MessageLogState(log);
+                Assert.AreEqual(log.Document.LineCount, last.LastDocumentLine.LineNumber, state);
+                Assert.AreEqual(Math.Max(0, bottom - height), view.VerticalOffset, view.DefaultLineHeight / 4, state);
+                if (message == request && last.Height + view.DefaultLineHeight <= height)
+                {
+                    var sent = view.VisualLines.Single(line => line.FirstDocumentLine.LineNumber == log.Document.LineCount - 1);
+                    Assert.IsTrue(sent.VisualTop >= view.VerticalOffset - 1, state);
+                }
+            }
+
+            Assert.AreEqual(0, log.Document.TextLength);
+            Append("941", "9300CNdemo|COdemo|CPMAIN|");
+            Append(header);
+            Assert.AreEqual(0, view.VerticalOffset);
+            model.LogDocument.Insert(0, string.Concat(Enumerable.Repeat("--> " + request + "\n<-- " + header + "\n\n", 50)));
+            Layout(window);
+            Append(wrapped);
+            Append(tall);
+            log.ScrollToLine(40);
+            Layout(window);
+            var reviewing = view.VisualLines.First(line => line.FirstDocumentLine.Length > 0).FirstDocumentLine;
+            Assert.IsTrue(reviewing.LineNumber > 1);
+            window.LogInspection.ExpandMessageAtOffset(reviewing.Offset);
+            Layout(window);
+            Assert.IsTrue(view.VisualLines.Any(line => line.FirstDocumentLine == reviewing));
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            var inspected = table.Items[0];
+            foreach (var (width, details) in new[] { (window.MinWidth, 260), (1480d, 120), (window.MinWidth, 200) })
+            {
+                log.ScrollToHome();
+                window.Width = width;
+                grid.RowDefinitions[2].Height = new GridLength(details);
+                Layout(window);
+                Assert.AreEqual(0, view.VerticalOffset);
+                Append(header);
+                Append(header);
+                Append(wrapped);
+                Append("101YNN20261020    121500AODEMO|AB20000000000002|", "09N20261020    12150020261020    121500AODEMO|AB20000000000002|CH" + new string('x', 3000) + "|");
+                Append(tall);
+                Assert.IsTrue(panel.IsVisible && table.IsKeyboardFocusWithin);
+                Assert.AreSame(inspected, table.Items[0]);
+            }
+
+            log.ScrollToHome();
+            Layout(window);
+            log.Select(4, 2);
+            log.SearchPanel.Open();
+            Layout(window);
+            model.AppendTransaction(new() { Message = request, Response = wrapped });
+            Layout(window);
+            Assert.AreEqual(0, view.VerticalOffset);
+            log.SearchPanel.Close();
+            Append(header);
+            Assert.AreEqual("63", log.SelectedText);
+            model.ClearLogCommand.Execute(null);
+            Layout(window);
+            Assert.IsFalse(panel.IsVisible);
+            Append(wrapped);
+            Assert.AreEqual(0, view.VerticalOffset);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task DetailHoverRevealsAnOffscreenMatchAndReturnsToNormalLogHover() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
