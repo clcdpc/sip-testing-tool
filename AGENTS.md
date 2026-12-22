@@ -6,6 +6,14 @@ Before editing, read the request, linked issues, approved decisions, relevant do
 invariants and prohibited outcomes. For substantive or complex work, map criteria to evidence in a concise acceptance matrix.
 Resolve material ambiguity before affected work. Follow local conventions for routine decisions. Preserve unrelated user changes.
 
+Use relevant Superpowers skills when available, including `writing-plans` for complex work,
+`systematic-debugging` for defects, `test-driven-development` for behavioral changes, `requesting-code-review`
+for independent reviews and `verification-before-completion` before claiming success.
+
+Apply skills proportionately to the task. Preserve the approved scope, repository workflow and explicit user
+instructions. Avoid unnecessary planning documents, approval checkpoints, implementation agents and repeated
+review cycles. Optional tooling must not become a prerequisite for completing the work.
+
 Choose the smallest coherent solution. Preserve unrelated user-visible behavior. Follow [.editorconfig](.editorconfig)
 and [code style](README.md#code-style). Always use braces for control flow, even for one statement. Avoid speculative
 abstractions, needless infrastructure or compatibility layers and unrelated cleanup. Fix common causes across equivalent
