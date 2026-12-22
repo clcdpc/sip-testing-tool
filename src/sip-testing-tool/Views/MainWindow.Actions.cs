@@ -16,6 +16,7 @@ public partial class MainWindow
     private bool confirmationOpen;
     private int lastPanel = -1;
     private SearchPanel? configuredSearchPanel;
+    private bool returnToFindButton;
 
     private void ConfigureAdditionalActions(DesktopShortcuts shortcuts)
     {
@@ -26,7 +27,7 @@ public partial class MainWindow
         var clear = new AsyncRelayCommand(ClearLogAsync, () => WindowActionsAvailable && model != null);
         var reset = new AsyncRelayCommand(ResetOptionsAsync,
             () => WindowActionsAvailable && model?.ResetOptionsCommand.CanExecute(null) == true);
-        var find = new RelayCommand(OpenLogSearch, () => WindowActionsAvailable && CanFocusInput(MessageLog));
+        var find = new RelayCommand<bool?>(OpenLogSearch, _ => WindowActionsAvailable && CanFocusInput(MessageLog));
         var next = new RelayCommand(() => NavigateSearch(false), CanNavigateSearch);
         var previous = new RelayCommand(() => NavigateSearch(true), CanNavigateSearch);
         var inspect = new RelayCommand(() =>
@@ -70,6 +71,7 @@ public partial class MainWindow
         ConnectButton.Command = connect;
         LoginButton.Command = login;
         ClearLogButton.Command = clear;
+        FindLogButton.CommandParameter = true;
         FindLogButton.Command = find;
         CommandOptionsHost.ResetCommand = reset;
         SetActionTip(ConnectButton, "Connect / Reconnect", shortcuts.Connect);
@@ -147,7 +149,7 @@ public partial class MainWindow
         var panel = MessageLog.SearchPanel;
         if (panel == null || ReferenceEquals(panel, configuredSearchPanel)) { return; }
         configuredSearchPanel = panel;
-        LogSearchAccessibility.Attach(panel);
+        LogSearchAccessibility.Attach(panel, CloseLogSearch);
         // The window owns the application Find gesture. Remove the editor's Ctrl+F/H
         // aliases while retaining its search engine, buttons, and scoped navigation.
         foreach (var handler in MessageLog.TextArea.DefaultInputHandler.NestedInputHandlers.OfType<TextAreaInputHandler>())
@@ -178,20 +180,25 @@ public partial class MainWindow
         else { MessageLog.SearchPanel.FindNext(); }
     }
 
-    private void OpenLogSearch()
+    private void OpenLogSearch(bool? fromToolbar)
     {
         if (!WindowActionsAvailable || !CanFocusInput(MessageLog)) { return; }
         ConfigureLogSearch();
         var panel = MessageLog.SearchPanel;
+        if (!panel.IsOpened) { returnToFindButton = fromToolbar == true; }
         panel.IsReplaceMode = false;
         panel.Open();
         panel.ApplyTemplate();
         panel.Reactivate();
-        // A newly opened panel finishes its visual attachment on the dispatcher.
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (WindowActionsAvailable && panel.IsOpened) { panel.Reactivate(); }
-        }, DispatcherPriority.Input);
+        RefreshActionCommands();
+    }
+
+    private void CloseLogSearch()
+    {
+        if (!WindowActionsAvailable || MessageLog.SearchPanel?.IsOpened != true) { return; }
+        // AvaloniaEdit finishes Close by focusing the transcript synchronously.
+        MessageLog.SearchPanel.Close();
+        if (returnToFindButton) { FindLogButton.Focus(NavigationMethod.Tab); }
         RefreshActionCommands();
     }
 

@@ -24,6 +24,59 @@ public sealed partial class DesktopParityTests
         .Single(text => text.Name == "PART_MessageContent").Text!;
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public Task ToolbarFindRestoresVisibleFocusAndTabOrder(bool dark, bool populated) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
+        if (populated) { model.LogDocument.Text = SearchTranscript; }
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var find = window.FindControl<Button>("FindLogButton")!;
+            window.FindControl<GridSplitter>("CommandMessageDivider")!.Focus();
+            Press(window, Key.Tab);
+            Assert.IsTrue(find.IsFocused);
+            foreach (var closeButton in new[] { false, true })
+            {
+                Press(window, Key.Enter);
+                Layout(window);
+                Assert.IsTrue(SearchInput(log).IsFocused);
+                if (populated) { window.KeyTextInput("omega"); }
+                if (closeButton)
+                {
+                    Press(window, Key.F, ShortcutModifier);
+                    Layout(window);
+                    log.SearchPanel.GetVisualDescendants().OfType<Button>().Single(b => Peer(b).GetName() == "Close search").Focus();
+                    Press(window, Key.Enter);
+                }
+                else { Press(window, Key.Escape); }
+                Layout(window);
+                Assert.IsFalse(log.SearchPanel.IsOpened);
+                Assert.IsTrue(find.IsFocused && find.Classes.Contains(":focus-visible"));
+                if (populated) { Assert.AreEqual("omega", log.SelectedText); }
+                if (!closeButton && !populated) { SaveFrame(window, $"find-return-{dark}"); }
+                Press(window, Key.Tab);
+                Assert.IsTrue(window.FindControl<Button>("ClearLogButton")!.IsFocused);
+                Press(window, Key.Tab, RawInputModifiers.Shift);
+                Assert.IsTrue(find.IsFocused);
+            }
+            Press(window, Key.Enter);
+            var server = window.FindControl<TextBox>("ServerField")!;
+            server.Focus();
+            Layout(window);
+            Assert.IsTrue(server.IsFocused);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow("shortcut")]
     [DataRow("button")]
     [DataRow("menu")]
@@ -63,7 +116,7 @@ public sealed partial class DesktopParityTests
             Press(window, Key.Escape);
             Layout(window);
             Assert.IsFalse(log.SearchPanel.IsOpened);
-            Assert.IsTrue(log.TextArea.IsFocused);
+            Assert.IsTrue(activation == "button" ? window.FindControl<Button>("FindLogButton")!.IsFocused : log.TextArea.IsFocused);
             Assert.AreEqual("omega", log.SelectedText);
             Assert.AreEqual(baseRenderers, log.TextArea.TextView.BackgroundRenderers.Count);
             Assert.AreEqual(SipCommand.ItemInformation, model.SelectedCommand.Command);

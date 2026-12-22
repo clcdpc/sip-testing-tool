@@ -310,11 +310,7 @@ public partial class MainWindow : Window
             && MessageLog.SearchPanel?.IsOpened == true && MessageLog.IsKeyboardFocusWithin)
         {
             args.Handled = true;
-            if (WindowActionsAvailable)
-            {
-                MessageLog.SearchPanel.Close();
-                RefreshActionCommands();
-            }
+            CloseLogSearch();
             return;
         }
         if (!WindowActionsAvailable) { return; }
