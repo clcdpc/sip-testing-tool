@@ -149,7 +149,11 @@ public sealed class MessageFieldsPanel : UserControl
         AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
         var button = new Button
         {
-            Content = icon, Width = 28, MinHeight = 26, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0)
+            Content = icon,
+            Width = 28,
+            MinHeight = 26,
+            Padding = new Thickness(0),
+            Margin = new Thickness(4, 0, 0, 0)
         };
         AutomationProperties.SetName(button, name);
         ToolTip.SetTip(button, new TextBlock { Text = name });

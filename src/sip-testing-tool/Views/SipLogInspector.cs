@@ -224,10 +224,7 @@ public sealed class SipLogInspector : IDisposable
 
         // Share an edge with the triggering text row. Both surfaces live in the
         // same window, so crossing that edge needs neither a timer nor a focus change.
-        help = new ToolTip
-        {
-            Opacity = 1, MaxWidth = 520, Content = description
-        };
+        help = new ToolTip { Opacity = 1, MaxWidth = 520, Content = description };
         help.PointerExited += PointerExited;
         layer.Children.Add(help);
         var size = TopLevel.GetTopLevel(view)!.ClientSize;
