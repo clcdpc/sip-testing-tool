@@ -66,6 +66,13 @@ public sealed class DesktopWorkbenchTests
 
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
+    private sealed class LogLineCounter : DocumentColorizingTransformer
+    {
+        public int Count { get; private set; }
+
+        protected override void ColorizeLine(AvaloniaEdit.Document.DocumentLine line) => Count++;
+    }
+
     [TestMethod(DisplayName = "Conditional fields and long raw message history")]
     public Task CommandPanelsAndLongMessageHistoryRemainUsable() => ui.Dispatch(() =>
     {
@@ -92,7 +99,12 @@ public sealed class DesktopWorkbenchTests
             var server = window.FindControl<TextBox>("ServerField")!;
             server.Text = "edited.example.test";
             Assert.AreEqual("edited.example.test", model.Fields.Server);
-            for (var i = 0; i < 2000; i++)
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var formattedLines = new LogLineCounter();
+            view.LineTransformers.Add(formattedLines);
+            const int transactions = 2000;
+            for (var i = 0; i < transactions; i++)
             {
                 model.AppendTransaction(new()
                 {
@@ -101,7 +113,10 @@ public sealed class DesktopWorkbenchTests
                 });
             }
 
-            var log = window.FindControl<TextEditor>("MessageLog")!;
+            LayoutNow(window);
+            Assert.IsLessThan(transactions, formattedLines.Count, "A burst should not measure a new viewport for every append.");
+            Assert.AreEqual(3 * transactions - 1, model.LogDocument.LineCount);
+            Assert.AreEqual(model.LogDocument.LineCount, view.VisualLines.Last().LastDocumentLine.LineNumber);
             log.SelectAll();
             Assert.AreEqual(model.LogDocument.TextLength, log.SelectionLength);
             Assert.IsFalse(log.SelectedText.Contains('\r'), "Log formatting retained carriage returns.");
