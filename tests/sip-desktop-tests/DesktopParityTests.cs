@@ -458,7 +458,7 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual(pinned, window.LogInspection.PinnedField);
             Layout(window);
             Assert.AreEqual(raw, log.Text);
-            ToolTip.SetIsOpen(log, false);
+            window.LogInspection.DismissHelp();
             SaveFrame(window, dark ? "dark-message-fields" : "light-message-fields");
             log.Select(0, 3);
             Assert.IsNull(window.LogInspection.PinnedField);
@@ -469,6 +469,106 @@ public sealed partial class DesktopParityTests
             Assert.IsFalse(panel.IsVisible);
             model.ClearLogCommand.Execute(null);
             Assert.AreEqual(0, log.Document.TextLength);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    private static ToolTip? FieldHelp(Window window) => window.GetVisualDescendants().OfType<ToolTip>().SingleOrDefault();
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task FieldHelpDismissesFromFeeTypeAndAllowsPointerTravel(bool dark) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel { SelectedCommand = Choice(SipCommand.FeePaid) };
+        model.Preferences.DarkTheme = dark;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            model.AppendTransaction(new() { Message = "9300CNtest|AY1AZ1234", Response = response });
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var details = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            window.LogInspection.ExpandMessageAtOffset(log.Document.GetLineByNumber(2).Offset);
+            Layout(window);
+            var fee = Field<TextBox>(window, "FeeTypeField");
+            Assert.IsTrue(fee.Focus());
+            Point At(int line, int column)
+            {
+                var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(line, column), VisualYPosition.LineMiddle);
+                return view.TranslatePoint(position - view.ScrollOffset + new Vector(2, 0), window)!.Value;
+            }
+            var az = At(1, log.Text.IndexOf("AZ", StringComparison.Ordinal) + 1);
+            window.MouseMove(az);
+            Layout(window);
+            Assert.AreEqual("AZ", window.LogInspection.HoveredField?.Identifier);
+            Assert.IsNotNull(FieldHelp(window));
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseMove(az + new Vector(12, 0));
+            Layout(window);
+            Assert.IsNull(FieldHelp(window));
+            Assert.IsTrue(fee.IsFocused && details.IsVisible);
+            window.MouseMove(az - new Vector(12, 0));
+            Assert.AreEqual("AY", window.LogInspection.HoveredField?.Identifier);
+            foreach (var trigger in new[] { az, At(2, 7) })
+            {
+                window.MouseMove(trigger);
+                Layout(window);
+                var help = FieldHelp(window);
+                Assert.IsNotNull(help);
+                Assert.AreEqual(window.LogInspection.HoveredField!.Description, help.Content);
+                Assert.AreEqual(1d, help.Opacity);
+                SaveFrame(window, $"field-help-{dark}-{(trigger == az ? "short" : "flags")}");
+                var center = help.TranslatePoint(new Point(16, help.Bounds.Height / 2), window)!.Value;
+                var step = Math.Sign(center.Y - trigger.Y);
+                for (var y = trigger.Y; Math.Abs(center.Y - y) > 1; y += step)
+                {
+                    window.MouseMove(new Point(trigger.X, y));
+                    Assert.AreSame(help, FieldHelp(window));
+                }
+                Assert.IsTrue(help.IsPointerOver);
+                window.MouseMove(trigger);
+                Assert.AreSame(help, FieldHelp(window));
+                window.MouseMove(center);
+                Press(window, Key.Escape);
+                Layout(window);
+                Assert.IsNull(FieldHelp(window));
+                Assert.IsTrue(fee.IsFocused && details.IsVisible);
+                window.MouseMove(new Point(2, 2));
+                window.MouseMove(trigger);
+                Assert.IsNotNull(FieldHelp(window));
+            }
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            window.MouseMove(az);
+            Assert.IsNotNull(FieldHelp(window));
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(log.SearchPanel.IsOpened);
+            Assert.IsTrue(log.TextArea.IsFocused && details.IsVisible);
+            Assert.IsNull(FieldHelp(window));
+            Press(window, Key.J, ShortcutModifier);
+            window.MouseMove(At(2, 7));
+            Assert.IsNotNull(FieldHelp(window));
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(details.IsVisible);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseMove(az);
+            Assert.IsNotNull(FieldHelp(window));
+            model.LogDocument.Text = "--> 9300CNnew|";
+            Layout(window);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseMove(At(1, 9));
+            Assert.IsNotNull(FieldHelp(window));
+            model.ClearLogCommand.Execute(null);
+            Layout(window);
+            Assert.IsNull(FieldHelp(window));
+            Assert.IsFalse(details.IsVisible);
         }
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
@@ -484,7 +584,6 @@ public sealed partial class DesktopParityTests
             model.AppendTransaction(new() { Message = "9300CNuser|", Response = "941" });
             Layout(window);
             var log = window.FindControl<TextEditor>("MessageLog")!;
-            ToolTip.SetShowDelay(log, 0);
             var view = log.TextArea.TextView;
             var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(2, 5), VisualYPosition.LineMiddle);
             var identifier = view.TranslatePoint(position - view.ScrollOffset + new Vector(1, 0), window)!.Value;
@@ -492,19 +591,19 @@ public sealed partial class DesktopParityTests
             var below = identifier + new Vector(0, 2 * view.DefaultLineHeight);
 
             window.MouseMove(identifier);
-            Assert.IsTrue(ToolTip.GetIsOpen(log));
+            Assert.IsNotNull(FieldHelp(window));
             window.MouseMove(pastEnd);
             Assert.IsNull(window.LogInspection.HoveredField);
-            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            Assert.IsNull(FieldHelp(window));
 
             window.MouseMove(identifier);
-            Assert.IsTrue(ToolTip.GetIsOpen(log));
+            Assert.IsNotNull(FieldHelp(window));
             window.MouseMove(new Point(2, 2));
             window.MouseMove(below);
             Layout(window);
             Assert.IsTrue(view.IsPointerOver);
             Assert.IsNull(window.LogInspection.HoveredField);
-            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            Assert.IsNull(FieldHelp(window));
         }
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
@@ -534,7 +633,7 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual("AF", field?.Identifier);
             window.MouseMove(view.TranslatePoint(gap - view.ScrollOffset, window)!.Value);
             Assert.IsNull(window.LogInspection.HoveredField);
-            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            Assert.IsNull(FieldHelp(window));
             window.MouseMove(view.TranslatePoint(second - view.ScrollOffset, window)!.Value);
             Assert.AreEqual(field, window.LogInspection.HoveredField);
         }
@@ -569,20 +668,21 @@ public sealed partial class DesktopParityTests
                 Assert.AreEqual(token[..2], field.Identifier);
                 Assert.AreEqual(start, field.Offset);
                 Assert.AreEqual(token.Length, field.Length);
-                var tip = ToolTip.GetTip(log);
+                var tip = FieldHelp(window);
+                Assert.IsNotNull(tip);
                 window.MouseMove(At(start + 1));
-                Assert.AreSame(tip, ToolTip.GetTip(log), "Moving within an identifier should reuse its tooltip.");
+                Assert.AreSame(tip, FieldHelp(window), "Moving within an identifier should reuse its tooltip.");
                 var value = At(start + token.Length - 1, 0.75);
                 window.MouseMove(value);
                 Assert.AreEqual(field, window.LogInspection.HoveredField);
-                Assert.AreSame(tip, ToolTip.GetTip(log), "Moving over the value should reuse the identifier tooltip.");
+                Assert.AreSame(tip, FieldHelp(window), "Moving over the value should reuse the identifier tooltip.");
                 SaveFrame(window, "hover-" + field.Identifier);
                 window.MouseDown(value, MouseButton.Left);
                 window.MouseUp(value, MouseButton.Left);
                 var delimiter = At(start + token.Length);
                 window.MouseMove(delimiter);
                 Assert.IsNull(window.LogInspection.HoveredField);
-                Assert.IsFalse(ToolTip.GetIsOpen(log));
+                Assert.IsNull(FieldHelp(window));
                 Assert.AreEqual(field, window.LogInspection.PinnedField);
                 window.MouseDown(delimiter, MouseButton.Left);
                 window.MouseUp(delimiter, MouseButton.Left);

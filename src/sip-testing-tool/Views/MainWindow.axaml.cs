@@ -48,6 +48,14 @@ public partial class MainWindow : Window
             new FuncDataTemplate<Enum>((value, _) => new TextBlock { Text = Regex.Replace(value.ToString(), "(?<!^)([A-Z][a-z])", " $1") });
         AddHandler(KeyDownEvent, SessionKeyDown, RoutingStrategies.Tunnel);
         LogInspection = new SipLogInspector(MessageLog, MessageFields);
+        // Let menus, dropdowns and editors handle Escape before dismissing unrelated hover help.
+        KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None && WindowActionsAvailable && !MainMenu.IsOpen)
+            {
+                LogInspection.DismissHelp();
+            }
+        };
         LogInspection.FocusFallbackRequested += () => ClearLogButton.Focus(NavigationMethod.Tab);
         exportLogCommand = new AsyncRelayCommand(() => ExportLogAsync(), () => WindowActionsAvailable);
         ConfigureShortcuts(shortcuts);
@@ -56,6 +64,7 @@ public partial class MainWindow : Window
         // A key released in another window will not send KeyUp to this one.
         Deactivated += (_, _) =>
         {
+            LogInspection.DismissHelp();
             if (!confirmationOpen) { shortcutKeysDown.Clear(); }
         };
         PropertyChanged += (_, args) =>
@@ -306,12 +315,20 @@ public partial class MainWindow : Window
 
     private async void SessionKeyDown(object? sender, KeyEventArgs args)
     {
-        if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None
-            && MessageLog.SearchPanel?.IsOpened == true && MessageLog.IsKeyboardFocusWithin)
+        if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None)
         {
-            args.Handled = true;
-            CloseLogSearch();
-            return;
+            if (!WindowActionsAvailable) { args.Handled = true; return; }
+            if (MainMenu.IsOpen || MessageLog.ContextMenu?.IsOpen == true) { return; }
+            if (MessageFields.IsKeyboardFocusWithin || MessageLog.IsKeyboardFocusWithin) { LogInspection.DismissHelp(); }
+            if (MessageLog.IsKeyboardFocusWithin)
+            {
+                if (MessageLog.SearchPanel?.IsOpened == true)
+                {
+                    args.Handled = true;
+                    CloseLogSearch();
+                }
+                else { LogInspection.ClearPin(); }
+            }
         }
         if (!WindowActionsAvailable) { return; }
         if (args.Key != Key.Enter || args.KeyModifiers != KeyModifiers.None || args.Source is not Control source || source is Button) { return; }

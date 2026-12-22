@@ -3,7 +3,6 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
 using AvaloniaEdit;
@@ -21,6 +20,8 @@ public sealed class SipLogInspector : IDisposable
     private readonly InspectionLayer overlay;
     private TextDocument? document;
     private SipLogField? hover;
+    private SipLogField? dismissed;
+    private ToolTip? help;
     private bool previewingDetail;
     private SipLogField? pinned;
     private DocumentLine? expandedLine;
@@ -46,11 +47,11 @@ public sealed class SipLogInspector : IDisposable
         editor.TextArea.TextView.InsertLayer(overlay, KnownLayer.Text, LayerInsertionPosition.Above);
         editor.TextArea.TextView.VisualLinesChanged += GeometryChanged;
         editor.TextArea.TextView.ScrollOffsetChanged += Scrolled;
+        editor.TextArea.TextView.SizeChanged += ViewResized;
         editor.TextArea.TextView.PointerMoved += PointerMoved;
         editor.TextArea.TextView.PointerExited += PointerExited;
         editor.TextArea.TextView.PointerPressed += PointerPressed;
         editor.TextArea.SelectionChanged += SelectionChanged;
-        editor.AddHandler(InputElement.KeyDownEvent, EditorKeyDown, RoutingStrategies.Tunnel);
         editor.DocumentChanged += DocumentChanged;
         panel.CollapseRequested += Collapse;
         panel.DetailHovered += DetailHovered;
@@ -139,7 +140,7 @@ public sealed class SipLogInspector : IDisposable
             pinned = field;
             RefreshTheme();
         }
-        SetHover(field);
+        SetHover(field, triggerOffset: offset);
     }
 
     private string LineText(DocumentLine line)
@@ -194,24 +195,65 @@ public sealed class SipLogInspector : IDisposable
         SetHover(field, fromDetails: true);
     }
 
-    private void SetHover(SipLogField? field, bool fromDetails = false)
+    private void SetHover(SipLogField? field, bool fromDetails = false, int triggerOffset = -1)
     {
+        if (field != null && field == dismissed && !fromDetails) { return; }
+        dismissed = null;
         if (hover == field && previewingDetail == fromDetails) { return; }
         hover = field;
         previewingDetail = fromDetails;
-        ToolTip.SetIsOpen(editor, false);
-        if (field == null || fromDetails)
+        if (help != null)
         {
-            // Avalonia can reopen an attached tip when the pointer re-enters anywhere in the editor.
-            ToolTip.SetTip(editor, null);
+            help.PointerExited -= PointerExited;
+            (help.Parent as OverlayLayer)?.Children.Remove(help);
+            help = null;
         }
-        else
-        {
-            ToolTip.SetTip(editor, new TextBlock { Text = field.Description, MaxWidth = 520, TextWrapping = TextWrapping.Wrap });
-            ToolTip.SetPlacement(editor, PlacementMode.Pointer);
-            ToolTip.SetIsOpen(editor, true);
-        }
+        if (field != null && !fromDetails) { ShowHelp(field.Description, triggerOffset); }
         overlay.InvalidateVisual();
+    }
+
+    private void ShowHelp(string description, int offset)
+    {
+        var view = editor.TextArea.TextView;
+        if (!view.VisualLinesValid || OverlayLayer.GetOverlayLayer(editor) is not { } layer) { return; }
+        var cell = Rects(view, offset, 1).FirstOrDefault();
+        if (!cell.Intersects(new Rect(view.Bounds.Size)) || view.TranslatePoint(cell.TopLeft, layer) is not { } start) { return; }
+
+        // Share an edge with the triggering text row. Both surfaces live in the
+        // same window, so crossing that edge needs neither a timer nor a focus change.
+        help = new ToolTip
+        {
+            Opacity = 1, MaxWidth = 520, Content = description
+        };
+        help.PointerExited += PointerExited;
+        layer.Children.Add(help);
+        var size = TopLevel.GetTopLevel(view)!.ClientSize;
+        help.Measure(size);
+        var below = Math.Floor(start.Y + cell.Height);
+        var available = Math.Max(Math.Ceiling(start.Y), size.Height - below);
+        if (help.DesiredSize.Height > available)
+        {
+            help.MaxHeight = available;
+            help.Content = new ScrollViewer { Content = new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap } };
+            help.Measure(size);
+        }
+        var x = Math.Clamp(start.X - 16, 0, Math.Max(0, size.Width - help.DesiredSize.Width));
+        var above = Math.Ceiling(start.Y) - help.DesiredSize.Height;
+        Canvas.SetLeft(help, x);
+        Canvas.SetTop(help, above >= 0 ? above : below);
+    }
+
+    internal void DismissHelp()
+    {
+        if (previewingDetail || hover == null) { return; }
+        var field = help?.IsPointerOver == true ? null : hover;
+        SetHover(null);
+        dismissed = field;
+    }
+
+    private void ViewResized(object? sender, SizeChangedEventArgs args)
+    {
+        if (!previewingDetail) { SetHover(null); }
     }
 
     private int? PointerOffset(PointerEventArgs args)
@@ -238,7 +280,15 @@ public sealed class SipLogInspector : IDisposable
         InspectOffset(PointerOffset(args) ?? -1);
     }
 
-    private void PointerExited(object? sender, PointerEventArgs args) => SetHover(null);
+    private void PointerExited(object? sender, PointerEventArgs args)
+    {
+        if (help != null)
+        {
+            if (sender != help && new Rect(help.Bounds.Size).Contains(args.GetPosition(help))) { return; }
+            if (sender == help && PointerOffset(args) is int offset && FindField(offset) == hover) { return; }
+        }
+        SetHover(null);
+    }
 
     private void PointerPressed(object? sender, PointerPressedEventArgs args)
     {
@@ -250,9 +300,10 @@ public sealed class SipLogInspector : IDisposable
         if (!editor.TextArea.Selection.IsEmpty) { pinned = null; SetHover(null); RefreshTheme(); }
     }
 
-    private void EditorKeyDown(object? sender, KeyEventArgs args)
+    internal void ClearPin()
     {
-        if (args.Key == Key.Escape) { pinned = null; SetHover(null); RefreshTheme(); }
+        pinned = null;
+        overlay.InvalidateVisual();
     }
 
     public void RefreshTheme()
@@ -312,11 +363,11 @@ public sealed class SipLogInspector : IDisposable
     {
         if (document != null) { document.TextChanged -= TextChanged; }
         editor.DocumentChanged -= DocumentChanged;
+        editor.TextArea.TextView.SizeChanged -= ViewResized;
         editor.TextArea.TextView.PointerMoved -= PointerMoved;
         editor.TextArea.TextView.PointerExited -= PointerExited;
         editor.TextArea.TextView.PointerPressed -= PointerPressed;
         editor.TextArea.SelectionChanged -= SelectionChanged;
-        editor.RemoveHandler(InputElement.KeyDownEvent, EditorKeyDown);
         panel.CollapseRequested -= Collapse;
         panel.DetailHovered -= DetailHovered;
         editor.TextArea.TextView.VisualLinesChanged -= GeometryChanged;

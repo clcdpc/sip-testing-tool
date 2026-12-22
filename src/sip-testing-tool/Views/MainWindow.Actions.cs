@@ -64,7 +64,7 @@ public partial class MainWindow
             canHandle: () => MessageLog.TextArea.IsFocused);
         InspectLogMenuItem.Command = inspect;
         InspectLogMenuItem.InputGesture = shortcuts.InspectMessage;
-        SetActionTip(MessageLog, "Inspect message at caret", shortcuts.InspectMessage, includeDescription: true);
+        AutomationProperties.SetHelpText(MessageLog, "Inspect message at caret. Shortcut: " + DesktopShortcuts.Label(shortcuts.InspectMessage));
         SetActionTip(InspectLogMenuItem, "Inspect message at caret", shortcuts.InspectMessage);
         RegisterAction(NextPanelMenuItem, shortcuts.NextPanel, nextPanel, suppressRepeat: false);
         RegisterAction(PreviousPanelMenuItem, shortcuts.PreviousPanel, previousPanel, suppressRepeat: false);
@@ -96,10 +96,10 @@ public partial class MainWindow
         AddShortcut(gesture, () => command, suppressRepeat, canHandle);
     }
 
-    private static void SetActionTip(Control control, string description, KeyGesture gesture, bool includeDescription = false)
+    private static void SetActionTip(Control control, string description, KeyGesture gesture)
     {
         ToolTip.SetTip(control, description + " (" + DesktopShortcuts.Label(gesture) + ")");
-        AutomationProperties.SetHelpText(control, (includeDescription ? description + ". " : "") + "Shortcut: " + DesktopShortcuts.Label(gesture));
+        AutomationProperties.SetHelpText(control, "Shortcut: " + DesktopShortcuts.Label(gesture));
     }
 
     private (Control Group, Control Target)[] Panels =>
