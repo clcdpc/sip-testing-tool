@@ -338,7 +338,11 @@ public partial class MainWindow : Window
         {
             if (!WindowActionsAvailable) { args.Handled = true; return; }
             if (MainMenu.IsOpen || MessageLog.ContextMenu?.IsOpen == true) { return; }
-            if (MessageFields.IsKeyboardFocusWithin || MessageLog.IsKeyboardFocusWithin) { LogInspection.DismissHelp(); }
+            // A closed menu header consumes Escape before it bubbles to the window.
+            if (MainMenu.IsKeyboardFocusWithin || MessageFields.IsKeyboardFocusWithin || MessageLog.IsKeyboardFocusWithin)
+            {
+                LogInspection.DismissHelp();
+            }
             if (MessageLog.IsKeyboardFocusWithin)
             {
                 if (MessageLog.SearchPanel?.IsOpened == true)

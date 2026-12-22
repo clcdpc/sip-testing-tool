@@ -21,6 +21,7 @@ public sealed class SipLogInspector : IDisposable
     private TextDocument? document;
     private SipLogField? hover;
     private SipLogField? dismissed;
+    private Point pointerPosition;
     private ToolTip? help;
     private bool previewingDetail;
     private SipLogField? pinned;
@@ -86,7 +87,7 @@ public sealed class SipLogInspector : IDisposable
         var text = document.GetText(line);
         if (!IsMessage(text)) { return; }
         if (expandedLine == line && expandedText == text) { Collapse(); return; }
-        SetHover(null);
+        if (hover != null) { SetHover(null); }
         expandedLine = line;
         expandedText = text;
         var number = document.Lines.Take(line.LineNumber).Count(candidate => candidate.Length >= 4 && IsMessage(document.GetText(candidate.Offset, 4)));
@@ -201,7 +202,11 @@ public sealed class SipLogInspector : IDisposable
     private void SetHover(SipLogField? field, bool fromDetails = false, int triggerOffset = -1)
     {
         if (field != null && field == dismissed && !fromDetails) { return; }
-        dismissed = null;
+        if (dismissed != null)
+        {
+            editor.TextArea.TextView.LayoutUpdated -= ValidateDismissal;
+            dismissed = null;
+        }
         if (hover == field && previewingDetail == fromDetails) { return; }
         hover = field;
         previewingDetail = fromDetails;
@@ -219,18 +224,22 @@ public sealed class SipLogInspector : IDisposable
     {
         var view = editor.TextArea.TextView;
         if (!view.VisualLinesValid || OverlayLayer.GetOverlayLayer(editor) is not { } layer) { return; }
-        var cell = Rects(view, offset, 1).FirstOrDefault();
-        if (!cell.Intersects(new Rect(view.Bounds.Size)) || view.TranslatePoint(cell.TopLeft, layer) is not { } start) { return; }
+        var cell = Rects(view, offset, 1).FirstOrDefault().Intersect(new Rect(view.Bounds.Size));
+        if (cell.Width <= 0 || cell.Height <= 0 || view.TranslatePoint(cell.TopLeft, layer) is not { } start) { return; }
 
         // Share an edge with the triggering text row. Both surfaces live in the
         // same window, so crossing that edge needs neither a timer nor a focus change.
         help = new ToolTip { Opacity = 1, MaxWidth = 520, Content = description };
         help.PointerExited += PointerExited;
         layer.Children.Add(help);
-        var size = TopLevel.GetTopLevel(view)!.ClientSize;
+        var window = TopLevel.GetTopLevel(view)!;
+        var size = window.ClientSize;
         help.Measure(size);
-        var below = Math.Floor(start.Y + cell.Height);
-        var available = Math.Max(Math.Ceiling(start.Y), size.Height - below);
+        // Round toward the visible cell on the same pixel grid as the overlay.
+        var scale = window.RenderScaling;
+        var top = Math.Ceiling(start.Y * scale) / scale;
+        var below = Math.Floor((start.Y + cell.Height) * scale) / scale;
+        var available = Math.Max(top, size.Height - below);
         if (help.DesiredSize.Height > available)
         {
             help.MaxHeight = available;
@@ -238,7 +247,7 @@ public sealed class SipLogInspector : IDisposable
             help.Measure(size);
         }
         var x = Math.Clamp(start.X - 16, 0, Math.Max(0, size.Width - help.DesiredSize.Width));
-        var above = Math.Ceiling(start.Y) - help.DesiredSize.Height;
+        var above = top - help.DesiredSize.Height;
         Canvas.SetLeft(help, x);
         Canvas.SetTop(help, above >= 0 ? above : below);
     }
@@ -249,18 +258,37 @@ public sealed class SipLogInspector : IDisposable
         var field = help?.IsPointerOver == true ? null : hover;
         SetHover(null);
         dismissed = field;
+        if (dismissed != null) { editor.TextArea.TextView.LayoutUpdated += ValidateDismissal; }
+    }
+
+    private void ValidateDismissal(object? sender, EventArgs args)
+    {
+        // Scrolling and resizing can move text under a stationary pointer.
+        // Wait for the new visual lines and viewport before testing the field.
+        var view = editor.TextArea.TextView;
+        if (dismissed == null || !view.VisualLinesValid) { return; }
+        if (TopLevel.GetTopLevel(view)?.TranslatePoint(pointerPosition, view) is not { } point ||
+            PointerOffset(point) is not int offset || offset < dismissed.Offset || offset >= dismissed.Offset + dismissed.Length)
+        {
+            SetHover(null);
+        }
     }
 
     private void ViewResized(object? sender, SizeChangedEventArgs args)
     {
-        if (!previewingDetail) { SetHover(null); }
+        if (hover != null && !previewingDetail) { SetHover(null); }
     }
 
     private int? PointerOffset(PointerEventArgs args)
     {
+        pointerPosition = args.GetPosition(null);
+        return PointerOffset(args.GetPosition(editor.TextArea.TextView));
+    }
+
+    private int? PointerOffset(Point point)
+    {
         var view = editor.TextArea.TextView;
-        if (document == null || !view.VisualLinesValid) { return null; }
-        var point = args.GetPosition(view);
+        if (document == null || !view.VisualLinesValid || !new Rect(view.Bounds.Size).ContainsExclusive(point)) { return null; }
         // Use the character under the pointer, even on the right half of its cell.
         var position = view.GetPositionFloor(point + view.ScrollOffset);
         if (!position.HasValue) { return null; }
@@ -320,7 +348,7 @@ public sealed class SipLogInspector : IDisposable
 
     private void Scrolled(object? sender, EventArgs args)
     {
-        if (!previewingDetail) { SetHover(null); }
+        if (hover != null && !previewingDetail) { SetHover(null); }
         overlay.InvalidateVisual();
         // ScrollOffsetChanged still exposes the previous visual lines. Update
         // the expander controls in VisualLinesChanged, after the new viewport is measured.
