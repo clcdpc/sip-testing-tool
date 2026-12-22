@@ -462,9 +462,11 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public Task AccessibilityDetailsHeightButtonsRespectSplitterLimitsAndSelection(bool dark) => ui.Dispatch(() =>
+    [DataRow(false, 1.0)]
+    [DataRow(true, 1.0)]
+    [DataRow(false, 1.5)]
+    [DataRow(true, 1.75)]
+    public Task AccessibilityDetailsHeightButtonsRespectSplitterLimitsAndSelection(bool dark, double scale) => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
         model.Preferences.DarkTheme = dark;
@@ -472,6 +474,7 @@ public sealed partial class DesktopParityTests
         window.Show();
         try
         {
+            window.SetRenderScaling(scale);
             model.AppendTransaction(new() { Message = "9300CNtest|", Response = response });
             Layout(window);
             var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
@@ -522,11 +525,33 @@ public sealed partial class DesktopParityTests
             }
             window.Height = 900;
             Layout(window);
-            for (var i = 0; i < 5; i++) { Click(taller); }
-            window.Height = 720;
-            Layout(window);
-            Assert.AreEqual(100, log.ActualHeight, 1);
+            for (var i = 0; i < 20 && taller.IsEffectivelyEnabled; i++) { Click(taller); }
             Assert.IsFalse(taller.IsEffectivelyEnabled);
+            foreach (var height in new[] { 899, 850, 801, 751, 750, 720 })
+            {
+                window.Height = height;
+                Layout(window);
+                Assert.IsTrue(log.ActualHeight >= 100);
+                Assert.AreEqual(100, log.ActualHeight, 1);
+                Assert.AreEqual(details.MaxHeight, details.ActualHeight, 0.01);
+                Assert.AreEqual(grid.Bounds.Height, log.ActualHeight + splitter.Bounds.Height + details.ActualHeight, 1);
+                Assert.IsFalse(taller.IsEffectivelyEnabled, $"Height {height}, details {details.ActualHeight} of {details.MaxHeight}.");
+                Assert.IsTrue(shorter.IsEffectivelyEnabled);
+                Assert.AreSame(selected, table.SelectedItem);
+            }
+            var maximum = details.ActualHeight;
+            Click(shorter);
+            Assert.IsTrue(details.ActualHeight < maximum);
+            Click(taller);
+            Assert.AreEqual(maximum, details.ActualHeight, 0.01);
+            Assert.IsFalse(taller.IsEffectivelyEnabled);
+            Click(shorter);
+            Assert.IsTrue(taller.Focus(NavigationMethod.Tab));
+            Press(window, Key.Enter);
+            Layout(window);
+            Assert.AreEqual(maximum, details.ActualHeight, 0.01);
+            Assert.IsFalse(taller.IsEffectivelyEnabled);
+            Assert.IsTrue(shorter.IsFocused && shorter.Classes.Contains(":focus-visible"));
             Click(shorter);
             var beforeDrag = details.ActualHeight;
             var start = splitter.TranslatePoint(new Point(50, 3), window)!.Value;

@@ -167,7 +167,10 @@ public partial class MainWindow : Window
         var rows = LogContent.RowDefinitions;
         var details = rows[2];
         details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - rows[1].ActualHeight - rows[0].MinHeight);
-        MessageFields.SetHeightActions(details.ActualHeight < details.MaxHeight, details.ActualHeight > details.MinHeight);
+        // The grid rounds arranged heights to device pixels. Ignore subpixel differences at either limit.
+        var halfPixel = 0.5 / RenderScaling;
+        MessageFields.SetHeightActions(details.MaxHeight - details.ActualHeight > halfPixel,
+            details.ActualHeight - details.MinHeight > halfPixel);
     }
 
     private void AdjustDetailsHeight(bool increase)
