@@ -20,7 +20,26 @@ public sealed record MessageFieldRow(SipLogDetail Field, int Depth)
     public bool IsFlagGroup => Field.Children is { Count: > 0 } children && children[0].IsFlag;
     public bool Expanded { get; init; }
 
-    internal string FlagSummary()
+    internal (string Description, string Value) Cells()
+    {
+        if (IsFlagGroup && !Expanded) { return (FlagSummary(), Field.Meaning); }
+        if (Field.Name == "Message ID" && Field.Meaning != null) { return (Field.Meaning, Field.Value); }
+        return (Field.Description, Field.DisplayValue);
+    }
+
+    internal string AccessibleName()
+    {
+        var (description, value) = Cells();
+        var name = Field.Name;
+        if (IsFlagGroup) { name += Expanded ? ", expanded" : ", collapsed"; }
+        if (!string.IsNullOrWhiteSpace(description) && !string.Equals(description.TrimEnd('.'), Field.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            name += ". " + description.TrimEnd('.');
+        }
+        return name + ". Value: " + value.Replace("\n", ". ");
+    }
+
+    private string FlagSummary()
     {
         if (Field.Children is not { } flags) { return Field.Description; }
         var invalid = Enumerable.Range(1, flags.Count).Where(i => flags[i - 1].State == SipLogValueState.Invalid).ToArray();
@@ -96,6 +115,13 @@ public sealed class MessageFieldsPanel : UserControl
             };
             AlignHeader();
         };
+        // ListBoxItem otherwise exposes the record representation. Name each
+        // realization, including recycled containers and replaced flag groups.
+        table.ContainerPrepared += (_, args) =>
+        {
+            var row = (MessageFieldRow)table.Items[args.Index]!;
+            AutomationProperties.SetName(args.Container, row.AccessibleName());
+        };
         table.ItemTemplate = new FuncDataTemplate<MessageFieldRow>((row, _) => row == null ? new TextBlock() : BuildRow(row));
         table.AddHandler(InputElement.KeyDownEvent, TableKeyDown, RoutingStrategies.Tunnel);
         ScrollViewer.SetHorizontalScrollBarVisibility(table, Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled);
@@ -112,14 +138,7 @@ public sealed class MessageFieldsPanel : UserControl
     {
         var field = row.Field;
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(Columns), Margin = new Thickness(2, 0) };
-        var summary = row.IsFlagGroup && !row.Expanded;
-        var description = summary ? row.FlagSummary() : field.Description;
-        var value = summary ? field.Meaning : field.DisplayValue;
-        if (field.Name == "Message ID" && field.Meaning != null)
-        {
-            description = field.Meaning;
-            value = field.Value;
-        }
+        var (description, value) = row.Cells();
         foreach (var (text, column) in new[] { (row.Name, 0), (description, 1), (value, 2) })
         {
             var cell = new SelectableTextBlock
@@ -127,6 +146,7 @@ public sealed class MessageFieldsPanel : UserControl
                 Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            AutomationProperties.SetAccessibilityView(cell, AccessibilityView.Raw);
             if (column == 0 && field.Children != null) { cell.FontWeight = FontWeight.SemiBold; }
             if (column == 2 && field.State != SipLogValueState.Normal)
             {
