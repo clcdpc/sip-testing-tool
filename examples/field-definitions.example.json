@@ -118,7 +118,7 @@
         {
             "code": "AV",
             "name": "Fine item details",
-            "description": "One fine on the patron's account. Polaris may include the transaction ID, balance, fee type, description and item details."
+            "description": "One charge on the patron's account. Polaris may include the transaction ID, balance, transaction type, description and item details."
         },
         {
             "code": "AY",
@@ -283,6 +283,15 @@
             "code": "BV",
             "name": "Fee amount",
             "description": "The amount paid, owed, or charged, depending on the message."
+        },
+        {
+            "code": "BV",
+            "messages": [
+                "24",
+                "64"
+            ],
+            "name": "Fee amount",
+            "description": "The total unpaid charges posted to the patron's account."
         },
         {
             "code": "BW",
@@ -479,7 +488,7 @@
                 "42"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed."
+            "description": "The patron's available credit balance. Polaris may omit it until the patron record is refreshed."
         },
         {
             "code": "DB",
@@ -487,7 +496,7 @@
                 "64"
             ],
             "name": "Patron credit balance (Polaris)",
-            "description": "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
+            "description": "The patron's available credit balance. Polaris includes this field for EnvisionWare clients."
         },
         {
             "code": "DE",
@@ -501,7 +510,7 @@
                 "64"
             ],
             "name": "Accrued fines total (Polaris)",
-            "description": "The patron's total outstanding fines, expressed in cents."
+            "description": "Fines accrued on overdue items, reported separately from the posted charges in BV."
         },
         {
             "code": "PA",

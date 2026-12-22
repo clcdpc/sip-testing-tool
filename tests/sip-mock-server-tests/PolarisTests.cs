@@ -9,10 +9,10 @@ public sealed class PolarisTests
     [TestMethod]
     [DataRow("", 2)]
     [DataRow("SIP", 2)]
-    [DataRow("ITG", 2)]
-    [DataRow("ENVISIONWARE", 2)]
+    [DataRow("ITG", 6)]
+    [DataRow("ENVISIONWARE", 6)]
     [DataRow("COMPRISE", 6)]
-    [DataRow("3M", 3)]
+    [DataRow("3M", 2)]
     [DataRow("unknown-vendor", 2)]
     public async Task VendorProfilesProduceFineEntriesTheExistingInspectorDecodes(string vendor, int parts)
     {
@@ -23,7 +23,8 @@ public sealed class PolarisTests
         Assert.AreEqual(PatronBarcode, Field(response, "AA"));
         Assert.AreEqual(PatronBarcode, Field(response, "PB"));
         Assert.AreEqual("42001", Field(response, "PC"));
-        Assert.AreEqual("2089", Field(response, "FA"));
+        Assert.AreEqual("20.89", Field(response, "BV"));
+        Assert.AreEqual("0.50", Field(response, "FA"));
         Assert.AreEqual("1987-04-18", Fields(response, "BC").Single().Meaning);
         Assert.AreEqual("20271020    235959", Field(response, "PX"));
         Assert.AreEqual("N", Field(response, "PY"));
@@ -34,22 +35,33 @@ public sealed class PolarisTests
         Assert.HasCount(2, fines);
         string[] first = parts switch
         {
+            2 when vendor == "3M" => ["5.00", "Overdue charge Letters from the Reed House"],
             2 => ["2516041", "$5.00"],
-            3 => ["$5.00", "Charge", "Overdue charge Letters from the Reed House"],
             _ => ["2516041", "$5.00", "Charge", "Overdue charge", "20000000000003", "Letters from the Reed House"]
         };
         CollectionAssert.AreEqual(first, fines[0].Children!.Select(child => child.Value).ToArray());
         Assert.HasCount(parts, fines[1].Children!);
-        StringAssert.Contains(fines[1].Value, "$15.89");
+        StringAssert.Contains(fines[1].Value, vendor == "3M" ? "15.89 Replacement charge" : "$15.89");
         var slice = Reply(client.PatronInformation(PatronBarcode, "1234", "fine", "2", "2"), "64");
         Assert.AreEqual(fines[1].Value, Field(slice, "AV"));
+
+        var registration = Reply(client.PatronInformation("10000000000008", "8901", "fine"), "64");
+        Assert.AreEqual("0.00", Field(registration, "FA"));
+        Assert.AreEqual("2.00", Field(registration, "BV"));
+        var expected = vendor switch
+        {
+            "3M" => "2.00 Registration fee",
+            "COMPRISE" or "ENVISIONWARE" or "ITG" => "2516043 $2.00 \"Charge Registration fee\"",
+            _ => "2516043 $2.00"
+        };
+        Assert.AreEqual(expected, Field(registration, "AV"));
 
         if (vendor == "ENVISIONWARE")
         {
             Assert.AreEqual("42001", Field(response, "SI"));
-            Assert.AreEqual("0", Field(response, "DB"));
+            Assert.AreEqual("0.00", Field(response, "DB"));
             var credit = Reply(client.PatronInformation("10000000000005", "5678"), "64");
-            Assert.AreEqual("725", Field(credit, "DB"));
+            Assert.AreEqual("7.25", Field(credit, "DB"));
             Assert.AreEqual("0.00", Field(credit, "BV"));
         }
         else
@@ -82,7 +94,7 @@ public sealed class PolarisTests
         Assert.AreEqual(" ", flag[0].Value);
         Assert.AreEqual("Y", Field(Reply(insensitive.PatronInformation("ialderwick", "3456"), "64YYYY"), "PY"));
 
-        Assert.HasCount(3, Fields(Reply(sensitive.PatronInformation(PatronBarcode, "1234", "fine"), "64"), "AV")[0].Children!);
+        Assert.HasCount(2, Fields(Reply(sensitive.PatronInformation(PatronBarcode, "1234", "fine"), "64"), "AV")[0].Children!);
         Assert.HasCount(6, Fields(Reply(insensitive.PatronInformation(PatronBarcode, "1234", "fine"), "64"), "AV")[0].Children!);
         Reply(insensitive.Login("demo", "wrong", "MAIN"), "940");
         Reply(insensitive.PatronInformation(PatronBarcode, "1234"), "64YYYY");
@@ -144,6 +156,25 @@ public sealed class PolarisTests
     }
 
     [TestMethod]
+    public async Task AnotherOverdueLoanIncreasesAccruedFinesWithoutPostingACharge()
+    {
+        var clock = new TestClock();
+        await using var server = Start(clock: clock);
+        using var client = Connect(server, SipProfile.Polaris);
+        Reply(client.Login("demo", "demo", "MAIN", "ENVISIONWARE"), "941");
+        var before = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        Assert.AreEqual("0.50", Field(before, "FA"));
+        Assert.AreEqual("20.89", Field(before, "BV"));
+
+        clock.Current = Now.AddDays(8);
+        var after = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        Assert.AreEqual("1.00", Field(after, "FA"));
+        Assert.AreEqual(Field(before, "BV"), Field(after, "BV"));
+        CollectionAssert.AreEqual(Fields(before, "AV").Select(field => field.Value).ToArray(),
+            Fields(after, "AV").Select(field => field.Value).ToArray());
+    }
+
+    [TestMethod]
     public async Task NoticeDeliveryAndFeeChangesUsePolarisWireConventions()
     {
         await using var server = Start(EphemeralPorts with { StrictAuth = true });
@@ -170,7 +201,16 @@ public sealed class PolarisTests
         Reply(client.FeePaid(4, 0, 2.25m, PatronBarcode, "1234", feeIdentifier: "2516041"), "38Y");
         var info = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
         Assert.AreEqual("18.64", Field(info, "BV"));
-        Assert.AreEqual("1864", Field(info, "FA"));
+        Assert.AreEqual("0.50", Field(info, "FA"));
         Assert.AreEqual("$2.75", Fields(info, "AV")[0].Children![1].Value);
+        var status = Reply(client.PatronStatus(PatronBarcode, "1234"), "24");
+        Assert.AreEqual("0.50", Field(status, "FA"));
+        Assert.IsEmpty(Fields(status, "DB"));
+
+        Reply(client.ItemCheckIn("20000000000003", Now, "WILLOW"), "101YNN");
+        var returned = Reply(client.PatronInformation(PatronBarcode, "1234", "fine"), "64");
+        Assert.AreEqual("0.00", Field(returned, "FA"));
+        Assert.AreEqual("19.14", Field(returned, "BV"));
+        Assert.AreEqual("$3.25", Fields(returned, "AV")[0].Children![1].Value);
     }
 }

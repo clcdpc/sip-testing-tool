@@ -12,8 +12,8 @@ public static partial class SipLogFields
     //   binary-derived reference: monetary units, processing gates and unproven
     //   business meanings remain qualified rather than inferred from tag names.
     // SIPService 8.1.7065.1 truncates FA to Int32 and emits DB as a signed
-    // integer (CreditBalance). Neither establishes a currency scale. The mock
-    // uses cents by convention. Polaris PAPI's decimal balances are a separate API.
+    // integer (CreditBalance). Live SIP responses also include decimal values.
+    // Preserve the wire text without assuming a currency scale.
     // EnvisionWare SI duplicates PC. Deposit responses can omit DB until patron
     // data is refreshed. TX was always 0, with no established result mapping.
     // Notice BK is copied verbatim, with no evidence of a generated notice ID.
@@ -25,7 +25,8 @@ public static partial class SipLogFields
         {
             var patronField = identifier switch
             {
-                "FA" => Field("Accrued fines total", "The patron's total outstanding fines, expressed in cents."),
+                "BV" => new(offset, value.Length + 2, "BV · Fee amount", "The total unpaid charges posted to the patron's account.", value),
+                "FA" => Field("Accrued fines total", "Fines accrued on overdue items, reported separately from the posted charges in BV."),
                 "PC" => Field("Internal patron ID", "The numeric ID Polaris assigns to the patron, separate from the barcode."),
                 "PB" => Field("Resolved patron barcode", "The patron's barcode, even when they signed in with a username."),
                 _ => null
@@ -35,8 +36,8 @@ public static partial class SipLogFields
         if (identifier == "DB" && messageId is "42" or "64")
         {
             return Field("Patron credit balance", messageId == "64"
-                ? "The patron's available credit balance, expressed in cents. Polaris includes this field for EnvisionWare clients."
-                : "The patron's available credit balance, expressed in cents. Polaris may omit it until the patron record is refreshed.");
+                ? "The patron's available credit balance. Polaris includes this field for EnvisionWare clients."
+                : "The patron's available credit balance. Polaris may omit it until the patron record is refreshed.");
         }
         if (identifier == "SI" && messageId == "64")
         {
@@ -96,8 +97,8 @@ public static partial class SipLogFields
                 var details = FineItemDetails().Match(extra.Value);
                 if (details.Success)
                 {
-                    format = "Polaris includes fee and item details after the outstanding amount.";
-                    AddPart(details.Groups["type"], "Fine type", relativeOffset: extra.Index);
+                    format = "The quoted text gives the transaction type and fee description. Item details may follow.";
+                    AddPart(details.Groups["type"], "Transaction type", relativeOffset: extra.Index);
                     AddPart(details.Groups["description"], "Fee description", relativeOffset: extra.Index);
                     AddPart(details.Groups["barcode"], "Related item barcode", relativeOffset: extra.Index);
                     AddPart(details.Groups["title"], "Related item title", "Polaris may shorten the title to 80 characters.", extra.Index);
@@ -115,12 +116,9 @@ public static partial class SipLogFields
             {
                 return null; // Keep other servers' AV formats intact.
             }
-            // Polaris 3M post-4.1 layout.
-            format = "The Polaris 3M format lists the amount first and combines the fee description and title.";
+            // No delimiter separates the description from an optional item title.
+            format = "The Polaris 3M format lists the amount first, followed by the fee description and any item title.";
             AddPart(match.Groups["amount"], "Outstanding amount", "Unpaid balance for this entry.");
-            AddPart(match.Groups["type"], "Fine type");
-            // The reference specifies a combined description/title without a
-            // delimiter between them. Keep that text together.
             AddPart(match.Groups["description"], "Fee description / title");
         }
         return new(offset, value.Length + 2, "AV · Fine item details", format, value, Children: children);
@@ -137,9 +135,9 @@ public static partial class SipLogFields
     [GeneratedRegex("""\A(?<id>[0-9]+) +(?<amount>\$-?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)(?: +(?<extra>.*))?\z""", RegexOptions.CultureInvariant)]
     private static partial Regex FineTransaction();
 
-    [GeneratedRegex("""\A"(?<type>[^" ]+)(?: +(?<description>[^"]*))?" +(?<barcode>[^ ]+)(?: +(?<title>.*))?\z""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""\A"(?<type>[^" ]+)(?: +(?<description>[^"]*))?"(?: +(?<barcode>[^ ]+)(?: +(?<title>.*))?)?\z""", RegexOptions.CultureInvariant)]
     private static partial Regex FineItemDetails();
 
-    [GeneratedRegex("""\A(?<amount>\$?-?[0-9]+(?:,[0-9]{3})*\.[0-9]{2}) +(?<type>[^ ]+) +(?<description>.+)\z""", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""\A(?<amount>\$?-?[0-9]+(?:,[0-9]{3})*\.[0-9]{2}) +(?<description>[^ ].*)\z""", RegexOptions.CultureInvariant)]
     private static partial Regex FineAmountFirst();
 }

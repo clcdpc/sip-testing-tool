@@ -18,6 +18,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private const int LoanDays = 21;
     private const int LoanLimit = 6;
     private const int OverdueLimit = 3;
+    private const decimal OverdueCharge = 0.50m;
     private const decimal FeeLimit = 30.00m;
     private const string Currency = "USD";
     private const string SupportedMessages = "YYYN" + "YYYYYYY" + "NNNYY";
@@ -191,7 +192,7 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
         reply.Add("BH", Currency).Add("BV", Money(balance));
         if (Polaris)
         {
-            reply.Add("FA", Cents(balance)).Add("PC", patron!.Id).Add("PB", patron.Barcode);
+            reply.Add("FA", Money(overdue.Length * OverdueCharge)).Add("PC", patron!.Id).Add("PB", patron.Barcode);
         }
         if (info)
         {
@@ -242,23 +243,32 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             .Add("U3", "English").Add("U4", "YES Computer Access").Add("U5", "Email reminders");
         if (terminal.Vendor == "ENVISIONWARE")
         {
-            reply.Add("DB", Cents(patron.Credit)).Add("SI", patron.Id);
+            reply.Add("DB", Money(patron.Credit)).Add("SI", patron.Id);
         }
     }
 
     private string FineEntry(Fee fee, string vendor)
     {
-        var amount = "$" + Money(fee.Balance);
+        var amount = Money(fee.Balance);
         if (!Polaris)
         {
-            return $"{fee.Description} {amount}";
+            return $"{fee.Description} ${amount}";
         }
-        return vendor switch
+        if (vendor == "3M")
         {
-            "COMPRISE" => $"{fee.Id} {amount} \"Charge {fee.Description}\" {fee.Item.Barcode} {fee.Item.Title}",
-            "3M" => $"{amount} Charge {fee.Description} {fee.Item.Title}",
-            _ => $"{fee.Id} {amount}"
-        };
+            var text = $"{amount} {fee.Description}";
+            return fee.Item is null ? text : $"{text} {fee.Item.Title}";
+        }
+        var entry = $"{fee.Id} ${amount}";
+        if (vendor is "COMPRISE" or "ENVISIONWARE" or "ITG")
+        {
+            entry += $" \"Charge {fee.Description}\"";
+            if (fee.Item is not null)
+            {
+                entry += $" {fee.Item.Barcode} {fee.Item.Title}";
+            }
+        }
+        return entry;
     }
 
     private CommandReply ItemDetails(SipRequest request, Item? item, string? error, string date)
@@ -391,8 +401,8 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
             }
             if (loan is not null && returned > loan.Due)
             {
-                AddFee(loan.Patron, item, FeeType.Overdue, "Overdue charge", 0.50m);
-                receipt = "An overdue charge of $0.50 was added.";
+                AddFee(loan.Patron, item, FeeType.Overdue, "Overdue charge", OverdueCharge);
+                receipt = $"An overdue charge of ${Money(OverdueCharge)} was added.";
             }
             item.RecordCirculation(effectiveDate, action);
         }
@@ -654,7 +664,6 @@ internal sealed class MockLibrary(SipProfile profile, char delimiter, TimeProvid
     private static string Magnetic(Item? item) => item?.Magnetic.ToY_N() ?? "U";
     private static bool ValidAcknowledgement(SipRequest request) => request["BO"] is "" or "N" or "Y";
     private static string Money(decimal amount) => amount.ToString("0.00", CultureInfo.InvariantCulture);
-    private static string Cents(decimal amount) => (amount * 100).ToString("0", CultureInfo.InvariantCulture);
     private static string Count(int count) => count.ToString("0000", CultureInfo.InvariantCulture);
 
     private static DateTimeOffset LocalNow(TimeProvider clock)
