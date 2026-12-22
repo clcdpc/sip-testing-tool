@@ -72,6 +72,9 @@ public partial class MainWindow : Window
             if (args.Property == ActualThemeVariantProperty) { RefreshLogTheme(); }
         };
         LogContent.RowDefinitions[0].MinHeight = 100;
+        MessageFields.HeightAdjustmentRequested += AdjustDetailsHeight;
+        LogContent.SizeChanged += (_, _) => UpdateDetailsLimits();
+        MessageFields.SizeChanged += (_, _) => UpdateDetailsLimits();
         LogInspection.ExpansionChanged += expanded =>
         {
             LogContent.RowDefinitions[2].MinHeight = expanded ? 100 : 0;
@@ -156,6 +159,22 @@ public partial class MainWindow : Window
         MessageLog.ScrollTo(last.LineNumber, last.Length + 1, AvaloniaEdit.Rendering.VisualYPosition.LineBottom,
             MessageLog.TextArea.TextView.Bounds.Height, 0);
         MessageLog.ScrollToEnd();
+    }
+
+    private void UpdateDetailsLimits()
+    {
+        if (!MessageFields.IsVisible) { return; }
+        var rows = LogContent.RowDefinitions;
+        var details = rows[2];
+        details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - rows[1].ActualHeight - rows[0].MinHeight);
+        MessageFields.SetHeightActions(details.ActualHeight < details.MaxHeight, details.ActualHeight > details.MinHeight);
+    }
+
+    private void AdjustDetailsHeight(bool increase)
+    {
+        var details = LogContent.RowDefinitions[2];
+        var step = 4 * InspectorDivider.KeyboardIncrement;
+        details.Height = new GridLength(Math.Clamp(details.ActualHeight + (increase ? step : -step), details.MinHeight, details.MaxHeight));
     }
 
     private bool WindowActionsAvailable => !filePickerOpen && CanShowConfirmation;

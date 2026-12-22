@@ -56,37 +56,45 @@ public sealed record MessageFieldRow(SipLogDetail Field, int Depth)
 public sealed class MessageFieldsPanel : UserControl
 {
     private const string Columns = "28*,41*,31*";
-    private readonly TextBlock title = new() { FontWeight = FontWeight.SemiBold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock title = new() { FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock context = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75, Margin = new Thickness(10, 0, 0, 0) };
     private readonly Border metadata;
+    private readonly Button increase = HeightButton("Increase details height", true);
+    private readonly Button decrease = HeightButton("Decrease details height", false);
     private readonly ListBox table = new() { Classes = { "messageFields" }, Padding = new Thickness(0), BorderThickness = new Thickness(0), Focusable = true, IsTabStop = true };
     private AvaloniaList<MessageFieldRow> visibleRows = [];
     private Border? hoveredRow;
     public IReadOnlyList<MessageFieldRow> Rows { get; private set; } = [];
+    internal event Action<bool>? HeightAdjustmentRequested;
     public event Action? CollapseRequested;
     internal event Action<SipLogDetail?>? DetailHovered;
 
     public MessageFieldsPanel()
     {
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(10, 5, 6, 5) };
-        var caption = new DockPanel { HorizontalAlignment = HorizontalAlignment.Left };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto"), Margin = new Thickness(10, 5, 6, 5) };
+        var caption = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         metadata = new Border { Child = context, BorderThickness = new Thickness(1, 0, 0, 0), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         metadata.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("LineBrush"));
-        DockPanel.SetDock(metadata, Dock.Right);
-        caption.Children.Add(metadata);
         caption.Children.Add(title);
-        var copy = new Button { Content = "Copy table", Margin = new Thickness(6, 0), MinHeight = 26, Padding = new Thickness(9, 2) };
+        caption.Children.Add(metadata);
+        increase.Click += (_, _) => HeightAdjustmentRequested?.Invoke(true);
+        decrease.Click += (_, _) => HeightAdjustmentRequested?.Invoke(false);
+        var copy = new Button { Content = "Copy table", Margin = new Thickness(6, 0), MinHeight = 26, Padding = new Thickness(7, 2) };
         copy.Click += async (_, _) =>
         {
             if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) { await clipboard.SetTextAsync(CopyText()); }
         };
-        var collapse = new Button { Content = "Collapse", MinHeight = 26, Padding = new Thickness(9, 2), Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+        var collapse = new Button { Content = "Collapse", MinHeight = 26, Padding = new Thickness(7, 2), Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
         ToolTip.SetTip(collapse, "Collapse message details (Esc)");
         collapse.Click += (_, _) => CollapseRequested?.Invoke();
-        Grid.SetColumn(copy, 1);
-        Grid.SetColumn(collapse, 2);
+        Grid.SetColumn(increase, 1);
+        Grid.SetColumn(decrease, 2);
+        Grid.SetColumn(copy, 3);
+        Grid.SetColumn(collapse, 4);
         header.Children.Add(caption);
+        header.Children.Add(increase);
+        header.Children.Add(decrease);
         header.Children.Add(copy);
         header.Children.Add(collapse);
         layout.Children.Add(header);
@@ -132,6 +140,30 @@ public sealed class MessageFieldsPanel : UserControl
         {
             if (args.Key == Key.Escape) { CollapseRequested?.Invoke(); args.Handled = true; }
         }, RoutingStrategies.Tunnel);
+    }
+
+    private static Button HeightButton(string name, bool taller)
+    {
+        var icon = new PathIcon { Width = 12, Height = 7, RenderTransform = new RotateTransform(taller ? 180 : 0) };
+        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("DropDownChevron"));
+        AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+        var button = new Button
+        {
+            Content = icon, Width = 28, MinHeight = 26, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0)
+        };
+        AutomationProperties.SetName(button, name);
+        ToolTip.SetTip(button, new TextBlock { Text = name });
+        return button;
+    }
+
+    internal void SetHeightActions(bool canIncrease, bool canDecrease)
+    {
+        var moveToDecrease = increase.IsFocused && !canIncrease;
+        var moveToIncrease = decrease.IsFocused && !canDecrease;
+        increase.IsEnabled = canIncrease;
+        decrease.IsEnabled = canDecrease;
+        if (moveToDecrease) { decrease.Focus(NavigationMethod.Tab); }
+        if (moveToIncrease) { increase.Focus(NavigationMethod.Tab); }
     }
 
     private Control BuildRow(MessageFieldRow row)

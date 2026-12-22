@@ -462,6 +462,98 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task AccessibilityDetailsHeightButtonsRespectSplitterLimitsAndSelection(bool dark) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            model.AppendTransaction(new() { Message = "9300CNtest|", Response = response });
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var grid = (Grid)splitter.Parent!;
+            var log = grid.RowDefinitions[0];
+            var details = grid.RowDefinitions[2];
+            var offset = model.LogDocument.GetLineByNumber(2).Offset;
+            window.LogInspection.ExpandMessageAtOffset(offset);
+            Layout(window);
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            Press(window, Key.Down);
+            var selected = table.SelectedItem;
+            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
+            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
+            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
+            void Click(Button button)
+            {
+                Assert.IsTrue(Peer(button).IsEnabled());
+                var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
+                window.MouseMove(point);
+                window.MouseDown(point, MouseButton.Left);
+                window.MouseUp(point, MouseButton.Left);
+                Layout(window);
+                Assert.AreSame(selected, table.SelectedItem);
+                Assert.IsTrue(log.ActualHeight >= 100 && details.ActualHeight >= 100);
+                Assert.AreEqual(grid.Bounds.Height, log.ActualHeight + splitter.Bounds.Height + details.ActualHeight, 1);
+            }
+            var initial = details.ActualHeight;
+            Click(taller);
+            Assert.IsTrue(details.ActualHeight > initial && log.ActualHeight > 100);
+            Click(shorter);
+            Assert.AreEqual(initial, details.ActualHeight, 1);
+            foreach (var button in new[] { shorter, taller })
+            {
+                var opposite = button == taller ? shorter : taller;
+                for (var i = 0; i < 20 && button.IsEffectivelyEnabled; i++) { Click(button); }
+                Assert.IsFalse(Peer(button).IsEnabled());
+                Assert.AreEqual(100, (button == taller ? log : details).ActualHeight, 1);
+                Click(opposite);
+                Assert.IsTrue(button.Focus(NavigationMethod.Tab));
+                Assert.IsTrue(button.Classes.Contains(":focus-visible"));
+                Press(window, Key.Enter);
+                Layout(window);
+                Assert.IsFalse(Peer(button).IsEnabled());
+                Assert.IsTrue(opposite.IsFocused && opposite.Classes.Contains(":focus-visible"));
+                Click(opposite);
+            }
+            window.Height = 900;
+            Layout(window);
+            for (var i = 0; i < 5; i++) { Click(taller); }
+            window.Height = 720;
+            Layout(window);
+            Assert.AreEqual(100, log.ActualHeight, 1);
+            Assert.IsFalse(taller.IsEffectivelyEnabled);
+            Click(shorter);
+            var beforeDrag = details.ActualHeight;
+            var start = splitter.TranslatePoint(new Point(50, 3), window)!.Value;
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(start + new Vector(0, 30), RawInputModifiers.LeftMouseButton);
+            window.MouseUp(start + new Vector(0, 30), MouseButton.Left);
+            Layout(window);
+            Assert.IsTrue(details.ActualHeight < beforeDrag);
+            var adjusted = details.ActualHeight;
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            Assert.AreEqual(adjusted, details.ActualHeight, 1);
+            Assert.AreEqual(0, table.SelectedIndex);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(taller.IsEffectivelyVisible || shorter.IsEffectivelyVisible);
+            Assert.IsTrue(window.FocusManager!.GetFocusedElement() is Button);
+            window.LogInspection.ExpandMessageAtOffset(offset);
+            Layout(window);
+            Assert.AreEqual(initial, details.ActualHeight, 1);
+            Assert.IsTrue(table.IsKeyboardFocusWithin);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task AccessibilityExpandedInspectorSplitterNamesAndResizesBothPanels() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel { Fields = SampleFields() };
