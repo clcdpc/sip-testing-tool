@@ -768,7 +768,7 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual("2024-02-29 14:30:45", model.Options.DateText);
             Press(window, Key.F4);
             Layout(window);
-            var popup = (Flyout)typeof(OptionalDateTimeInput).GetField("popup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(date)!;
+            var popup = CalendarFlyout(date);
             var calendar = (Calendar)popup.Content!;
             calendar.SelectedDate = new DateTime(2024, 3, 2);
             Assert.AreEqual("2024-03-02 14:30:45", model.Options.DateText);
