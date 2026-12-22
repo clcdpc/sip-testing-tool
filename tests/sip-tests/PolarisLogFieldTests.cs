@@ -113,9 +113,9 @@ public sealed class PolarisLogFieldTests
     [DataRow("64", "DB", "-0025", "Patron credit balance", "EnvisionWare")]
     [DataRow("42", "DB", "0", "Patron credit balance", "omit")]
     [DataRow("64", "SI", "000123", "Internal patron ID", "EnvisionWare")]
-    [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "outstanding")]
-    [DataRow("64", "FA", "1.23", "Accrued fines total", "outstanding")]
-    [DataRow("64", "FA", "0.00", "Accrued fines total", "outstanding")]
+    [DataRow("24", "FA", "  +0017 ", "Accrued fines total", "overdue")]
+    [DataRow("64", "FA", "1.23", "Accrued fines total", "overdue")]
+    [DataRow("64", "FA", "0.00", "Accrued fines total", "overdue")]
     [DataRow("24", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("64", "PC", "000123", "Internal patron ID", "barcode")]
     [DataRow("24", "PB", "001234567890", "Resolved patron barcode", "username")]
@@ -247,6 +247,27 @@ public sealed class PolarisLogFieldTests
         Assert.AreEqual("opaque positional data", request.Fields.Single(field => field.Name == "Unrecognized header").Value);
     }
 
+    [TestMethod]
+    public void PatronBalancesDistinguishAccruedFinesFromPostedCharges()
+    {
+        foreach (var header in new[] { statusHeader, patronHeader })
+        {
+            var message = header + "BV12.50|FA0.75|";
+            var fields = SipLogFields.DescribeMessage(message).Fields;
+            Assert.AreEqual("12.50", fields[^2].Value);
+            StringAssert.Contains(fields[^2].Description, "posted");
+            Assert.AreEqual("0.75", fields[^1].Value);
+            StringAssert.Contains(fields[^1].Description, "BV");
+            foreach (var field in fields.TakeLast(2))
+            {
+                var help = SipLogFields.Find("<-- " + message, 4 + field.Offset);
+                StringAssert.Contains(help.Description, field.Description);
+            }
+        }
+        var payment = SipLogFields.DescribeMessage("3720261022    0838150400USDBV5.00|").Fields.Last();
+        StringAssert.Contains(payment.Description, "paid");
+    }
+
     [TestMethod(DisplayName = "Repeated default AV values split into transaction ID and outstanding amount")]
     public void DefaultFineEntriesHaveSeparateComponents()
     {
@@ -275,21 +296,41 @@ public sealed class PolarisLogFieldTests
         var entry = SipLogFields.DescribeMessage(message).Fields.Last();
         CollectionAssert.AreEqual(new[] { "000123", "$15.89", "Charge", "Overdue fine with spaces", "ITEM123", "A title with \"quotes\" and spaces" },
             entry.Children.Select(child => child.Value).ToArray());
-        CollectionAssert.AreEqual(new[] { "Fine transaction ID", "Outstanding amount", "Fine type", "Fee description", "Related item barcode", "Related item title" },
+        CollectionAssert.AreEqual(new[] { "Fine transaction ID", "Outstanding amount", "Transaction type", "Fee description", "Related item barcode", "Related item title" },
             entry.Children.Select(child => child.Name).ToArray());
         Assert.AreEqual(value, entry.Value);
         AssertPartOffsets(message, entry);
     }
 
-    [TestMethod(DisplayName = "Amount-first AV keeps the combined description and title together")]
-    [DataRow("$5.00 Charge Overdue fine for a book")]
-    [DataRow("5.00 Charge Overdue fine for a book")]
-    public void AmountFirstFineEntryDoesNotInventATransactionId(string value)
+    [TestMethod]
+    public void DetailedAccountChargeEndsAtTheClosingQuote()
     {
-        var message = patronHeader + "AV" + value + "|";
+        const string message = patronHeader + "AV0001 $8.00 \"Charge Registration fee\"|AV0002 $3.00 \"Charge Processing\"|";
+        var entries = SipLogFields.DescribeMessage(message).Fields.TakeLast(2).ToArray();
+        CollectionAssert.AreEqual(new[] { "0001", "$8.00", "Charge", "Registration fee" },
+            entries[0].Children.Select(child => child.Value).ToArray());
+        foreach (var entry in entries)
+        {
+            Assert.HasCount(4, entry.Children);
+            AssertPartOffsets(message, entry);
+            var help = SipLogFields.Find("<-- " + message, entry.Offset + 4);
+            StringAssert.Contains(help.Description, "Fee description: " + entry.Children[^1].Value);
+            Assert.DoesNotContain("Related item", help.Description);
+        }
+    }
+
+    [TestMethod(DisplayName = "Amount-first AV keeps the combined description and title together")]
+    [DataRow("3.00", "Processing")]
+    [DataRow("5.00", "Replacement cost")]
+    [DataRow("5.00", "Overdue charge A book title")]
+    [DataRow("$5.00", "Charge Overdue fine for a book")]
+    public void AmountFirstFineEntryPreservesAllTextAfterTheAmount(string amount, string description)
+    {
+        var message = patronHeader + "AV" + amount + " " + description + "|";
         var entry = SipLogFields.DescribeMessage(message).Fields.Last();
-        CollectionAssert.AreEqual(new[] { "Outstanding amount", "Fine type", "Fee description / title" }, entry.Children.Select(child => child.Name).ToArray());
-        Assert.AreEqual("Overdue fine for a book", entry.Children[^1].Value);
+        CollectionAssert.AreEqual(new[] { "Outstanding amount", "Fee description / title" }, entry.Children.Select(child => child.Name).ToArray());
+        Assert.AreEqual(amount, entry.Children[0].Value);
+        Assert.AreEqual(description, entry.Children[1].Value);
         StringAssert.Contains(entry.Description, "3M");
         AssertPartOffsets(message, entry);
     }

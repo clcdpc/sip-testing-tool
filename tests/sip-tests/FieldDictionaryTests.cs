@@ -13,7 +13,7 @@ public sealed class FieldDictionaryTests
     {
         using var sample = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "field-definitions.example.json")));
         var fields = sample.RootElement.GetProperty("fields").Deserialize<DictionaryEntry[]>(JsonSerializerOptions.Web);
-        Assert.HasCount(96, fields);
+        Assert.HasCount(97, fields);
         Assert.AreEqual(85, fields.Select(field => field.Code).Distinct().Count());
         Assert.AreEqual(55, fields.Sum(field => field.Values?.Count ?? 0));
         foreach (var field in fields)

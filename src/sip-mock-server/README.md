@@ -65,6 +65,7 @@ Both listeners bind to IPv4 loopback. SIP messages are plaintext. Use fictional 
 | Mira Thistledown | `10000000000005` | `mthistledown` | `5678` | $7.25 credit visible as `DB7.25` with EnvisionWare, waiting hold |
 | Devon Brambletide | `10000000000006` | `dbrambletide` | `Juniper6` | Mixed renewal eligibility and an overdue recall |
 | Avery Sedgewick | `10000000000007` | `asedgewick` | `6789` | Card reported lost, borrowing and renewals denied |
+| Robin Ashgrove | `10000000000008` | `rashgrove` | `8901` | $2.00 registration fee (type `01`, ID `2516043`) with no associated item |
 
 | Item | Barcode | Home / collection | Starting status |
 | --- | --- | --- | --- |
@@ -108,12 +109,14 @@ The wire formats follow the repository’s [field dictionary](https://github.com
 | Message | Fields and behavior |
 | --- | --- |
 | Login `93` | `VP` selects the vendor for the connection. Omitted, explicit `SIP`, and unrecognized values use `SIP`. In strict mode, `CPAUTHENTICATE` uses a case-sensitive patron PIN or password comparison, as does a branch login. `CPAUTHENTICATE_INSENSITIVE` uses case-insensitive comparison. Permissive mode accepts both overrides. The legacy `CV` login field is ignored. |
-| Patron Status `24` and Patron Information `64` | Authenticated username requests return the resolved barcode in `AA` and `PB`. `PC` is the internal patron ID. `FA` reports the total outstanding fines with two decimal places, matching `BV`. |
+| Patron Status `24` and Patron Information `64` | Authenticated username requests return the resolved barcode in `AA` and `PB`. `PC` is the internal patron ID. `FA` shows accrued fines on current overdue loans. `BV` shows unpaid posted charges. Both use two decimal places. |
 | Patron Information `64` | `BC` is a SIP birth date, `PX` is expiration at local end of day, and `PY` indicates expiry. `PA`, `PE`, `PS`, `PZ`, and `U1`–`U5` expose the mock patron code, home branch, statistical class, postal code, and library attributes. Registration starts at creation for generated patrons, two years before startup for active seeded patrons, and four years before startup for the expired patron. It expires after three years. |
 | EnvisionWare `64` | `DB` reports the patron's available credit with two decimal places. `SI` repeats `PC`. The mock checks expiration (`PY`) for every vendor, even when a live server might skip the check. |
 | Checkin `10` | `CV` is two spaces for a normal return, `01` for a hold at another branch, `02` for a local hold, or `04` for a transfer to the home branch. `CR` and `CS` carry collection and call number. `CT`, `CY`, and `DA` describe the next hold when present. |
 | Notice Update `43/44` | Records delivery status, date, medium, type, and optional `DE` comment for the referenced patron and item. The most recent delivery date wins for each patron, item, medium, and type. The mock uses `44Y` for an accepted update and `44N` for a refusal, with an `AF` message when a generation limit is reached. `BK`, when present, is echoed unchanged as opaque data. Polaris’s actual result codes and the business meaning of `BK` are unconfirmed. |
 | Deposit activity `41/42` | Interactive support is deferred because request `41` has an unconfirmed layout. The existing inspector understands the known response fields `AA`, `DB`, and `TX`. The analyzed build emitted literal `TX0`, whose broader meaning is unconfirmed. |
+
+The mock uses its flat $0.50 late charge for each currently overdue loan in `FA`. A late checkin removes that loan from `FA` and posts the charge to `BV`. Paying posted charges reduces `BV` without changing `FA`. For example, Nora starts with `FA0.50` and `BV20.89`. Actual accrual rules depend on the library.
 
 ### Fine-entry formats
 
@@ -121,11 +124,11 @@ Select **Fine items** with `BP` set to `1` and `BQ` set to `5`. `AV` is a standa
 
 | Login vendor | Mock `AV` layout | First seeded entry |
 | --- | --- | --- |
-| `SIP`, `ITG`, `ENVISIONWARE` | Transaction ID and amount | `2516041 $5.00` |
-| `COMPRISE` | Transaction ID, amount, quoted type and description, barcode, title | `2516041 $5.00 "Charge Overdue charge" 20000000000003 Letters from the Reed House` |
-| `3M` | Amount-first post-4.1 layout with a combined description/title | `$5.00 Charge Overdue charge Letters from the Reed House` |
+| `SIP` (default) | Transaction ID and amount | `2516041 $5.00` |
+| `COMPRISE`, `ENVISIONWARE`, `ITG` | Transaction ID, amount, quoted transaction type and description, then barcode and title if applicable | `2516041 $5.00 "Charge Overdue charge" 20000000000003 Letters from the Reed House` |
+| `3M` | Amount followed by the description and any title | `5.00 Overdue charge Letters from the Reed House` |
 
-Historical references disagree on some COMPRISE and 3M mappings. The table gives the mock mappings so that all three inspector layouts are easy to demonstrate.
+These mock layouts match the responses observed on one Polaris installation. Other installations may differ. Try Robin's account for a charge without an item. The detailed profiles return `2516043 $2.00 "Charge Registration fee"` and 3M returns `2.00 Registration fee`.
 
 ## Screenshot walkthrough
 

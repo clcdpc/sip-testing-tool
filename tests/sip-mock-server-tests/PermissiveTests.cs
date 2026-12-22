@@ -232,7 +232,7 @@ public sealed class PermissiveTests
         }
         var refusedCheckout = Reply(client.ItemCheckOut("refused-with-full-catalog", "", "overflow-book"), "120");
         Assert.AreEqual("Mock item generation limit reached.", Field(refusedCheckout, "AF"));
-        var ids = new HashSet<string>(Enumerable.Range(42001, 7).Select(id => id.ToString(CultureInfo.InvariantCulture)));
+        var ids = new HashSet<string>(Enumerable.Range(42001, 8).Select(id => id.ToString(CultureInfo.InvariantCulture)));
         for (var i = 0; i < DemoData.GeneratedRecordLimit; i++)
         {
             var status = Reply(client.PatronStatus($"reader-{i}", ""), "24              ");

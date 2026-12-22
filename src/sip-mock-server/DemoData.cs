@@ -42,7 +42,8 @@ internal sealed class DemoData
         var mira = new Patron(5, "Mira Thistledown", "mthistledown", "5678", new(1999, 5, 14), "9 Willowglass Court", registered) { Credit = 7.25m, Branch = Annex };
         var devon = new Patron(6, "Devon Brambletide", "dbrambletide", "Juniper6", new(1991, 3, 8), "27 Juniper Mews", registered) { Branch = Annex };
         var avery = new Patron(7, "Avery Sedgewick", "asedgewick", "6789", new(1996, 9, 12), "6 Cattail Lane", registered) { CardReportedLost = true };
-        Patrons = [nora, eli, ines, rowan, mira, devon, avery];
+        var robin = new Patron(8, "Robin Ashgrove", "rashgrove", "8901", new(1995, 4, 9), "25 Bluebell Lane", registered);
+        Patrons = [nora, eli, ines, rowan, mira, devon, avery, robin];
 
         Items =
         [
@@ -78,6 +79,7 @@ internal sealed class DemoData
 
         nora.Fees.Add(new("2516041", FeeType.Overdue, "Overdue charge", Items[2], 5.00m));
         nora.Fees.Add(new("2516042", FeeType.Replacement, "Replacement charge", Items[4], 15.89m));
+        robin.Fees.Add(new("2516043", FeeType.Other, "Registration fee", null, 2.00m));
     }
 
     internal Patron? CreatePatron(string barcode, DateTime registered)
@@ -181,7 +183,7 @@ internal enum CirculationAction
 
 internal sealed record Loan(Patron Patron, DateTimeOffset Borrowed, DateTimeOffset Due, bool Renewed = false, DateTimeOffset? RecalledOn = null);
 internal sealed record Hold(Patron Patron, string Pickup, DateTimeOffset? PickupBy = null);
-internal sealed record Fee(string Id, string Type, string Description, Item Item, decimal Balance);
+internal sealed record Fee(string Id, string Type, string Description, Item? Item, decimal Balance);
 internal sealed record Payment(string Type, string Method, string FeeId, decimal Amount);
 
 internal static class FeeType

@@ -32,7 +32,7 @@ public static partial class SipLogFields
         ["AS"] = "Hold items\nOne of the patron's holds. Each hold has its own entry.",
         ["AT"] = "Overdue items\nOne overdue item on the patron's account.",
         ["AU"] = "Charged items\nOne item checked out to the patron. This field can repeat.",
-        ["AV"] = "Fine item details\nOne fine on the patron's account. Polaris may include the transaction ID, balance, fee type, description and item details.",
+        ["AV"] = "Fine item details\nOne charge on the patron's account. Polaris may include the transaction ID, balance, transaction type, description and item details.",
         ["AY"] = "Sequence number\nA digit from 0 to 9 used to match messages for SIP error detection.",
         ["AZ"] = "Checksum\nFour hexadecimal characters used to detect transmission errors.",
         ["BD"] = "Home address",
