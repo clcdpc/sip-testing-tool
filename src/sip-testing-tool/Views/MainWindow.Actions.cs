@@ -24,7 +24,10 @@ public partial class MainWindow
             () => WindowActionsAvailable && model?.ConnectCommand.CanExecute(null) == true);
         var login = new AsyncRelayCommand(() => RunSessionCommandAsync(current => current.LoginCommand),
             () => WindowActionsAvailable && model?.LoginCommand.CanExecute(null) == true);
-        var clear = new AsyncRelayCommand(ClearLogAsync, () => WindowActionsAvailable && model != null);
+        // The confirmation guard blocks repeat clears across the only await.
+        // A second running-state guard would keep Clear disabled when focus returns.
+        var clear = new AsyncRelayCommand(ClearLogAsync, () => WindowActionsAvailable && model != null,
+            AsyncRelayCommandOptions.AllowConcurrentExecutions);
         var reset = new AsyncRelayCommand(ResetOptionsAsync,
             () => WindowActionsAvailable && model?.ResetOptionsCommand.CanExecute(null) == true);
         var find = new RelayCommand<bool?>(OpenLogSearch, _ => WindowActionsAvailable && CanFocusInput(MessageLog));
@@ -218,7 +221,9 @@ public partial class MainWindow
         if (current.LogDocument.TextLength != 0
             && !await ConfirmAsync("Clear message log?", "Clear all sent and received messages? This cannot be undone.", "Clear")) { return; }
         if (!ReferenceEquals(current, model) || !WindowActionsAvailable) { return; }
-        current.ClearLogCommand.Execute(null);
+        // An already empty document raises no TextChanged event to reset Find.
+        if (current.LogDocument.TextLength == 0) { LogTextChanged(current.LogDocument, EventArgs.Empty); }
+        else { current.ClearLogCommand.Execute(null); }
         ClearLogButton.Focus(NavigationMethod.Directional);
     }
 

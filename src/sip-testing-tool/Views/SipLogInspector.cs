@@ -64,6 +64,7 @@ public sealed class SipLogInspector : IDisposable
         document = editor.Document;
         if (document != null) { document.TextChanged += TextChanged; }
         Collapse();
+        SetHover(null);
         TextChanged(sender, args);
     }
 
@@ -72,7 +73,9 @@ public sealed class SipLogInspector : IDisposable
         cachedLine = null;
         if (document?.TextLength == 0 || expandedLine?.IsDeleted == true) { Collapse(); }
         if (pinned != null && pinned.Offset + pinned.Length > (document?.TextLength ?? 0)) { pinned = null; }
-        SetHover(null);
+        // An append during Find can leave the trigger and viewport unchanged.
+        var trigger = hover ?? dismissed;
+        if (previewingDetail || (trigger != null && FindField(trigger.Offset) != trigger)) { SetHover(null); }
         margin.RefreshMessages();
     }
 

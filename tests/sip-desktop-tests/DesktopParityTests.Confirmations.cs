@@ -104,10 +104,20 @@ public sealed partial class DesktopParityTests
         try
         {
             Layout(window);
+            if (activation != "button")
+            {
+                Press(window, Key.F, ShortcutModifier);
+                Layout(window);
+                window.KeyTextInput("missing");
+            }
             Activate(window, activation, "ClearLogButton", "ClearLogMenuItem", Key.X);
             await ((IAsyncRelayCommand)window.FindControl<Button>("ClearLogButton")!.Command!).ExecutionTask!;
             Assert.HasCount(0, window.OwnedWindows);
             Assert.AreEqual(0, model.LogDocument.TextLength);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            Assert.IsFalse(log.SearchPanel.IsOpened);
+            Assert.AreEqual("", log.SearchPanel.SearchPattern);
+            Assert.IsTrue(window.FindControl<Button>("ClearLogButton")!.IsFocused);
             Assert.IsFalse(model.HasError);
         }
         finally { window.Close(); }

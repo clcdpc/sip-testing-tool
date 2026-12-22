@@ -260,6 +260,94 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task FindInspectResizeAndClearKeepTheActiveMatchAndFieldHelpUntilInvalidated() => ui.Dispatch(async () =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = "--> 9300CNexample|\n<-- " + response + "\n\n" +
+            string.Join("\n\n", Enumerable.Repeat("--> 9901002.00\n<-- 98Y", 500));
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var find = window.FindControl<Button>("FindLogButton")!;
+            var clear = window.FindControl<Button>("ClearLogButton")!;
+            window.FindControl<GridSplitter>("CommandMessageDivider")!.Focus();
+            Press(window, Key.Tab);
+            Press(window, Key.Enter);
+            Layout(window);
+            window.KeyTextInput("AO145");
+            Press(window, Key.Escape);
+            Assert.IsTrue(find.IsFocused);
+            Press(window, Key.Tab);
+            Assert.IsTrue(clear.IsFocused);
+            log.TextArea.Focus();
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            Press(window, Key.Escape);
+            Assert.IsTrue(log.TextArea.IsFocused);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Press(window, Key.Enter, ShortcutModifier);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            Assert.IsTrue(panel.IsKeyboardFocusWithin);
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            Press(window, Key.Down);
+            var copy = panel.CopyText();
+            var increase = panel.GetVisualDescendants().OfType<Button>().Single(b => Peer(b).GetName() == "Increase details height");
+            increase.Focus(NavigationMethod.Tab);
+            Press(window, Key.Enter);
+            Layout(window);
+            Press(window, Key.J, ShortcutModifier);
+            Press(window, Key.Enter);
+            Layout(window);
+            StringAssert.Contains(Peer(table.ContainerFromIndex(table.SelectedIndex)!).GetName(), "Patron status, expanded");
+            window.FindControl<GridSplitter>("InspectorDivider")!.Focus();
+            Press(window, Key.Down);
+            Layout(window);
+            Assert.AreEqual(copy, panel.CopyText());
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            var scroll = log.VerticalOffset;
+            var view = log.TextArea.TextView;
+            var first = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(1, 9), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+            window.MouseMove(view.TranslatePoint(first - view.ScrollOffset + new Vector(2, 0), window)!.Value);
+            Layout(window);
+            var tip = FieldHelp(window);
+            Assert.IsNotNull(tip);
+            model.AppendTransaction(new() { Message = "9300CNother|", Response = "941" });
+            Layout(window);
+            Assert.AreEqual(scroll, log.VerticalOffset, 1);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Assert.AreSame(tip, FieldHelp(window));
+            Press(window, Key.Escape);
+            model.AppendTransaction(new() { Message = "9300CNlast|", Response = "941" });
+            Layout(window);
+            Assert.IsTrue(log.VerticalOffset > scroll + 1000);
+            Assert.IsNull(FieldHelp(window));
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            Press(window, Key.X, ShortcutModifier | RawInputModifiers.Shift);
+            var command = (IAsyncRelayCommand)clear.Command!;
+            var operation = command.ExecutionTask!;
+            Assert.IsFalse(command.CanExecute(null));
+            Assert.IsFalse(clear.IsEffectivelyEnabled);
+            RespondToConfirmation(window, true);
+            await operation;
+            Layout(window);
+            Assert.AreEqual(0, log.Text.Length);
+            Assert.IsTrue(clear.IsFocused);
+            Assert.IsFalse(panel.IsVisible || log.SearchPanel.IsOpened);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsNull(window.LogInspection.PinnedField);
+            Assert.AreEqual(0, log.SelectionLength);
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task LongLogSearchRetainsTheCurrentMatchWhileMessagesArriveAndResumesFollowingAfterClose() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
