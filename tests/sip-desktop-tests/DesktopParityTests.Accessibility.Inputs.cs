@@ -493,12 +493,7 @@ public sealed partial class DesktopParityTests
             var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
             void Click(Button button)
             {
-                Assert.IsTrue(Peer(button).IsEnabled());
-                var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
-                window.MouseMove(point);
-                window.MouseDown(point, MouseButton.Left);
-                window.MouseUp(point, MouseButton.Left);
-                Layout(window);
+                ActivateHeightButton(window, button, keyboard: false);
                 Assert.AreSame(selected, table.SelectedItem);
                 Assert.IsTrue(log.ActualHeight >= 100 && details.ActualHeight >= 100);
                 Assert.AreEqual(grid.Bounds.Height, log.ActualHeight + splitter.Bounds.Height + details.ActualHeight, 1);
@@ -578,6 +573,71 @@ public sealed partial class DesktopParityTests
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
+    private static void ActivateHeightButton(MainWindow window, Button button, bool keyboard)
+    {
+        Assert.IsTrue(Peer(button).IsEnabled());
+        if (keyboard)
+        {
+            Assert.IsTrue(button.Focus(NavigationMethod.Tab));
+            Press(window, Key.Enter);
+        }
+        else
+        {
+            var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
+            window.MouseMove(point);
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+        }
+        Layout(window);
+    }
+
+    [TestMethod]
+    [DataRow(1.375, 723, false, false)]
+    [DataRow(1.375, 723, false, true)]
+    [DataRow(1.375, 723, true, false)]
+    [DataRow(1.375, 723, true, true)]
+    [DataRow(1.125, 724, true, false)]
+    [DataRow(1.625, 723, true, true)]
+    public Task AccessibilityDetailsHeightStopsAtHalfPixelLimits(double scale, int height, bool increase, bool keyboard) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = ChecksumMessage;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = height };
+        window.Show();
+        try
+        {
+            window.SetRenderScaling(scale);
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var rows = window.FindControl<Grid>("LogContent")!.RowDefinitions;
+            var details = rows[2];
+            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
+            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
+            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
+            var action = increase ? taller : shorter;
+            var reverse = increase ? shorter : taller;
+            var limit = increase ? details.MaxHeight : details.MinHeight;
+            for (var i = 0; i < 20 && details.Height.Value != limit; i++)
+            {
+                var before = details.ActualHeight;
+                ActivateHeightButton(window, action, keyboard);
+                Assert.IsTrue(increase ? details.ActualHeight > before : details.ActualHeight < before);
+            }
+            Assert.AreEqual(limit, details.Height.Value);
+            Assert.AreEqual(100 * scale, Math.Round((increase ? rows[0] : details).ActualHeight * scale), 0.5);
+            Assert.IsFalse(Peer(action).IsEnabled(), $"Requested {limit}, arranged {details.ActualHeight}.");
+            Assert.IsFalse(action.IsEffectivelyEnabled);
+            Assert.IsTrue(reverse.IsFocused && reverse.Classes.Contains(":focus-visible"));
+            var atLimit = details.ActualHeight;
+            ActivateHeightButton(window, reverse, keyboard);
+            Assert.IsTrue(increase ? details.ActualHeight < atLimit : details.ActualHeight > atLimit);
+            Assert.IsTrue(Peer(action).IsEnabled());
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -604,20 +664,7 @@ public sealed partial class DesktopParityTests
             var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
             void ActivateHeight(Button button)
             {
-                Assert.IsTrue(Peer(button).IsEnabled());
-                if (keyboard)
-                {
-                    Assert.IsTrue(button.Focus(NavigationMethod.Tab));
-                    Press(window, Key.Enter);
-                }
-                else
-                {
-                    var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
-                    window.MouseMove(point);
-                    window.MouseDown(point, MouseButton.Left);
-                    window.MouseUp(point, MouseButton.Left);
-                }
-                Layout(window);
+                ActivateHeightButton(window, button, keyboard);
                 Assert.AreSame(selected, table.SelectedItem);
                 Assert.IsTrue(rows[0].ActualHeight >= 100 && rows[2].ActualHeight >= 100);
             }

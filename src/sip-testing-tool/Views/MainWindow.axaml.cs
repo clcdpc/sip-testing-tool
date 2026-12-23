@@ -169,12 +169,14 @@ public partial class MainWindow : Window
         var details = rows[2];
         // The grid can distribute a fractional pixel differently as the split moves.
         // Compute the constraint from the fixed divider size, independent of that split.
-        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, RenderScaling);
+        var scale = RenderScaling;
+        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, scale);
         details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - divider - rows[0].MinHeight);
-        // The grid rounds arranged heights to device pixels. Ignore subpixel differences at either limit.
-        var halfPixel = 0.5 / RenderScaling;
-        MessageFields.SetHeightActions(details.MaxHeight - details.ActualHeight > halfPixel,
-            details.ActualHeight - details.MinHeight > halfPixel);
+        // Round each position as the grid does. Subtracting logical heights first can
+        // turn a half-pixel tie into apparent movement at an exhausted limit.
+        var height = Math.Round(details.ActualHeight * scale);
+        MessageFields.SetHeightActions(height < Math.Round(details.MaxHeight * scale),
+            height > Math.Round(details.MinHeight * scale));
     }
 
     private void AdjustDetailsHeight(bool increase)
