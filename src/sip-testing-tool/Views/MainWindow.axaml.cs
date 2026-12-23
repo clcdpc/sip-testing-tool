@@ -9,6 +9,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Interactivity;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Input;
 using Clc.Sip.Desktop.Models;
@@ -73,8 +74,8 @@ public partial class MainWindow : Window
         };
         LogContent.RowDefinitions[0].MinHeight = 100;
         MessageFields.HeightAdjustmentRequested += AdjustDetailsHeight;
-        LogContent.SizeChanged += (_, _) => UpdateDetailsLimits();
-        MessageFields.SizeChanged += (_, _) => UpdateDetailsLimits();
+        // A grid row can reach its limit without changing the panel's pixel-rounded bounds.
+        LogContent.LayoutUpdated += (_, _) => UpdateDetailsLimits();
         LogInspection.ExpansionChanged += expanded =>
         {
             LogContent.RowDefinitions[2].MinHeight = expanded ? 100 : 0;
@@ -166,7 +167,10 @@ public partial class MainWindow : Window
         if (!MessageFields.IsVisible) { return; }
         var rows = LogContent.RowDefinitions;
         var details = rows[2];
-        details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - rows[1].ActualHeight - rows[0].MinHeight);
+        // The grid can distribute a fractional pixel differently as the split moves.
+        // Compute the constraint from the fixed divider size, independent of that split.
+        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, RenderScaling);
+        details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - divider - rows[0].MinHeight);
         // The grid rounds arranged heights to device pixels. Ignore subpixel differences at either limit.
         var halfPixel = 0.5 / RenderScaling;
         MessageFields.SetHeightActions(details.MaxHeight - details.ActualHeight > halfPixel,

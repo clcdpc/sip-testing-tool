@@ -579,6 +579,76 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task AccessibilityDetailsHeightTracksIncrementalResizesAt125Percent(bool keyboard) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = "--> 9300CNtest|AY1AZ1234";
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            window.SetRenderScaling(1.25);
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var rows = window.FindControl<Grid>("LogContent")!.RowDefinitions;
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            Press(window, Key.Down);
+            var selected = table.SelectedItem;
+            Assert.IsNotNull(selected);
+            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
+            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
+            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
+            void ActivateHeight(Button button)
+            {
+                Assert.IsTrue(Peer(button).IsEnabled());
+                if (keyboard)
+                {
+                    Assert.IsTrue(button.Focus(NavigationMethod.Tab));
+                    Press(window, Key.Enter);
+                }
+                else
+                {
+                    var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
+                    window.MouseMove(point);
+                    window.MouseDown(point, MouseButton.Left);
+                    window.MouseUp(point, MouseButton.Left);
+                }
+                Layout(window);
+                Assert.AreSame(selected, table.SelectedItem);
+                Assert.IsTrue(rows[0].ActualHeight >= 100 && rows[2].ActualHeight >= 100);
+            }
+            for (var i = 0; i < 20 && taller.IsEffectivelyEnabled; i++) { ActivateHeight(taller); }
+            Assert.IsFalse(Peer(taller).IsEnabled());
+            for (var height = 721; height <= 728; height++)
+            {
+                window.Height = height;
+                Layout(window);
+                if (taller.IsEffectivelyEnabled) { ActivateHeight(taller); }
+                Assert.AreEqual(100, rows[0].ActualHeight, 1);
+                Assert.IsFalse(Peer(taller).IsEnabled(), $"Height {height}, details {rows[2].ActualHeight} of {rows[2].MaxHeight}.");
+                Assert.IsTrue(shorter.IsFocused && shorter.Classes.Contains(":focus-visible"));
+            }
+            var maximum = rows[2].ActualHeight;
+            ActivateHeight(shorter);
+            Assert.IsTrue(rows[2].ActualHeight < maximum);
+            ActivateHeight(taller);
+            Assert.IsFalse(Peer(taller).IsEnabled());
+            Assert.IsTrue(shorter.IsFocused);
+            for (var i = 0; i < 20 && shorter.IsEffectivelyEnabled; i++) { ActivateHeight(shorter); }
+            Assert.AreEqual(100, rows[2].ActualHeight, 0.01);
+            Assert.IsFalse(Peer(shorter).IsEnabled());
+            Assert.IsTrue(taller.IsFocused && taller.Classes.Contains(":focus-visible"));
+            ActivateHeight(taller);
+            Assert.IsTrue(rows[2].ActualHeight > 100 && shorter.IsEffectivelyEnabled);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task AccessibilityExpandedInspectorSplitterNamesAndResizesBothPanels() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel { Fields = SampleFields() };
