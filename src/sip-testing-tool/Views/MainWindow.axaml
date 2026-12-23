@@ -210,7 +210,8 @@
         </Grid>
         <Grid x:Name="LogContent" Grid.Row="1" RowDefinitions="*,0,0">
           <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Background="{DynamicResource LogBrush}">
-            <editor:TextEditor x:Name="MessageLog" Document="{Binding LogDocument}" IsReadOnly="True" ShowLineNumbers="False" WordWrap="True" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="13" Padding="8" Background="{DynamicResource LogBrush}" AutomationProperties.Name="Sent and Received SIP Message Log">
+            <editor:TextEditor x:Name="MessageLog" Document="{Binding LogDocument}" IsReadOnly="True" ShowLineNumbers="False" WordWrap="True" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="13" Padding="8" Background="{DynamicResource LogBrush}" AutomationProperties.Name="Sent and Received SIP Message Log"
+                               ContextRequested="MessageLog_ContextRequested">
               <editor:TextEditor.ContextMenu>
                 <ContextMenu><MenuItem Header="Copy" Click="CopyLog_Click" /><MenuItem Header="Select all" Click="SelectLog_Click" /><Separator /><MenuItem x:Name="InspectLogMenuItem" Header="Inspect message fields" /></ContextMenu>
               </editor:TextEditor.ContextMenu>

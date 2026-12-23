@@ -79,13 +79,20 @@ public sealed class SipLogInspector : IDisposable
         margin.RefreshMessages();
     }
 
+    internal DocumentLine? MessageAtOffset(int offset)
+    {
+        if (document == null || offset < 0 || offset > document.TextLength) { return null; }
+        var line = document.GetLineByOffset(offset);
+        return line.Length >= 4 && IsMessage(document.GetText(line.Offset, 4)) ? line : null;
+    }
+
+    internal bool IsExpanded(DocumentLine? line) => line != null && line == expandedLine && LineText(line) == expandedText;
+
     public void ExpandMessageAtOffset(int offset)
     {
-        if (document == null || offset < 0 || offset > document.TextLength) { return; }
-        var line = document.GetLineByOffset(offset);
-        var text = document.GetText(line);
-        if (!IsMessage(text)) { return; }
-        if (expandedLine == line && expandedText == text) { Collapse(); return; }
+        if (MessageAtOffset(offset) is not { } line || document == null) { return; }
+        if (IsExpanded(line)) { Collapse(); return; }
+        var text = LineText(line);
         if (previewingDetail) { SetHover(null); }
         expandedLine = line;
         expandedText = text;
@@ -305,7 +312,7 @@ public sealed class SipLogInspector : IDisposable
         InspectOffset(offset ?? -1, pin, args.GetPosition(null));
     }
 
-    private int? PointerOffset(Point point)
+    internal int? PointerOffset(Point point)
     {
         var view = editor.TextArea.TextView;
         if (document == null || !view.VisualLinesValid || !new Rect(view.Bounds.Size).ContainsExclusive(point)) { return null; }

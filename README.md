@@ -89,7 +89,7 @@ These shortcuts apply to the Avalonia app. Application letter shortcuts use **Ct
 | Clear the message log | Ctrl+Shift+X | Cmd+Shift+X |
 | Reset selected command options | Ctrl+R | Cmd+R |
 | Toggle dark mode | Ctrl+D | Cmd+D |
-| Inspect the message at the raw-log caret | Ctrl+Enter | Cmd+Enter |
+| Show or collapse details for the message at the raw-log caret | Ctrl+Enter | Cmd+Enter |
 
 Discover the complete action list and shortcuts in **Actions**, with dark mode under **View**. Contextual hints appear on the Execute button, beside the command dropdown and beside the message-log heading; control and field-label tooltips also show shortcuts. Menus, buttons and shortcuts share their action implementations and availability rules. Shortcuts leave modal dialogs and native file pickers in control.
 
@@ -135,7 +135,9 @@ The ribbon's institution (AO) and terminal (AP) values are read for each executi
 
 Login algorithm identifiers describe **already encoded** values agreed with the SIP server. `0` sends plain text. Changing an identifier does not perform encryption; the tool sends the visible credentials as entered. Field mappings follow the [SIP2 protocol definition](https://developers.exlibrisgroup.com/wp-content/uploads/2020/01/3M-Standard-Interchange-Protocol-Version-2.00.pdf); Notice update retains the existing server-specific message 43 implementation. The desktop app and console use the shared SIP client. The field reference and Polaris decoding are shared in `sip-core/Inspection`, so descriptions and compound values stay consistent.
 
-The app provides **View → Dark mode** and previews theme changes in the settings dialog; cancelling restores the original theme. Its field table uses virtualized rows, selectable cells and **Copy table** for tab-separated output. **Inspect message fields** in the raw log's context menu inspects the message at the caret. Hover and pinned outlines use a separate drawing layer so moving the pointer preserves text, selection and colors.
+The app provides **View → Dark mode** and previews theme changes in the settings dialog; cancelling restores the original theme. Its field table uses virtualized rows, selectable cells and **Copy table** for tab-separated output. Hover and pinned outlines use a separate drawing layer so moving the pointer preserves text, selection and colors.
+
+Right-click a message and choose **Inspect message fields** to see its details, even when a selection spans multiple messages. **Actions → Inspect message at caret** and the keyboard context menu use the caret position. Both menus show **Collapse message details** for the message already open and disable inspection when there is no message at the target.
 
 The Avalonia app uses cancellable asynchronous connection attempts with a **two-minute connection timeout**, including name resolution. **Cancel** appears beside Connect while an attempt is pending; cancelling or a failed attempt releases the connection controls for an immediate retry. The log and window remain usable while connecting, and errors distinguish name-resolution failures, refused connections and unreachable networks. SIP commands run one at a time and have a 30-second deadline for sending the request and receiving the complete response. The app supports the existing encoding/checksum settings, light/dark themes, Always on Top, settings import/export and log copy/export. Saved defaults live outside the installation in the current user's application-data directory: `%APPDATA%\Clc\SipTestingTool\settings.json` on Windows, normally `~/.config/Clc/SipTestingTool/settings.json` on Linux. Use **Settings → Import settings** to bring across a `.sipc` file from the retired Windows Forms app. Defaults start with automatic connection disabled and empty connection details.
 

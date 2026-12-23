@@ -33,13 +33,6 @@ public partial class MainWindow
         var find = new RelayCommand<bool?>(OpenLogSearch, _ => WindowActionsAvailable && CanFocusInput(MessageLog));
         var next = new RelayCommand(() => NavigateSearch(false), CanNavigateSearch);
         var previous = new RelayCommand(() => NavigateSearch(true), CanNavigateSearch);
-        var inspect = new RelayCommand(() =>
-        {
-            if (WindowActionsAvailable && CanFocusInput(MessageLog))
-            {
-                LogInspection.ExpandMessageAtOffset(MessageLog.CaretOffset);
-            }
-        }, () => WindowActionsAvailable && CanFocusInput(MessageLog));
         var nextPanel = new RelayCommand(() => NavigatePanel(1), CanNavigatePanels);
         var previousPanel = new RelayCommand(() => NavigatePanel(-1), CanNavigatePanels);
         RegisterAction(ConnectMenuItem, shortcuts.Connect, connect);
@@ -62,13 +55,7 @@ public partial class MainWindow
         FindPreviousMenuItem.Header = "Find previous (" + DesktopShortcuts.Label(shortcuts.FindPreviousAlternative) + ")";
         ToolTip.SetTip(FindNextMenuItem, DesktopShortcuts.Label(shortcuts.FindNext) + " / " + DesktopShortcuts.Label(shortcuts.FindNextAlternative));
         ToolTip.SetTip(FindPreviousMenuItem, DesktopShortcuts.Label(shortcuts.FindPrevious) + " / " + DesktopShortcuts.Label(shortcuts.FindPreviousAlternative));
-        // Only the transcript owns the inspection key. Find retains Enter/Shift+Enter.
-        RegisterAction(InspectMessageMenuItem, shortcuts.InspectMessage, inspect,
-            canHandle: () => MessageLog.TextArea.IsFocused);
-        InspectLogMenuItem.Command = inspect;
-        InspectLogMenuItem.InputGesture = shortcuts.InspectMessage;
-        AutomationProperties.SetHelpText(MessageLog, "Inspect message at caret. Shortcut: " + DesktopShortcuts.Label(shortcuts.InspectMessage));
-        SetActionTip(InspectLogMenuItem, "Inspect message at caret", shortcuts.InspectMessage);
+        ConfigureInspection(shortcuts.InspectMessage);
         RegisterAction(NextPanelMenuItem, shortcuts.NextPanel, nextPanel, suppressRepeat: false);
         RegisterAction(PreviousPanelMenuItem, shortcuts.PreviousPanel, previousPanel, suppressRepeat: false);
         ConnectButton.Command = connect;
@@ -88,6 +75,46 @@ public partial class MainWindow
             var index = CurrentPanel();
             if (index >= 0) { lastPanel = index; }
         };
+    }
+
+    private void ConfigureInspection(KeyGesture gesture)
+    {
+        bool CanInspect(int? offset) => WindowActionsAvailable && CanFocusInput(MessageLog)
+            && LogInspection.MessageAtOffset(offset ?? MessageLog.CaretOffset) != null;
+        var inspect = new RelayCommand<int?>(offset =>
+        {
+            if (CanInspect(offset)) { LogInspection.ExpandMessageAtOffset(offset ?? MessageLog.CaretOffset); }
+        }, CanInspect);
+
+        // Only the transcript owns the inspection key. Find retains Enter/Shift+Enter.
+        RegisterAction(InspectMessageMenuItem, gesture, inspect, canHandle: () => MessageLog.TextArea.IsFocused);
+        InspectLogMenuItem.Command = inspect;
+        InspectLogMenuItem.InputGesture = gesture;
+        AutomationProperties.SetHelpText(MessageLog, "Toggle message details at caret. Shortcut: " + DesktopShortcuts.Label(gesture));
+
+        void UpdateItem(MenuItem item, int offset, string inspectLabel)
+        {
+            // An append can move the caret while a menu is open. Keep the command
+            // on the message that supplied the label, even at the end of the log.
+            var line = LogInspection.MessageAtOffset(offset);
+            item.CommandParameter = line?.Offset ?? -1;
+            var label = LogInspection.IsExpanded(line) ? "Collapse message details" : inspectLabel;
+            item.Header = label;
+            SetActionTip(item, label, gesture);
+            inspect.NotifyCanExecuteChanged();
+        }
+        ActionsMenu.SubmenuOpened += (_, _) => UpdateItem(InspectMessageMenuItem, MessageLog.CaretOffset, "Inspect message at caret");
+        MessageLog.ContextMenu!.Opened += (_, _) =>
+            UpdateItem(InspectLogMenuItem, (int?)InspectLogMenuItem.CommandParameter ?? MessageLog.CaretOffset, "Inspect message fields");
+        MessageLog.ContextMenu.Closed += (_, _) => InspectLogMenuItem.CommandParameter = null;
+    }
+
+    private void MessageLog_ContextRequested(object? sender, ContextRequestedEventArgs args)
+    {
+        // A right-click inside selected text can leave the caret on another message.
+        // Reserve null for keyboard invocation and use an invalid offset for empty space.
+        InspectLogMenuItem.CommandParameter = args.TryGetPosition(MessageLog.TextArea.TextView, out var point)
+            ? LogInspection.PointerOffset(point) ?? -1 : null;
     }
 
     private void RegisterAction(MenuItem menu, KeyGesture gesture, IRelayCommand command,
