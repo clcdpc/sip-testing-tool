@@ -84,8 +84,10 @@ public sealed partial class DesktopParityTests
             log.ScrollToHome();
             Layout(window);
             log.Select(4, 2);
+            model.AppendTransaction(new() { Message = request, Response = wrapped });
             log.SearchPanel.Open();
             Layout(window);
+            Assert.AreEqual(0, view.VerticalOffset, "Opening search must suppress a pending scroll.");
             model.AppendTransaction(new() { Message = request, Response = wrapped });
             Layout(window);
             Assert.AreEqual(0, view.VerticalOffset);
