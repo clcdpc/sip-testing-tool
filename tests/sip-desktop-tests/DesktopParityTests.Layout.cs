@@ -48,7 +48,7 @@ public sealed partial class DesktopParityTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public Task DetailsHeightControlsFitWithLongTitlesAtNarrowAndWideSizes(bool dark) => ui.Dispatch(() =>
+    public Task DetailsHeaderFitsWithLongTitlesAtNarrowAndWideSizes(bool dark) => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
         model.Preferences.DarkTheme = dark;
@@ -71,9 +71,8 @@ public sealed partial class DesktopParityTests
                 var title = text.Single(b => b.Text == "Deposit-account activity response (Polaris)");
                 var number = text.Single(b => b.Text == "Received message 1");
                 var heading = text.Single(b => b.Text == "Field");
-                var buttons = panel.GetVisualDescendants().OfType<Button>().Where(b => Peer(b).GetName() is
-                    "Increase details height" or "Decrease details height" or "Copy table" or "Collapse").ToArray();
-                Assert.HasCount(4, buttons);
+                var buttons = panel.GetVisualDescendants().OfType<Button>().Where(b => b.FindAncestorOfType<ListBox>() == null).ToArray();
+                CollectionAssert.AreEqual(new[] { "Copy table", "Collapse" }, buttons.Select(b => Peer(b).GetName()).ToArray());
                 var top = heading.TranslatePoint(default, panel)!.Value.Y;
                 var left = buttons[0].TranslatePoint(default, panel)!.Value.X;
                 foreach (var label in new[] { title, number })

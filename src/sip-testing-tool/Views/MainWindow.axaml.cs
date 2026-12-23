@@ -73,7 +73,15 @@ public partial class MainWindow : Window
             if (args.Property == ActualThemeVariantProperty) { RefreshLogTheme(); }
         };
         LogContent.RowDefinitions[0].MinHeight = 100;
-        MessageFields.HeightAdjustmentRequested += AdjustDetailsHeight;
+        // Thumb starts a drag on right press too. Leave release to the native context menu.
+        InspectorDivider.AddHandler(PointerPressedEvent, (_, args) =>
+        {
+            if (args.GetCurrentPoint(InspectorDivider).Properties.IsRightButtonPressed) { args.Handled = true; }
+        }, RoutingStrategies.Tunnel);
+        DetailsHeightMenu.Opening += (_, args) => args.Cancel = !WindowActionsAvailable;
+        IncreaseDetailsHeightItem.Click += (_, _) => AdjustDetailsHeight(true);
+        DecreaseDetailsHeightItem.Click += (_, _) => AdjustDetailsHeight(false);
+        ResetDetailsHeightItem.Click += (_, _) => ResetDetailsHeight();
         // A grid row can reach its limit without changing the panel's pixel-rounded bounds.
         LogContent.LayoutUpdated += (_, _) => UpdateDetailsLimits();
         LogInspection.ExpansionChanged += expanded =>
@@ -82,10 +90,11 @@ public partial class MainWindow : Window
             if (expanded && !MessageFields.IsVisible)
             {
                 LogContent.RowDefinitions[1].Height = new GridLength(6);
-                LogContent.RowDefinitions[2].Height = new GridLength(Math.Clamp(LogContent.Bounds.Height * 0.45, 150, 260));
+                ResetDetailsHeight();
             }
             if (!expanded)
             {
+                DetailsHeightMenu.Close();
                 LogContent.RowDefinitions[1].Height = new GridLength(0);
                 LogContent.RowDefinitions[2].Height = new GridLength(0);
             }
@@ -162,21 +171,34 @@ public partial class MainWindow : Window
         MessageLog.ScrollToEnd();
     }
 
-    private void UpdateDetailsLimits()
+    private void ResetDetailsHeight()
     {
-        if (!MessageFields.IsVisible) { return; }
+        var details = LogContent.RowDefinitions[2];
+        var height = Math.Clamp(LogContent.Bounds.Height * 0.45, 150, 260);
+        details.Height = new GridLength(Math.Clamp(height, details.MinHeight, MaximumDetailsHeight()));
+    }
+
+    private double MaximumDetailsHeight()
+    {
         var rows = LogContent.RowDefinitions;
         var details = rows[2];
         // The grid can distribute a fractional pixel differently as the split moves.
         // Compute the constraint from the fixed divider size, independent of that split.
+        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, RenderScaling);
+        return Math.Max(details.MinHeight, LogContent.Bounds.Height - divider - rows[0].MinHeight);
+    }
+
+    private void UpdateDetailsLimits()
+    {
+        if (!MessageFields.IsVisible) { return; }
+        var details = LogContent.RowDefinitions[2];
+        details.MaxHeight = MaximumDetailsHeight();
         var scale = RenderScaling;
-        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, scale);
-        details.MaxHeight = Math.Max(details.MinHeight, LogContent.Bounds.Height - divider - rows[0].MinHeight);
         // Round each position as the grid does. Subtracting logical heights first can
         // turn a half-pixel tie into apparent movement at an exhausted limit.
         var height = Math.Round(details.ActualHeight * scale);
-        MessageFields.SetHeightActions(height < Math.Round(details.MaxHeight * scale),
-            height > Math.Round(details.MinHeight * scale));
+        IncreaseDetailsHeightItem.IsEnabled = height < Math.Round(details.MaxHeight * scale);
+        DecreaseDetailsHeightItem.IsEnabled = height > Math.Round(details.MinHeight * scale);
     }
 
     private void AdjustDetailsHeight(bool increase)
@@ -305,7 +327,7 @@ public partial class MainWindow : Window
                 if (!WindowActionsAvailable || (suppressRepeat && !shortcutKeysDown.Add(gesture.Key))) { return; }
                 var action = command();
                 if (action?.CanExecute(null) == true) { action.Execute(null); }
-            }, () => canHandle?.Invoke() ?? true)
+            }, () => !DetailsHeightMenu.IsOpen && (canHandle?.Invoke() ?? true))
         });
     }
 
@@ -346,7 +368,7 @@ public partial class MainWindow : Window
         if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None)
         {
             if (!WindowActionsAvailable) { args.Handled = true; return; }
-            if (MainMenu.IsOpen || MessageLog.ContextMenu?.IsOpen == true) { return; }
+            if (MainMenu.IsOpen || MessageLog.ContextMenu?.IsOpen == true || DetailsHeightMenu.IsOpen) { return; }
             // A closed menu header consumes Escape before it bubbles to the window.
             if (MainMenu.IsKeyboardFocusWithin || MessageFields.IsKeyboardFocusWithin || MessageLog.IsKeyboardFocusWithin)
             {

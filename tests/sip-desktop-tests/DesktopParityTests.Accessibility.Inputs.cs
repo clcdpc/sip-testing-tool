@@ -466,7 +466,7 @@ public sealed partial class DesktopParityTests
     [DataRow(true, 1.0)]
     [DataRow(false, 1.5)]
     [DataRow(true, 1.75)]
-    public Task AccessibilityDetailsHeightButtonsRespectSplitterLimitsAndSelection(bool dark, double scale) => ui.Dispatch(() =>
+    public Task AccessibilityDetailsHeightMenuRespectsSplitterLimitsAndSelection(bool dark, double scale) => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
         model.Preferences.DarkTheme = dark;
@@ -488,38 +488,39 @@ public sealed partial class DesktopParityTests
             var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
             Press(window, Key.Down);
             var selected = table.SelectedItem;
-            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
-            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
-            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
-            void Click(Button button)
+            var (taller, shorter, reset) = HeightCommands(splitter);
+            void Click(MenuItem item)
             {
-                ActivateHeightButton(window, button, keyboard: false);
+                ActivateHeightCommand(window, item, keyboard: false);
                 Assert.AreSame(selected, table.SelectedItem);
                 Assert.IsTrue(log.ActualHeight >= 100 && details.ActualHeight >= 100);
                 Assert.AreEqual(grid.Bounds.Height, log.ActualHeight + splitter.Bounds.Height + details.ActualHeight, 1);
             }
             var initial = details.ActualHeight;
+            Assert.AreEqual(10, splitter.KeyboardIncrement);
             Click(taller);
-            Assert.IsTrue(details.ActualHeight > initial && log.ActualHeight > 100);
+            Assert.AreEqual(initial + 4 * splitter.KeyboardIncrement, details.ActualHeight, 1);
+            Assert.IsTrue(log.ActualHeight > 100);
             Click(shorter);
             Assert.AreEqual(initial, details.ActualHeight, 1);
-            foreach (var button in new[] { shorter, taller })
+            foreach (var item in new[] { shorter, taller })
             {
-                var opposite = button == taller ? shorter : taller;
-                for (var i = 0; i < 20 && button.IsEffectivelyEnabled; i++) { Click(button); }
-                Assert.IsFalse(Peer(button).IsEnabled());
-                Assert.AreEqual(100, (button == taller ? log : details).ActualHeight, 1);
+                var opposite = item == taller ? shorter : taller;
+                for (var i = 0; i < 20 && item.IsEffectivelyEnabled; i++) { Click(item); }
+                Assert.IsFalse(Peer(item).IsEnabled());
+                Assert.AreEqual(100, (item == taller ? log : details).ActualHeight, 1);
                 Click(opposite);
-                Assert.IsTrue(button.Focus(NavigationMethod.Tab));
-                Assert.IsTrue(button.Classes.Contains(":focus-visible"));
-                Press(window, Key.Enter);
-                Layout(window);
-                Assert.IsFalse(Peer(button).IsEnabled());
-                Assert.IsTrue(opposite.IsFocused && opposite.Classes.Contains(":focus-visible"));
+                ActivateHeightCommand(window, item, keyboard: true);
+                Assert.IsFalse(Peer(item).IsEnabled());
                 Click(opposite);
             }
             window.Height = 900;
             Layout(window);
+            Click(reset);
+            Assert.AreEqual(260, details.ActualHeight, 1);
+            Assert.IsTrue(details.ActualHeight > initial);
+            Click(reset);
+            Assert.AreEqual(260, details.ActualHeight, 1);
             for (var i = 0; i < 20 && taller.IsEffectivelyEnabled; i++) { Click(taller); }
             Assert.IsFalse(taller.IsEffectivelyEnabled);
             foreach (var height in new[] { 899, 850, 801, 751, 750, 720 })
@@ -541,12 +542,9 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual(maximum, details.ActualHeight, 0.01);
             Assert.IsFalse(taller.IsEffectivelyEnabled);
             Click(shorter);
-            Assert.IsTrue(taller.Focus(NavigationMethod.Tab));
-            Press(window, Key.Enter);
-            Layout(window);
+            ActivateHeightCommand(window, taller, keyboard: true);
             Assert.AreEqual(maximum, details.ActualHeight, 0.01);
             Assert.IsFalse(taller.IsEffectivelyEnabled);
-            Assert.IsTrue(shorter.IsFocused && shorter.Classes.Contains(":focus-visible"));
             Click(shorter);
             var beforeDrag = details.ActualHeight;
             var start = splitter.TranslatePoint(new Point(50, 3), window)!.Value;
@@ -556,6 +554,9 @@ public sealed partial class DesktopParityTests
             window.MouseUp(start + new Vector(0, 30), MouseButton.Left);
             Layout(window);
             Assert.IsTrue(details.ActualHeight < beforeDrag);
+            Click(reset);
+            Assert.AreEqual(initial, details.ActualHeight, 1);
+            Click(taller);
             var adjusted = details.ActualHeight;
             window.LogInspection.ExpandMessageAtOffset(0);
             Layout(window);
@@ -563,7 +564,7 @@ public sealed partial class DesktopParityTests
             Assert.AreEqual(0, table.SelectedIndex);
             Press(window, Key.Escape);
             Layout(window);
-            Assert.IsFalse(taller.IsEffectivelyVisible || shorter.IsEffectivelyVisible);
+            Assert.IsFalse(splitter.IsEffectivelyVisible || splitter.ContextMenu!.IsOpen);
             Assert.IsTrue(window.FocusManager!.GetFocusedElement() is Button);
             window.LogInspection.ExpandMessageAtOffset(offset);
             Layout(window);
@@ -573,22 +574,135 @@ public sealed partial class DesktopParityTests
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
-    private static void ActivateHeightButton(MainWindow window, Button button, bool keyboard)
+    [TestMethod]
+    public Task AccessibilityDetailsHeightMenuPreservesPinAndResetsWithinCurrentLimits() => ui.Dispatch(() =>
     {
-        Assert.IsTrue(Peer(button).IsEnabled());
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = ChecksumMessage;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var grid = (Grid)splitter.Parent!;
+            var details = grid.RowDefinitions[2];
+            var (increase, decrease, reset) = HeightCommands(splitter);
+            var log = window.FindControl<AvaloniaEdit.TextEditor>("MessageLog")!;
+            var pin = ChecksumPoint(window, log);
+            window.MouseMove(pin);
+            window.MouseDown(pin, MouseButton.Left);
+            window.MouseUp(pin, MouseButton.Left);
+            Assert.AreEqual("AZ", window.LogInspection.PinnedField?.Identifier);
+            var initial = details.ActualHeight;
+            var point = splitter.TranslatePoint(new Point(50, 3), window)!.Value;
+            window.MouseMove(point);
+            window.MouseDown(point, MouseButton.Right);
+            window.MouseMove(point + new Vector(0, 2), RawInputModifiers.RightMouseButton);
+            window.MouseUp(point + new Vector(0, 2), MouseButton.Right);
+            Layout(window);
+            Assert.IsTrue(splitter.ContextMenu!.IsOpen);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu.IsOpen);
+            Assert.AreEqual(initial, details.ActualHeight);
+            Assert.AreEqual("AZ", window.LogInspection.PinnedField?.Identifier);
+
+            Assert.IsTrue(splitter.Focus(NavigationMethod.Tab));
+            Press(window, Key.Down);
+            Layout(window);
+            Assert.AreEqual(initial - splitter.KeyboardIncrement, details.ActualHeight);
+            ActivateHeightCommand(window, reset, keyboard: true);
+            Assert.AreEqual(initial, details.ActualHeight);
+            Assert.AreEqual("AZ", window.LogInspection.PinnedField?.Identifier);
+
+            splitter.KeyboardIncrement = 5;
+            ActivateHeightCommand(window, increase, keyboard: false);
+            Assert.AreEqual(initial + 20, details.ActualHeight);
+            grid.Height = 240;
+            Layout(window);
+            Assert.IsFalse(Peer(increase).IsEnabled());
+            Press(window, Key.Down);
+            Layout(window);
+            Assert.IsTrue(Peer(increase).IsEnabled());
+            ActivateHeightCommand(window, reset, keyboard: false);
+            Assert.AreEqual(134, details.ActualHeight);
+            Assert.AreEqual(100, grid.RowDefinitions[0].ActualHeight);
+            Assert.IsFalse(Peer(increase).IsEnabled());
+            Assert.IsTrue(Peer(decrease).IsEnabled());
+            grid.Height = 300;
+            Layout(window);
+            ActivateHeightCommand(window, reset, keyboard: false);
+            Assert.AreEqual(150, details.ActualHeight);
+            OpenHeightMenu(window, splitter, keyboard: true);
+            window.LogInspection.Collapse();
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu.IsOpen || splitter.IsVisible);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    private static (MenuItem Increase, MenuItem Decrease, MenuItem Reset) HeightCommands(GridSplitter splitter)
+    {
+        var menu = splitter.ContextMenu;
+        Assert.IsNotNull(menu);
+        Assert.HasCount(4, menu.Items);
+        Assert.IsInstanceOfType<Separator>(menu.Items[2]);
+        var items = menu.Items.OfType<MenuItem>().ToArray();
+        CollectionAssert.AreEqual(new[] { "Increase details height", "Decrease details height", "Reset details height" },
+            items.Select(item => item.Header).ToArray());
+        return (items[0], items[1], items[2]);
+    }
+
+    private static void OpenHeightMenu(MainWindow window, GridSplitter splitter, bool keyboard)
+    {
+        var position = splitter.Bounds.Y;
         if (keyboard)
         {
-            Assert.IsTrue(button.Focus(NavigationMethod.Tab));
+            Assert.IsTrue(splitter.Focus(NavigationMethod.Tab));
+            Press(window, Key.Apps);
+        }
+        else
+        {
+            var point = splitter.TranslatePoint(new Rect(splitter.Bounds.Size).Center, window)!.Value;
+            window.MouseMove(point);
+            window.MouseDown(point, MouseButton.Right);
+            window.MouseUp(point, MouseButton.Right);
+        }
+        Layout(window);
+        Assert.IsTrue(splitter.ContextMenu!.IsOpen);
+        Assert.AreEqual(position, splitter.Bounds.Y);
+        foreach (var item in splitter.ContextMenu.Items.OfType<MenuItem>())
+        {
+            Assert.AreEqual(item.Header, Peer(item).GetName());
+        }
+    }
+
+    private static void ActivateHeightCommand(MainWindow window, MenuItem item, bool keyboard)
+    {
+        var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+        var previous = window.FocusManager!.GetFocusedElement();
+        OpenHeightMenu(window, splitter, keyboard);
+        Assert.IsTrue(Peer(item).IsEnabled());
+        if (keyboard)
+        {
+            for (var i = 0; i < 3 && !item.IsFocused; i++) { Press(window, Key.Down); }
+            Assert.IsTrue(item.IsFocused);
             Press(window, Key.Enter);
         }
         else
         {
-            var point = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
-            window.MouseMove(point);
-            window.MouseDown(point, MouseButton.Left);
-            window.MouseUp(point, MouseButton.Left);
+            var popup = TopLevel.GetTopLevel(item)!;
+            var point = item.TranslatePoint(new Rect(item.Bounds.Size).Center, popup)!.Value;
+            popup.MouseMove(point);
+            popup.MouseDown(point, MouseButton.Left);
+            popup.MouseUp(point, MouseButton.Left);
         }
         Layout(window);
+        Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+        Assert.AreSame(keyboard ? splitter : previous, window.FocusManager.GetFocusedElement());
     }
 
     [TestMethod]
@@ -610,28 +724,25 @@ public sealed partial class DesktopParityTests
             Layout(window);
             window.LogInspection.ExpandMessageAtOffset(0);
             Layout(window);
-            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
             var rows = window.FindControl<Grid>("LogContent")!.RowDefinitions;
             var details = rows[2];
-            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
-            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
-            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var (taller, shorter, _) = HeightCommands(splitter);
             var action = increase ? taller : shorter;
             var reverse = increase ? shorter : taller;
             var limit = increase ? details.MaxHeight : details.MinHeight;
             for (var i = 0; i < 20 && details.Height.Value != limit; i++)
             {
                 var before = details.ActualHeight;
-                ActivateHeightButton(window, action, keyboard);
+                ActivateHeightCommand(window, action, keyboard);
                 Assert.IsTrue(increase ? details.ActualHeight > before : details.ActualHeight < before);
             }
             Assert.AreEqual(limit, details.Height.Value);
             Assert.AreEqual(100 * scale, Math.Round((increase ? rows[0] : details).ActualHeight * scale), 0.5);
             Assert.IsFalse(Peer(action).IsEnabled(), $"Requested {limit}, arranged {details.ActualHeight}.");
             Assert.IsFalse(action.IsEffectivelyEnabled);
-            Assert.IsTrue(reverse.IsFocused && reverse.Classes.Contains(":focus-visible"));
             var atLimit = details.ActualHeight;
-            ActivateHeightButton(window, reverse, keyboard);
+            ActivateHeightCommand(window, reverse, keyboard);
             Assert.IsTrue(increase ? details.ActualHeight < atLimit : details.ActualHeight > atLimit);
             Assert.IsTrue(Peer(action).IsEnabled());
         }
@@ -659,12 +770,11 @@ public sealed partial class DesktopParityTests
             Press(window, Key.Down);
             var selected = table.SelectedItem;
             Assert.IsNotNull(selected);
-            var buttons = panel.GetVisualDescendants().OfType<Button>().ToArray();
-            var taller = buttons.Single(b => Peer(b).GetName() == "Increase details height");
-            var shorter = buttons.Single(b => Peer(b).GetName() == "Decrease details height");
-            void ActivateHeight(Button button)
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var (taller, shorter, _) = HeightCommands(splitter);
+            void ActivateHeight(MenuItem item)
             {
-                ActivateHeightButton(window, button, keyboard);
+                ActivateHeightCommand(window, item, keyboard);
                 Assert.AreSame(selected, table.SelectedItem);
                 Assert.IsTrue(rows[0].ActualHeight >= 100 && rows[2].ActualHeight >= 100);
             }
@@ -677,18 +787,15 @@ public sealed partial class DesktopParityTests
                 if (taller.IsEffectivelyEnabled) { ActivateHeight(taller); }
                 Assert.AreEqual(100, rows[0].ActualHeight, 1);
                 Assert.IsFalse(Peer(taller).IsEnabled(), $"Height {height}, details {rows[2].ActualHeight} of {rows[2].MaxHeight}.");
-                Assert.IsTrue(shorter.IsFocused && shorter.Classes.Contains(":focus-visible"));
             }
             var maximum = rows[2].ActualHeight;
             ActivateHeight(shorter);
             Assert.IsTrue(rows[2].ActualHeight < maximum);
             ActivateHeight(taller);
             Assert.IsFalse(Peer(taller).IsEnabled());
-            Assert.IsTrue(shorter.IsFocused);
             for (var i = 0; i < 20 && shorter.IsEffectivelyEnabled; i++) { ActivateHeight(shorter); }
             Assert.AreEqual(100, rows[2].ActualHeight, 0.01);
             Assert.IsFalse(Peer(shorter).IsEnabled());
-            Assert.IsTrue(taller.IsFocused && taller.Classes.Contains(":focus-visible"));
             ActivateHeight(taller);
             Assert.IsTrue(rows[2].ActualHeight > 100 && shorter.IsEffectivelyEnabled);
         }
@@ -696,9 +803,12 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
-    public Task AccessibilityExpandedInspectorSplitterNamesAndResizesBothPanels() => ui.Dispatch(() =>
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task AccessibilityExpandedInspectorSplitterNamesAndResizesBothPanels(bool dark) => ui.Dispatch(() =>
     {
-        using var model = new MainWindowViewModel { Fields = SampleFields() };
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
         var window = new MainWindow { DataContext = model };
         window.Show();
         try
@@ -706,26 +816,59 @@ public sealed partial class DesktopParityTests
             Layout(window);
             var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
             Assert.IsFalse(splitter.IsVisible);
-            model.AppendTransaction(new() { Message = "9300CNtest-user|COtest-password|", Response = response });
+            model.AppendTransaction(new() { Message = "9901002.00", Response = "98YYYYNN01000320260101    1200002.00AOExample|" });
             Layout(window);
             window.LogInspection.ExpandMessageAtOffset(model.LogDocument.GetLineByNumber(2).Offset);
             Layout(window);
             Assert.IsTrue(splitter.IsEffectivelyVisible);
             AssertNamed(splitter, "Resize message log and details");
-            Assert.AreEqual("Use Up and Down Arrow keys to adjust panel heights.", Peer(splitter).GetHelpText());
-            Assert.IsTrue(splitter.Focus());
+            StringAssert.Contains(Peer(splitter).GetHelpText(), "Up and Down");
+            StringAssert.Contains(Peer(splitter).GetHelpText(), "context menu");
+            StringAssert.Contains(ToolTip.GetTip(splitter)!.ToString(), "right-click");
+            var export = window.FindControl<Button>("ExportLogButton")!;
+            var unfocused = splitter.Background;
+            Assert.IsTrue(export.Focus(NavigationMethod.Tab));
+            for (var i = 0; i < 5 && !splitter.IsFocused; i++) { Press(window, Key.Tab); }
+            Assert.IsTrue(splitter.IsFocused && splitter.Classes.Contains(":focus-visible"));
+            Press(window, Key.Tab);
+            Assert.AreEqual("Copy table", Peer((Control)window.FocusManager!.GetFocusedElement()!).GetName());
+            Press(window, Key.Tab, RawInputModifiers.Shift);
+            Assert.IsTrue(splitter.IsFocused && splitter.Classes.Contains(":focus-visible"));
+            SaveFrame(window, $"details-focus-{dark}");
             var grid = (Grid)splitter.Parent!;
             var logHeight = grid.RowDefinitions[0].ActualHeight;
             var detailsHeight = grid.RowDefinitions[2].ActualHeight;
             Press(window, Key.Up);
             Layout(window);
-            Assert.IsTrue(grid.RowDefinitions[0].ActualHeight < logHeight);
-            Assert.IsTrue(grid.RowDefinitions[2].ActualHeight > detailsHeight);
+            Assert.AreEqual(logHeight - splitter.KeyboardIncrement, grid.RowDefinitions[0].ActualHeight, 1);
+            Assert.AreEqual(detailsHeight + splitter.KeyboardIncrement, grid.RowDefinitions[2].ActualHeight, 1);
+            Assert.IsTrue(splitter.IsFocused);
             Press(window, Key.Down);
             Layout(window);
             Assert.AreEqual(logHeight, grid.RowDefinitions[0].ActualHeight, 1);
             Assert.AreEqual(detailsHeight, grid.RowDefinitions[2].ActualHeight, 1);
             Assert.IsTrue(splitter.IsFocused);
+            OpenHeightMenu(window, splitter, keyboard: true);
+            Press(window, Key.Down);
+            SaveFrame(TopLevel.GetTopLevel(splitter.ContextMenu!)!, $"details-menu-{dark}");
+            Press(window, Key.F, ShortcutModifier);
+            Assert.IsFalse(window.FindControl<AvaloniaEdit.TextEditor>("MessageLog")!.SearchPanel.IsOpened);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+            Assert.IsTrue(splitter.IsFocused && splitter.IsVisible);
+            Assert.IsNotNull(splitter.Background);
+            Assert.AreNotEqual(unfocused, splitter.Background);
+            SaveFrame(window, $"details-return-{dark}");
+            Assert.AreEqual(detailsHeight, grid.RowDefinitions[2].ActualHeight);
+            window.LogInspection.Collapse();
+            Layout(window);
+            Assert.IsTrue(export.Focus(NavigationMethod.Tab));
+            for (var i = 0; i < 5; i++)
+            {
+                Press(window, Key.Tab);
+                Assert.IsFalse(splitter.IsFocused);
+            }
         }
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));

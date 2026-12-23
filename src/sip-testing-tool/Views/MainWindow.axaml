@@ -8,6 +8,13 @@
         Icon="/Assets/app.ico" Background="{DynamicResource SurfaceBrush}"
         Topmost="{Binding AlwaysOnTop}" WindowStartupLocation="CenterScreen">
   <Window.Styles>
+    <Style Selector="GridSplitter#InspectorDivider">
+      <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+      <!-- ContextMenu restores focus without the keyboard focus adorner. -->
+      <Style Selector="^:focus:not(:focus-visible)">
+        <Setter Property="Background" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
+      </Style>
+    </Style>
     <Style Selector="Border#OperationMessageArea:not(.error)">
       <Setter Property="Background" Value="{DynamicResource EndpointNoticeBrush}" />
       <Setter Property="CornerRadius" Value="4" />
@@ -209,8 +216,19 @@
               </editor:TextEditor.ContextMenu>
             </editor:TextEditor>
           </Border>
-          <GridSplitter x:Name="InspectorDivider" Grid.Row="1" ResizeDirection="Rows" HorizontalAlignment="Stretch" Background="{DynamicResource LineBrush}" IsVisible="False"
-                        AutomationProperties.Name="Resize message log and details" AutomationProperties.HelpText="Use Up and Down Arrow keys to adjust panel heights." />
+          <GridSplitter x:Name="InspectorDivider" Grid.Row="1" ResizeDirection="Rows" HorizontalAlignment="Stretch" IsVisible="False"
+                        ToolTip.Tip="Drag to resize, use the Up and Down arrow keys, or right-click for more options."
+                        AutomationProperties.Name="Resize message log and details"
+                        AutomationProperties.HelpText="Use Up and Down Arrow keys to resize, or open the context menu to resize or reset.">
+            <GridSplitter.ContextMenu>
+              <ContextMenu x:Name="DetailsHeightMenu">
+                <MenuItem x:Name="IncreaseDetailsHeightItem" Header="Increase details height" />
+                <MenuItem x:Name="DecreaseDetailsHeightItem" Header="Decrease details height" />
+                <Separator />
+                <MenuItem x:Name="ResetDetailsHeightItem" Header="Reset details height" />
+              </ContextMenu>
+            </GridSplitter.ContextMenu>
+          </GridSplitter>
           <views:MessageFieldsPanel x:Name="MessageFields" Grid.Row="2" IsVisible="False" />
         </Grid>
       </Grid>

@@ -295,21 +295,40 @@ public sealed partial class DesktopParityTests
             var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
             Press(window, Key.Down);
             var copy = panel.CopyText();
-            var increase = panel.GetVisualDescendants().OfType<Button>().Single(b => Peer(b).GetName() == "Increase details height");
-            increase.Focus(NavigationMethod.Tab);
-            Press(window, Key.Enter);
-            Layout(window);
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var (increase, _, reset) = HeightCommands(splitter);
+            var initialHeight = panel.Bounds.Height;
+            ActivateHeightCommand(window, increase, keyboard: true);
             Press(window, Key.J, ShortcutModifier);
             Press(window, Key.Enter);
             Layout(window);
             StringAssert.Contains(Peer(table.ContainerFromIndex(table.SelectedIndex)!).GetName(), "Patron status, expanded");
-            window.FindControl<GridSplitter>("InspectorDivider")!.Focus();
+            var selected = table.SelectedItem;
+            var rows = panel.Rows;
+            splitter.Focus();
             Press(window, Key.Down);
             Layout(window);
             Assert.AreEqual(copy, panel.CopyText());
             Press(window, Key.F, ShortcutModifier);
             Layout(window);
             var scroll = log.VerticalOffset;
+            var search = SearchInput(log);
+            var transcript = log.Text;
+            OpenHeightMenu(window, splitter, keyboard: false);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+            Assert.IsTrue(search.IsFocused && panel.IsVisible);
+            ActivateHeightCommand(window, reset, keyboard: false);
+            Assert.IsTrue(log.SearchPanel.IsOpened && search.IsFocused);
+            Assert.AreEqual("AO145", search.Text);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Assert.AreEqual(scroll, log.VerticalOffset, 1);
+            Assert.AreEqual(transcript, log.Text);
+            Assert.AreEqual(initialHeight, panel.Bounds.Height);
+            Assert.AreSame(rows, panel.Rows);
+            Assert.AreSame(selected, table.SelectedItem);
+            StringAssert.Contains(Peer(table.ContainerFromIndex(table.SelectedIndex)!).GetName(), "Patron status, expanded");
             var view = log.TextArea.TextView;
             var first = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(1, 9), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
             window.MouseMove(view.TranslatePoint(first - view.ScrollOffset + new Vector(2, 0), window)!.Value);
@@ -385,6 +404,37 @@ public sealed partial class DesktopParityTests
             Assert.IsTrue(log.VerticalOffset > scroll + 1000, "Following resumes on the next append after closing search.");
         }
         finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task NativePickerBlocksDetailsHeightMenu() => ui.Dispatch(async () =>
+    {
+        var provider = new ExportStorageProvider();
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = ChecksumMessage;
+        var window = new MainWindow { DataContext = model };
+        TestStorageProviderFactory.Windows.Add(window, provider);
+        window.Show();
+        try
+        {
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            Assert.IsTrue(splitter.Focus(NavigationMethod.Tab));
+            Press(window, Key.S, ShortcutModifier);
+            Assert.HasCount(1, provider.Saves);
+            Press(window, Key.Apps);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+            provider.Result.SetResult(null);
+            await ((IAsyncRelayCommand)window.FindControl<Button>("ExportLogButton")!.Command!).ExecutionTask!;
+            OpenHeightMenu(window, splitter, keyboard: true);
+            Press(window, Key.Escape);
+            Assert.IsFalse(splitter.ContextMenu.IsOpen);
+        }
+        finally { provider.Result.TrySetResult(null); window.Close(); }
+        return true;
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
