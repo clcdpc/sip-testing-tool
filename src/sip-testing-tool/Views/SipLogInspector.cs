@@ -343,7 +343,7 @@ public sealed class SipLogInspector : IDisposable
 
     private void SelectionChanged(object? sender, EventArgs args)
     {
-        if (!editor.TextArea.Selection.IsEmpty) { pinned = null; SetHover(null); RefreshTheme(); }
+        if (!editor.TextArea.Selection.IsEmpty) { ClearPin(); }
     }
 
     internal void ClearPin()

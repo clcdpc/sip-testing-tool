@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AvaloniaEdit;
 using AvaloniaEdit.Rendering;
@@ -23,6 +25,175 @@ public sealed partial class DesktopParityTests
         Assert.IsTrue(bottom.Y > 0);
         return view.TranslatePoint(new Point(bottom.X + 2, bottom.Y / 2), window)!.Value;
     }
+
+    [TestMethod]
+    [DataRow("unchanged", false)]
+    [DataRow("unchanged", true)]
+    [DataRow("next", false)]
+    [DataRow("next", true)]
+    [DataRow("previous", false)]
+    [DataRow("previous", true)]
+    [DataRow("type", false)]
+    [DataRow("type", true)]
+    [DataRow("all", false)]
+    [DataRow("all", true)]
+    [DataRow("scroll", false)]
+    [DataRow("scroll", true)]
+    public Task FieldHelpDuringSelectionTracksTheOriginalTrigger(string action, bool dismiss) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel { SelectedCommand = Choice(SipCommand.FeePaid) };
+        var middle = action == "scroll" ? string.Concat(Enumerable.Repeat("<-- 941\n", 80)) : ChecksumMessage + "\n";
+        model.LogDocument.Text = ChecksumMessage + "\n" + middle + ChecksumMessage;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var fee = Field<TextBox>(window, "FeeTypeField");
+            var first = ChecksumMessage.IndexOf("test", StringComparison.Ordinal);
+            if (action == "all")
+            {
+                var pin = ChecksumPoint(window, log);
+                window.MouseMove(pin);
+                window.MouseDown(pin, MouseButton.Left);
+                window.MouseUp(pin, MouseButton.Left);
+                Assert.AreEqual("AZ", window.LogInspection.PinnedField?.Identifier);
+            }
+            else
+            {
+                Press(window, Key.F, ShortcutModifier);
+                Layout(window);
+                if (action != "type")
+                {
+                    window.KeyTextInput("test");
+                    Layout(window);
+                    Assert.AreEqual(first, log.SelectionStart);
+                    Assert.AreEqual("test", log.SelectedText);
+                }
+            }
+
+            Assert.IsTrue(fee.Focus());
+            var trigger = ChecksumPoint(window, log);
+            window.MouseMove(trigger);
+            Layout(window);
+            var help = FieldHelp(window);
+            Assert.IsNotNull(help);
+            Assert.AreEqual("AZ", window.LogInspection.HoveredField?.Identifier);
+            if (dismiss)
+            {
+                Press(window, Key.Escape);
+                Layout(window);
+                Assert.IsNull(FieldHelp(window));
+                Assert.IsTrue(fee.IsFocused);
+            }
+            var offset = view.ScrollOffset;
+            if (action == "all")
+            {
+                Assert.IsTrue(log.TextArea.Focus());
+                Assert.IsNotNull(window.LogInspection.PinnedField);
+                Press(window, Key.A, ShortcutModifier);
+                Layout(window);
+                Assert.AreEqual(model.LogDocument.Text, log.SelectedText);
+                Assert.IsNull(window.LogInspection.PinnedField);
+            }
+            else
+            {
+                Assert.IsTrue(log.SearchPanel.IsOpened && fee.IsFocused);
+                CheckFindSelection(window, log, action, first);
+                Assert.IsTrue(action == "type" ? SearchInput(log).IsFocused : fee.IsFocused);
+            }
+
+            Assert.AreEqual(offset, view.ScrollOffset);
+            Assert.AreEqual(trigger, ChecksumPoint(window, log));
+            Assert.IsTrue(view.IsPointerOver);
+            Assert.AreSame(dismiss || action == "scroll" ? null : help, FieldHelp(window));
+            window.MouseMove(trigger + new Vector(2, 0));
+            Layout(window);
+            if (action == "scroll") { Assert.IsNotNull(FieldHelp(window)); }
+            else { Assert.AreSame(dismiss ? null : help, FieldHelp(window)); }
+            window.MouseMove(trigger - new Vector(12, 0));
+            Assert.AreEqual("AY", window.LogInspection.HoveredField?.Identifier);
+            window.MouseMove(trigger);
+            Assert.AreEqual("AZ", window.LogInspection.HoveredField?.Identifier);
+            Assert.IsNotNull(FieldHelp(window));
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    private static void CheckFindSelection(MainWindow window, TextEditor log, string action, int first)
+    {
+        var expected = first;
+        switch (action)
+        {
+            case "type":
+                Assert.IsTrue(SearchInput(log).Focus());
+                window.KeyTextInput("test");
+                break;
+            case "next":
+                Press(window, Key.F3);
+                expected += ChecksumMessage.Length + 1;
+                break;
+            case "previous":
+                Press(window, Key.F3, RawInputModifiers.Shift);
+                expected = log.Text.LastIndexOf("test", StringComparison.Ordinal);
+                break;
+            case "scroll":
+                Press(window, Key.F3);
+                Layout(window);
+                Assert.AreEqual(log.Text.LastIndexOf("test", StringComparison.Ordinal), log.SelectionStart);
+                Assert.AreEqual("test", log.SelectedText);
+                Assert.IsTrue(log.VerticalOffset > log.TextArea.TextView.DefaultLineHeight);
+                Assert.IsNull(FieldHelp(window));
+                Assert.IsNull(window.LogInspection.HoveredField);
+                Press(window, Key.F3, RawInputModifiers.Shift);
+                break;
+            case "unchanged":
+                break;
+            default:
+                Assert.Fail($"Unexpected Find action {action}");
+                break;
+        }
+        Layout(window);
+        Assert.IsTrue(log.SearchPanel.IsOpened);
+        Assert.AreEqual("test", log.SelectedText);
+        Assert.AreEqual(expected, log.SelectionStart);
+    }
+
+    [TestMethod]
+    public Task FieldHelpClosesDuringDragAndSelectedTextCanBeCopied() => ui.Dispatch(async () =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = ChecksumMessage;
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var start = ChecksumPoint(window, log);
+            var end = start + new Vector(4 * log.TextArea.TextView.WideSpaceWidth, 0);
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            Assert.IsNotNull(FieldHelp(window));
+            Assert.IsNotNull(window.LogInspection.PinnedField);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            Layout(window);
+            Assert.AreEqual("AZ12", log.SelectedText);
+            Assert.IsNull(window.LogInspection.PinnedField);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseUp(end, MouseButton.Left);
+            Press(window, Key.C, ShortcutModifier);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.AreEqual("AZ12", await window.Clipboard!.TryGetTextAsync());
+            window.MouseMove(end + new Vector(2, 0));
+            Assert.IsNotNull(FieldHelp(window));
+            Assert.AreEqual("AZ12", log.SelectedText);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
     [DataRow(0.0, 1.0)]
