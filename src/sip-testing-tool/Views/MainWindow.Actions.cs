@@ -92,17 +92,37 @@ public partial class MainWindow
         InspectLogMenuItem.InputGesture = gesture;
         AutomationProperties.SetHelpText(MessageLog, "Toggle message details at caret. Shortcut: " + DesktopShortcuts.Label(gesture));
 
+        void UpdateShortcut(MenuItem item)
+        {
+            // The shortcut always follows the caret, even when the menu targets a different message.
+            if (item.CommandParameter is int target && LogInspection.MessageAtOffset(MessageLog.CaretOffset)?.Offset == target)
+            {
+                item.InputGesture = gesture;
+                SetActionTip(item, (string)item.Header!, gesture);
+            }
+            else
+            {
+                item.InputGesture = null;
+                ToolTip.SetTip(item, null);
+                item.ClearValue(AutomationProperties.HelpTextProperty);
+            }
+        }
+
         void UpdateItem(MenuItem item, int offset, string inspectLabel)
         {
             // An append can move the caret while a menu is open. Keep the command
             // on the message that supplied the label, even at the end of the log.
             var line = LogInspection.MessageAtOffset(offset);
             item.CommandParameter = line?.Offset ?? -1;
-            var label = LogInspection.IsExpanded(line) ? "Collapse message details" : inspectLabel;
-            item.Header = label;
-            SetActionTip(item, label, gesture);
+            item.Header = LogInspection.IsExpanded(line) ? "Collapse message details" : inspectLabel;
+            UpdateShortcut(item);
             inspect.NotifyCanExecuteChanged();
         }
+        MessageLog.TextArea.Caret.PositionChanged += (_, _) =>
+        {
+            if (ActionsMenu.IsSubMenuOpen) { UpdateShortcut(InspectMessageMenuItem); }
+            if (MessageLog.ContextMenu!.IsOpen) { UpdateShortcut(InspectLogMenuItem); }
+        };
         ActionsMenu.SubmenuOpened += (_, _) => UpdateItem(InspectMessageMenuItem, MessageLog.CaretOffset, "Inspect message at caret");
         MessageLog.ContextMenu!.Opened += (_, _) =>
             UpdateItem(InspectLogMenuItem, (int?)InspectLogMenuItem.CommandParameter ?? MessageLog.CaretOffset, "Inspect message fields");

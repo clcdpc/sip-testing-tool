@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using AvaloniaEdit;
 using AvaloniaEdit.Rendering;
 using Clc.Sip.Desktop.Models;
@@ -112,6 +113,19 @@ public sealed partial class DesktopParityTests
         return true;
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
+    private static void AssertInspectionHint(MenuItem item, string label, bool showShortcut)
+    {
+        Assert.AreEqual(label, item.Header);
+        Assert.AreEqual(label, Peer(item).GetName());
+        var gesture = new KeyGesture(Key.Enter, OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control);
+        var shortcut = DesktopShortcuts.Label(gesture);
+        Assert.AreEqual(showShortcut ? gesture : null, item.InputGesture);
+        var text = item.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsEffectivelyVisible);
+        Assert.AreEqual(showShortcut, text.Any(block => block.Text == shortcut));
+        Assert.AreEqual(showShortcut ? $"{label} ({shortcut})" : null, ToolTip.GetTip(item));
+        Assert.AreEqual(showShortcut ? "Shortcut: " + shortcut : "", Peer(item).GetHelpText());
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -141,18 +155,22 @@ public sealed partial class DesktopParityTests
                 }
                 Layout(window);
                 Assert.IsTrue(contextMenu ? log.ContextMenu!.IsOpen : actions.IsSubMenuOpen);
-                Assert.AreEqual(label, item.Header);
-                Assert.AreEqual(label, Peer(item).GetName());
-                StringAssert.StartsWith((string)ToolTip.GetTip(item)!, label);
+                AssertInspectionHint(item, label, enabled);
                 Assert.AreEqual(enabled, Peer(item).IsEnabled());
                 if (enabled)
                 {
                     Assert.IsTrue(item.Focus(NavigationMethod.Tab));
                     if (append)
                     {
+                        ToolTip.SetIsOpen(item, true);
+                        Layout(window);
+                        Assert.IsTrue(ToolTip.GetIsOpen(item));
                         model.AppendTransaction(new() { Message = "9901002.00", Response = "98Y" });
                         Layout(window);
-                        Assert.AreEqual(label, item.Header);
+                        Assert.AreEqual(log.Text.Length, log.CaretOffset);
+                        AssertInspectionHint(item, label, false);
+                        Assert.IsFalse(ToolTip.GetIsOpen(item));
+                        Assert.IsTrue(Peer(item).IsEnabled());
                     }
                     Press(window, Key.Enter);
                 }
@@ -206,10 +224,9 @@ public sealed partial class DesktopParityTests
                 Layout(window);
                 Assert.IsTrue(log.ContextMenu.IsOpen);
             }
-            void Click(string label)
+            void Click(string label, bool showShortcut)
             {
-                Assert.AreEqual(label, item.Header);
-                Assert.AreEqual(label, Peer(item).GetName());
+                AssertInspectionHint(item, label, showShortcut);
                 Assert.IsTrue(Peer(item).IsEnabled());
                 var popup = TopLevel.GetTopLevel(item)!;
                 var center = item.TranslatePoint(new Rect(item.Bounds.Size).Center, popup)!.Value;
@@ -222,13 +239,16 @@ public sealed partial class DesktopParityTests
 
             log.SelectAll();
             Assert.AreEqual(log.Text.Length, log.CaretOffset);
+            Open(first + new Vector(0, view.DefaultLineHeight));
+            AssertInspectionHint(item, "Inspect message fields", true);
+            Press(window, Key.Escape);
             Open(first);
-            Click("Inspect message fields");
+            Click("Inspect message fields", false);
             Assert.IsTrue(panel.IsVisible);
             Assert.AreEqual("93", panel.Rows[0].Field.Value);
             Assert.AreEqual(log.Text, log.SelectedText);
             Open(first);
-            Click("Collapse message details");
+            Click("Collapse message details", false);
             Assert.IsFalse(panel.IsVisible);
             Open(log.TranslatePoint(new Point(2, 2), window)!.Value);
             Assert.IsFalse(Peer(item).IsEnabled(), "The editor padding has no message to inspect.");
@@ -240,7 +260,23 @@ public sealed partial class DesktopParityTests
             log.CaretOffset = log.Text.Length;
             Press(window, Key.Apps);
             Layout(window);
-            Click("Inspect message fields");
+            Click("Inspect message fields", true);
+            Assert.AreEqual("94", panel.Rows[0].Field.Value);
+
+            log.TextArea.Focus();
+            log.SelectAll();
+            Open(first);
+            Click("Inspect message fields", false);
+            log.TextArea.Focus();
+            Open(first);
+            AssertInspectionHint(item, "Collapse message details", false);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsTrue(log.TextArea.IsFocused);
+            Assert.AreEqual(log.Text.Length, log.CaretOffset);
+            Press(window, Key.Enter, ShortcutModifier);
+            Layout(window);
+            Assert.IsTrue(panel.IsVisible);
             Assert.AreEqual("94", panel.Rows[0].Field.Value);
         }
         finally { window.Close(); }
