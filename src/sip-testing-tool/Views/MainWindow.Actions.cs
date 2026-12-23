@@ -255,6 +255,7 @@ public partial class MainWindow
     private void LogTextChanged(object? sender, EventArgs args)
     {
         if (model?.LogDocument.TextLength != 0) { return; }
+        CancelLogScroll();
         if (MessageLog.SearchPanel?.IsOpened == true) { MessageLog.SearchPanel.Close(); }
         if (MessageLog.SearchPanel != null) { MessageLog.SearchPanel.SearchPattern = ""; }
         MessageLog.TextArea.ClearSelection();

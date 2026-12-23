@@ -10,6 +10,7 @@ using Avalonia.Data;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Input;
 using Clc.Sip.Desktop.Models;
@@ -23,6 +24,7 @@ namespace Clc.Sip.Desktop.Views;
 public partial class MainWindow : Window
 {
     private MainWindowViewModel? model;
+    private DispatcherOperation? pendingLogScroll;
     private readonly SipLogColorizer colorizer = new();
     private readonly HashSet<Key> shortcutKeysDown = [];
     private readonly List<IRelayCommand> actionCommands = [];
@@ -111,7 +113,8 @@ public partial class MainWindow : Window
             {
                 model.PropertyChanging -= ModelAccessibilityChanging;
                 model.PropertyChanged -= ModelAccessibilityChanged;
-                model.TransactionAppended -= ScrollLog;
+                model.TransactionAppended -= QueueLogScroll;
+                CancelLogScroll();
                 model.ThemeChanged -= ApplyTheme;
                 model.ValidationFailed -= FocusInvalidField;
                 model.ExecuteCommand.CanExecuteChanged -= ExecuteAvailabilityChanged;
@@ -125,7 +128,7 @@ public partial class MainWindow : Window
             {
                 model.PropertyChanging += ModelAccessibilityChanging;
                 model.PropertyChanged += ModelAccessibilityChanged;
-                model.TransactionAppended += ScrollLog;
+                model.TransactionAppended += QueueLogScroll;
                 model.ThemeChanged += ApplyTheme;
                 model.ValidationFailed += FocusInvalidField;
                 model.ExecuteCommand.CanExecuteChanged += ExecuteAvailabilityChanged;
@@ -146,7 +149,8 @@ public partial class MainWindow : Window
             {
                 model.PropertyChanging -= ModelAccessibilityChanging;
                 model.PropertyChanged -= ModelAccessibilityChanged;
-                model.TransactionAppended -= ScrollLog;
+                model.TransactionAppended -= QueueLogScroll;
+                CancelLogScroll();
                 model.ThemeChanged -= ApplyTheme;
                 model.ValidationFailed -= FocusInvalidField;
                 model.ExecuteCommand.CanExecuteChanged -= ExecuteAvailabilityChanged;
@@ -159,8 +163,23 @@ public partial class MainWindow : Window
         };
     }
 
+    private void QueueLogScroll()
+    {
+        if (MessageLog.SearchPanel?.IsOpened == true) { return; }
+
+        // A burst only needs the final viewport measured before rendering.
+        pendingLogScroll ??= Dispatcher.UIThread.InvokeAsync(ScrollLog, DispatcherPriority.Render);
+    }
+
+    private void CancelLogScroll()
+    {
+        pendingLogScroll?.Abort();
+        pendingLogScroll = null;
+    }
+
     private void ScrollLog()
     {
+        pendingLogScroll = null;
         if (MessageLog.SearchPanel?.IsOpened == true) { return; }
 
         // ScrollTo measures the wrapped lines that fill the last viewport.
