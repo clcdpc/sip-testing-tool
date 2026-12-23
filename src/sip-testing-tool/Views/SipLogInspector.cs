@@ -211,6 +211,7 @@ public sealed class SipLogInspector : IDisposable
         previewingDetail = fromDetails;
         if (help != null)
         {
+            help.PointerMoved -= HelpPointerMoved;
             help.PointerExited -= PointerExited;
             (help.Parent as OverlayLayer)?.Children.Remove(help);
             help = null;
@@ -236,15 +237,16 @@ public sealed class SipLogInspector : IDisposable
         var size = window.ClientSize;
         if (help == null)
         {
-            help = new ToolTip { Opacity = 1, MaxWidth = 520, Content = description };
+            // Match the fractional text edge exactly. Rounding inward steals clicks
+            // from the trigger and rounding outward leaves a gap during traversal.
+            help = new ToolTip { Opacity = 1, MaxWidth = 520, Content = description, UseLayoutRounding = false };
+            help.PointerMoved += HelpPointerMoved;
             help.PointerExited += PointerExited;
             layer.Children.Add(help);
             help.Measure(size);
         }
-        // Round toward the visible cell on the same pixel grid as the overlay.
-        var scale = window.RenderScaling;
-        var top = Math.Ceiling(start.Y * scale) / scale;
-        var below = Math.Floor((start.Y + cell.Height) * scale) / scale;
+        var top = start.Y;
+        var below = top + cell.Height;
         var available = Math.Max(top, size.Height - below);
         if (help.Content is ScrollViewer || help.DesiredSize.Height > available)
         {
@@ -261,13 +263,17 @@ public sealed class SipLogInspector : IDisposable
         Canvas.SetTop(help, above >= 0 ? above : below);
     }
 
+    private void HelpPointerMoved(object? sender, PointerEventArgs args) => pointerPosition = args.GetPosition(null);
+
     internal void DismissHelp()
     {
         if (previewingDetail || hover == null) { return; }
-        var field = help?.IsPointerOver == true ? null : hover;
+        var field = hover;
         SetHover(null);
         dismissed = field;
-        if (dismissed != null) { editor.TextArea.TextView.LayoutUpdated += ValidateTrigger; }
+        editor.TextArea.TextView.LayoutUpdated += ValidateTrigger;
+        // The help may have covered another wrapped row of this very field.
+        ValidateTrigger(this, EventArgs.Empty);
     }
 
     private void ValidateTrigger(object? sender, EventArgs args)

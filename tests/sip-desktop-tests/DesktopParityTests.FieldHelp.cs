@@ -27,6 +27,145 @@ public sealed partial class DesktopParityTests
     }
 
     [TestMethod]
+    [DataRow(1.0, 1, "click")]
+    [DataRow(1.0, 0, "click")]
+    [DataRow(1.0, 0, "dismiss")]
+    [DataRow(1.0, 0, "drag")]
+    [DataRow(1.5, 0, "click")]
+    [DataRow(1.5, 0, "dismiss")]
+    [DataRow(1.5, 0, "drag")]
+    public Task FieldHelpLeavesTheLastFlagPixelInteractive(double scale, int inset, string action) => ui.Dispatch(async () =>
+    {
+        using var model = new MainWindowViewModel { SelectedCommand = Choice(SipCommand.FeePaid) };
+        model.LogDocument.Text = "<-- " + response;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            window.SetRenderScaling(scale);
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var fee = Field<TextBox>(window, "FeeTypeField");
+            Assert.IsTrue(fee.Focus());
+            var bottom = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(1, 7), VisualYPosition.LineBottom);
+            var edge = view.TranslatePoint(bottom - view.ScrollOffset, window)!.Value;
+            var point = new Point(Math.Round((edge.X + 2) * scale) / scale, (Math.Ceiling(edge.Y * scale) - 1 - inset) / scale);
+            window.MouseMove(point);
+            Layout(window);
+            var field = window.LogInspection.HoveredField;
+            Assert.IsNotNull(field);
+            Assert.AreEqual("Patron status", field.Identifier);
+            Assert.AreEqual(6, field.Offset);
+            var help = FieldHelp(window);
+            Assert.IsNotNull(help);
+            if (action == "dismiss")
+            {
+                Press(window, Key.Escape);
+                Layout(window);
+                Assert.IsNull(FieldHelp(window));
+                window.MouseMove(point + new Vector(1 / scale, 0));
+                Layout(window);
+                Assert.IsNull(FieldHelp(window));
+                Assert.IsNull(window.LogInspection.HoveredField);
+                Assert.IsTrue(fee.IsFocused);
+                return true;
+            }
+            var overText = view.IsPointerOver && !help.IsPointerOver;
+            window.MouseDown(point, MouseButton.Left);
+            if (action == "click")
+            {
+                window.MouseUp(point, MouseButton.Left);
+                Layout(window);
+                Assert.AreEqual(field, window.LogInspection.PinnedField);
+                Assert.IsTrue(overText && log.TextArea.IsFocused);
+                return true;
+            }
+            var end = point + new Vector(3 * view.WideSpaceWidth, 0);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            window.MouseUp(end, MouseButton.Left);
+            Layout(window);
+            Assert.AreEqual(6, log.SelectionStart);
+            Assert.AreEqual("YYY", log.SelectedText);
+            Assert.IsTrue(overText && log.TextArea.IsFocused);
+            Assert.IsNull(window.LogInspection.PinnedField);
+            Assert.IsNull(FieldHelp(window));
+            Press(window, Key.C, ShortcutModifier);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Assert.AreEqual("YYY", await window.Clipboard!.TryGetTextAsync());
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    [DataRow(1.0)]
+    [DataRow(1.5)]
+    public Task FieldHelpDismissalUsesTheFieldUnderTheOverlay(double scale) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel { SelectedCommand = Choice(SipCommand.FeePaid) };
+        model.LogDocument.Text = ChecksumMessage + "\n<-- 941AF" + new string('a', 450) + "|";
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            window.SetRenderScaling(scale);
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var fee = Field<TextBox>(window, "FeeTypeField");
+            Assert.IsTrue(fee.Focus());
+            var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(2, 200), VisualYPosition.LineMiddle);
+            var trigger = view.TranslatePoint(position - view.ScrollOffset + new Vector(2, 0), window)!.Value;
+            var previousRow = trigger - new Vector(0, view.DefaultLineHeight);
+            window.MouseMove(previousRow);
+            Layout(window);
+            var field = window.LogInspection.HoveredField;
+            Assert.IsNotNull(field);
+            Assert.AreEqual("AF", field.Identifier);
+            window.MouseMove(new Point(2, 2));
+            window.MouseMove(trigger);
+            Layout(window);
+            Assert.AreEqual(field, window.LogInspection.HoveredField);
+            var help = FieldHelp(window);
+            Assert.IsNotNull(help);
+            window.MouseMove(previousRow);
+            Layout(window);
+            Assert.IsTrue(help.IsPointerOver);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseMove(previousRow + new Vector(2, 0));
+            Layout(window);
+            Assert.IsTrue(view.IsPointerOver && fee.IsFocused);
+            Assert.IsNull(FieldHelp(window));
+            Assert.IsNull(window.LogInspection.HoveredField);
+            var checksum = ChecksumPoint(window, log);
+            window.MouseMove(checksum);
+            Assert.AreEqual("AZ", window.LogInspection.HoveredField?.Identifier);
+            Layout(window);
+            var checksumHelp = FieldHelp(window);
+            Assert.IsNotNull(checksumHelp);
+            window.MouseMove(checksumHelp.TranslatePoint(new Rect(checksumHelp.Bounds.Size).Center, window)!.Value);
+            Assert.IsTrue(checksumHelp.IsPointerOver);
+            Press(window, Key.Escape);
+            Assert.IsNull(FieldHelp(window));
+            window.MouseMove(checksum);
+            Assert.IsNotNull(FieldHelp(window));
+            Assert.AreEqual("AZ", window.LogInspection.HoveredField?.Identifier);
+            window.MouseMove(trigger);
+            Assert.AreEqual(field, window.LogInspection.HoveredField);
+            Assert.IsNotNull(FieldHelp(window));
+            Press(window, Key.Escape);
+            window.MouseMove(new Point(2, 2));
+            window.MouseMove(trigger);
+            Assert.AreEqual(field, window.LogInspection.HoveredField);
+            Assert.IsNotNull(FieldHelp(window));
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow("unchanged", false)]
     [DataRow("unchanged", true)]
     [DataRow("next", false)]
