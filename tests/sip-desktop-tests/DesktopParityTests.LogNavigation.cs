@@ -126,13 +126,13 @@ public sealed partial class DesktopParityTests
             window.MouseMove(label.TranslatePoint(new Point(6, 6), window)!.Value);
             Layout(window);
             Assert.AreEqual(log.Text.LastIndexOf("CNuser", StringComparison.Ordinal), inspection.HoveredField?.Offset);
-            Assert.IsFalse(ToolTip.GetIsOpen(log));
+            Assert.IsNull(FieldHelp(window));
             Assert.IsTrue(panel.IsKeyboardFocusWithin);
             Assert.AreEqual(60, view.VisualLines.Last().LastDocumentLine.LineNumber);
             var position = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(60, 10), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
             window.MouseMove(view.TranslatePoint(position - view.ScrollOffset + new Vector(1, 0), window)!.Value);
             Assert.AreEqual("CN", inspection.HoveredField?.Identifier);
-            Assert.IsTrue(ToolTip.GetIsOpen(log));
+            Assert.IsNotNull(FieldHelp(window));
         }
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
@@ -179,7 +179,7 @@ public sealed partial class DesktopParityTests
                 Assert.IsNotNull(field);
                 Assert.AreEqual(start, field.Offset);
                 Assert.AreEqual(fine.Length, field.Length);
-                Assert.IsFalse(ToolTip.GetIsOpen(log));
+                Assert.IsNull(FieldHelp(window));
                 Assert.IsNull(ToolTip.GetTip(log));
             }
             Hover(amount, 0.8);
@@ -237,7 +237,7 @@ public sealed partial class DesktopParityTests
             var codeLength = prefix.EndsWith("BX", StringComparison.Ordinal) ? 2 : 0;
             Assert.AreEqual(prefix.Length - codeLength, group.Offset);
             Assert.AreEqual(flags.Length + codeLength, group.Length);
-            Assert.IsFalse(ToolTip.GetIsOpen(window.FindControl<TextEditor>("MessageLog")!));
+            Assert.IsNull(FieldHelp(window));
             window.MouseDown(point, MouseButton.Left);
             window.MouseUp(point, MouseButton.Left);
             Layout(window);

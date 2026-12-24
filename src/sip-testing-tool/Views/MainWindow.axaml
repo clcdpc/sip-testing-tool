@@ -8,6 +8,13 @@
         Icon="/Assets/app.ico" Background="{DynamicResource SurfaceBrush}"
         Topmost="{Binding AlwaysOnTop}" WindowStartupLocation="CenterScreen">
   <Window.Styles>
+    <Style Selector="GridSplitter#InspectorDivider">
+      <Setter Property="Background" Value="{DynamicResource LineBrush}" />
+      <!-- ContextMenu restores focus without the keyboard focus adorner. -->
+      <Style Selector="^:focus:not(:focus-visible)">
+        <Setter Property="Background" Value="{DynamicResource SystemControlForegroundBaseHighBrush}" />
+      </Style>
+    </Style>
     <Style Selector="Border#OperationMessageArea:not(.error)">
       <Setter Property="Background" Value="{DynamicResource EndpointNoticeBrush}" />
       <Setter Property="CornerRadius" Value="4" />
@@ -203,14 +210,26 @@
         </Grid>
         <Grid x:Name="LogContent" Grid.Row="1" RowDefinitions="*,0,0">
           <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Background="{DynamicResource LogBrush}">
-            <editor:TextEditor x:Name="MessageLog" Document="{Binding LogDocument}" IsReadOnly="True" ShowLineNumbers="False" WordWrap="True" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="13" Padding="8" Background="{DynamicResource LogBrush}" AutomationProperties.Name="Sent and Received SIP Message Log">
+            <editor:TextEditor x:Name="MessageLog" Document="{Binding LogDocument}" IsReadOnly="True" ShowLineNumbers="False" WordWrap="True" FontFamily="Cascadia Mono,Consolas,DejaVu Sans Mono,monospace" FontSize="13" Padding="8" Background="{DynamicResource LogBrush}" AutomationProperties.Name="Sent and Received SIP Message Log"
+                               ContextRequested="MessageLog_ContextRequested">
               <editor:TextEditor.ContextMenu>
                 <ContextMenu><MenuItem Header="Copy" Click="CopyLog_Click" /><MenuItem Header="Select all" Click="SelectLog_Click" /><Separator /><MenuItem x:Name="InspectLogMenuItem" Header="Inspect message fields" /></ContextMenu>
               </editor:TextEditor.ContextMenu>
             </editor:TextEditor>
           </Border>
-          <GridSplitter x:Name="InspectorDivider" Grid.Row="1" ResizeDirection="Rows" HorizontalAlignment="Stretch" Background="{DynamicResource LineBrush}" IsVisible="False"
-                        AutomationProperties.Name="Resize message log and details" AutomationProperties.HelpText="Use Up and Down Arrow keys to adjust panel heights." />
+          <GridSplitter x:Name="InspectorDivider" Grid.Row="1" ResizeDirection="Rows" HorizontalAlignment="Stretch" IsVisible="False"
+                        ToolTip.Tip="Drag to resize, use the Up and Down arrow keys, or right-click for more options."
+                        AutomationProperties.Name="Resize message log and details"
+                        AutomationProperties.HelpText="Use Up and Down Arrow keys to resize, or open the context menu to resize or reset.">
+            <GridSplitter.ContextMenu>
+              <ContextMenu x:Name="DetailsHeightMenu">
+                <MenuItem x:Name="IncreaseDetailsHeightItem" Header="Increase details height" />
+                <MenuItem x:Name="DecreaseDetailsHeightItem" Header="Decrease details height" />
+                <Separator />
+                <MenuItem x:Name="ResetDetailsHeightItem" Header="Reset details height" />
+              </ContextMenu>
+            </GridSplitter.ContextMenu>
+          </GridSplitter>
           <views:MessageFieldsPanel x:Name="MessageFields" Grid.Row="2" IsVisible="False" />
         </Grid>
       </Grid>

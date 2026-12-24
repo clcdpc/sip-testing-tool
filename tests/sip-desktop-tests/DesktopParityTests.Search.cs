@@ -24,6 +24,59 @@ public sealed partial class DesktopParityTests
         .Single(text => text.Name == "PART_MessageContent").Text!;
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public Task ToolbarFindRestoresVisibleFocusAndTabOrder(bool dark, bool populated) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
+        if (populated) { model.LogDocument.Text = SearchTranscript; }
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var find = window.FindControl<Button>("FindLogButton")!;
+            window.FindControl<GridSplitter>("CommandMessageDivider")!.Focus();
+            Press(window, Key.Tab);
+            Assert.IsTrue(find.IsFocused);
+            foreach (var closeButton in new[] { false, true })
+            {
+                Press(window, Key.Enter);
+                Layout(window);
+                Assert.IsTrue(SearchInput(log).IsFocused);
+                if (populated) { window.KeyTextInput("omega"); }
+                if (closeButton)
+                {
+                    Press(window, Key.F, ShortcutModifier);
+                    Layout(window);
+                    log.SearchPanel.GetVisualDescendants().OfType<Button>().Single(b => Peer(b).GetName() == "Close search").Focus();
+                    Press(window, Key.Enter);
+                }
+                else { Press(window, Key.Escape); }
+                Layout(window);
+                Assert.IsFalse(log.SearchPanel.IsOpened);
+                Assert.IsTrue(find.IsFocused && find.Classes.Contains(":focus-visible"));
+                if (populated) { Assert.AreEqual("omega", log.SelectedText); }
+                if (!closeButton && !populated) { SaveFrame(window, $"find-return-{dark}"); }
+                Press(window, Key.Tab);
+                Assert.IsTrue(window.FindControl<Button>("ClearLogButton")!.IsFocused);
+                Press(window, Key.Tab, RawInputModifiers.Shift);
+                Assert.IsTrue(find.IsFocused);
+            }
+            Press(window, Key.Enter);
+            var server = window.FindControl<TextBox>("ServerField")!;
+            server.Focus();
+            Layout(window);
+            Assert.IsTrue(server.IsFocused);
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     [DataRow("shortcut")]
     [DataRow("button")]
     [DataRow("menu")]
@@ -63,7 +116,7 @@ public sealed partial class DesktopParityTests
             Press(window, Key.Escape);
             Layout(window);
             Assert.IsFalse(log.SearchPanel.IsOpened);
-            Assert.IsTrue(log.TextArea.IsFocused);
+            Assert.IsTrue(activation == "button" ? window.FindControl<Button>("FindLogButton")!.IsFocused : log.TextArea.IsFocused);
             Assert.AreEqual("omega", log.SelectedText);
             Assert.AreEqual(baseRenderers, log.TextArea.TextView.BackgroundRenderers.Count);
             Assert.AreEqual(SipCommand.ItemInformation, model.SelectedCommand.Command);
@@ -207,6 +260,113 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    public Task FindInspectResizeAndClearKeepTheActiveMatchAndFieldHelpUntilInvalidated() => ui.Dispatch(async () =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = "--> 9300CNexample|\n<-- " + response + "\n\n" +
+            string.Join("\n\n", Enumerable.Repeat("--> 9901002.00\n<-- 98Y", 500));
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var find = window.FindControl<Button>("FindLogButton")!;
+            var clear = window.FindControl<Button>("ClearLogButton")!;
+            window.FindControl<GridSplitter>("CommandMessageDivider")!.Focus();
+            Press(window, Key.Tab);
+            Press(window, Key.Enter);
+            Layout(window);
+            window.KeyTextInput("AO145");
+            Press(window, Key.Escape);
+            Assert.IsTrue(find.IsFocused);
+            Press(window, Key.Tab);
+            Assert.IsTrue(clear.IsFocused);
+            log.TextArea.Focus();
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            Press(window, Key.Escape);
+            Assert.IsTrue(log.TextArea.IsFocused);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Press(window, Key.Enter, ShortcutModifier);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            Assert.IsTrue(panel.IsKeyboardFocusWithin);
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            Press(window, Key.Down);
+            var copy = panel.CopyText();
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            var (increase, _, reset) = HeightCommands(splitter);
+            var initialHeight = panel.Bounds.Height;
+            ActivateHeightCommand(window, increase, keyboard: true);
+            Press(window, Key.J, ShortcutModifier);
+            Press(window, Key.Enter);
+            Layout(window);
+            StringAssert.Contains(Peer(table.ContainerFromIndex(table.SelectedIndex)!).GetName(), "Patron status, expanded");
+            var selected = table.SelectedItem;
+            var rows = panel.Rows;
+            splitter.Focus();
+            Press(window, Key.Down);
+            Layout(window);
+            Assert.AreEqual(copy, panel.CopyText());
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            var scroll = log.VerticalOffset;
+            var search = SearchInput(log);
+            var transcript = log.Text;
+            OpenHeightMenu(window, splitter, keyboard: false);
+            Press(window, Key.Escape);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+            Assert.IsTrue(search.IsFocused && panel.IsVisible);
+            ActivateHeightCommand(window, reset, keyboard: false);
+            Assert.IsTrue(log.SearchPanel.IsOpened && search.IsFocused);
+            Assert.AreEqual("AO145", search.Text);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Assert.AreEqual(scroll, log.VerticalOffset, 1);
+            Assert.AreEqual(transcript, log.Text);
+            Assert.AreEqual(initialHeight, panel.Bounds.Height);
+            Assert.AreSame(rows, panel.Rows);
+            Assert.AreSame(selected, table.SelectedItem);
+            StringAssert.Contains(Peer(table.ContainerFromIndex(table.SelectedIndex)!).GetName(), "Patron status, expanded");
+            var view = log.TextArea.TextView;
+            var first = view.GetVisualPosition(new AvaloniaEdit.TextViewPosition(1, 9), AvaloniaEdit.Rendering.VisualYPosition.LineMiddle);
+            window.MouseMove(view.TranslatePoint(first - view.ScrollOffset + new Vector(2, 0), window)!.Value);
+            Layout(window);
+            var tip = FieldHelp(window);
+            Assert.IsNotNull(tip);
+            model.AppendTransaction(new() { Message = "9300CNother|", Response = "941" });
+            Layout(window);
+            Assert.AreEqual(scroll, log.VerticalOffset, 1);
+            Assert.AreEqual("AO145", log.SelectedText);
+            Assert.AreSame(tip, FieldHelp(window));
+            Press(window, Key.Escape);
+            model.AppendTransaction(new() { Message = "9300CNlast|", Response = "941" });
+            Layout(window);
+            Assert.IsTrue(log.VerticalOffset > scroll + 1000);
+            Assert.IsNull(FieldHelp(window));
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            Press(window, Key.X, ShortcutModifier | RawInputModifiers.Shift);
+            var command = (IAsyncRelayCommand)clear.Command!;
+            var operation = command.ExecutionTask!;
+            Assert.IsFalse(command.CanExecute(null));
+            Assert.IsFalse(clear.IsEffectivelyEnabled);
+            RespondToConfirmation(window, true);
+            await operation;
+            Layout(window);
+            Assert.AreEqual(0, log.Text.Length);
+            Assert.IsTrue(clear.IsFocused);
+            Assert.IsFalse(panel.IsVisible || log.SearchPanel.IsOpened);
+            Assert.IsNull(window.LogInspection.HoveredField);
+            Assert.IsNull(window.LogInspection.PinnedField);
+            Assert.AreEqual(0, log.SelectionLength);
+        }
+        finally { window.Close(); }
+        return true;
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task LongLogSearchRetainsTheCurrentMatchWhileMessagesArriveAndResumesFollowingAfterClose() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
@@ -244,6 +404,37 @@ public sealed partial class DesktopParityTests
             Assert.IsTrue(log.VerticalOffset > scroll + 1000, "Following resumes on the next append after closing search.");
         }
         finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
+    public Task NativePickerBlocksDetailsHeightMenu() => ui.Dispatch(async () =>
+    {
+        var provider = new ExportStorageProvider();
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = ChecksumMessage;
+        var window = new MainWindow { DataContext = model };
+        TestStorageProviderFactory.Windows.Add(window, provider);
+        window.Show();
+        try
+        {
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            Layout(window);
+            var splitter = window.FindControl<GridSplitter>("InspectorDivider")!;
+            Assert.IsTrue(splitter.Focus(NavigationMethod.Tab));
+            Press(window, Key.S, ShortcutModifier);
+            Assert.HasCount(1, provider.Saves);
+            Press(window, Key.Apps);
+            Layout(window);
+            Assert.IsFalse(splitter.ContextMenu!.IsOpen);
+            provider.Result.SetResult(null);
+            await ((IAsyncRelayCommand)window.FindControl<Button>("ExportLogButton")!.Command!).ExecutionTask!;
+            OpenHeightMenu(window, splitter, keyboard: true);
+            Press(window, Key.Escape);
+            Assert.IsFalse(splitter.ContextMenu.IsOpen);
+        }
+        finally { provider.Result.TrySetResult(null); window.Close(); }
+        return true;
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]

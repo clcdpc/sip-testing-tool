@@ -9,6 +9,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Interactivity;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CommunityToolkit.Mvvm.Input;
@@ -50,6 +51,14 @@ public partial class MainWindow : Window
             new FuncDataTemplate<Enum>((value, _) => new TextBlock { Text = Regex.Replace(value.ToString(), "(?<!^)([A-Z][a-z])", " $1") });
         AddHandler(KeyDownEvent, SessionKeyDown, RoutingStrategies.Tunnel);
         LogInspection = new SipLogInspector(MessageLog, MessageFields);
+        // Let menus, dropdowns and editors handle Escape before dismissing unrelated hover help.
+        KeyDown += (_, args) =>
+        {
+            if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None && WindowActionsAvailable && !MainMenu.IsOpen)
+            {
+                LogInspection.DismissHelp();
+            }
+        };
         LogInspection.FocusFallbackRequested += () => ClearLogButton.Focus(NavigationMethod.Tab);
         exportLogCommand = new AsyncRelayCommand(() => ExportLogAsync(), () => WindowActionsAvailable);
         ConfigureShortcuts(shortcuts);
@@ -58,6 +67,7 @@ public partial class MainWindow : Window
         // A key released in another window will not send KeyUp to this one.
         Deactivated += (_, _) =>
         {
+            LogInspection.DismissHelp();
             if (!confirmationOpen) { shortcutKeysDown.Clear(); }
         };
         PropertyChanged += (_, args) =>
@@ -65,16 +75,28 @@ public partial class MainWindow : Window
             if (args.Property == ActualThemeVariantProperty) { RefreshLogTheme(); }
         };
         LogContent.RowDefinitions[0].MinHeight = 100;
+        // Thumb starts a drag on right press too. Leave release to the native context menu.
+        InspectorDivider.AddHandler(PointerPressedEvent, (_, args) =>
+        {
+            if (args.GetCurrentPoint(InspectorDivider).Properties.IsRightButtonPressed) { args.Handled = true; }
+        }, RoutingStrategies.Tunnel);
+        DetailsHeightMenu.Opening += (_, args) => args.Cancel = !WindowActionsAvailable;
+        IncreaseDetailsHeightItem.Click += (_, _) => AdjustDetailsHeight(true);
+        DecreaseDetailsHeightItem.Click += (_, _) => AdjustDetailsHeight(false);
+        ResetDetailsHeightItem.Click += (_, _) => ResetDetailsHeight();
+        // A grid row can reach its limit without changing the panel's pixel-rounded bounds.
+        LogContent.LayoutUpdated += (_, _) => UpdateDetailsLimits();
         LogInspection.ExpansionChanged += expanded =>
         {
             LogContent.RowDefinitions[2].MinHeight = expanded ? 100 : 0;
             if (expanded && !MessageFields.IsVisible)
             {
                 LogContent.RowDefinitions[1].Height = new GridLength(6);
-                LogContent.RowDefinitions[2].Height = new GridLength(Math.Clamp(LogContent.Bounds.Height * 0.45, 150, 260));
+                ResetDetailsHeight();
             }
             if (!expanded)
             {
+                DetailsHeightMenu.Close();
                 LogContent.RowDefinitions[1].Height = new GridLength(0);
                 LogContent.RowDefinitions[2].Height = new GridLength(0);
             }
@@ -166,6 +188,43 @@ public partial class MainWindow : Window
         MessageLog.ScrollTo(last.LineNumber, last.Length + 1, AvaloniaEdit.Rendering.VisualYPosition.LineBottom,
             MessageLog.TextArea.TextView.Bounds.Height, 0);
         MessageLog.ScrollToEnd();
+    }
+
+    private void ResetDetailsHeight()
+    {
+        var details = LogContent.RowDefinitions[2];
+        var height = Math.Clamp(LogContent.Bounds.Height * 0.45, 150, 260);
+        details.Height = new GridLength(Math.Clamp(height, details.MinHeight, MaximumDetailsHeight()));
+    }
+
+    private double MaximumDetailsHeight()
+    {
+        var rows = LogContent.RowDefinitions;
+        var details = rows[2];
+        // The grid can distribute a fractional pixel differently as the split moves.
+        // Compute the constraint from the fixed divider size, independent of that split.
+        var divider = LayoutHelper.RoundLayoutValue(rows[1].Height.Value, RenderScaling);
+        return Math.Max(details.MinHeight, LogContent.Bounds.Height - divider - rows[0].MinHeight);
+    }
+
+    private void UpdateDetailsLimits()
+    {
+        if (!MessageFields.IsVisible) { return; }
+        var details = LogContent.RowDefinitions[2];
+        details.MaxHeight = MaximumDetailsHeight();
+        var scale = RenderScaling;
+        // Round each position as the grid does. Subtracting logical heights first can
+        // turn a half-pixel tie into apparent movement at an exhausted limit.
+        var height = Math.Round(details.ActualHeight * scale);
+        IncreaseDetailsHeightItem.IsEnabled = height < Math.Round(details.MaxHeight * scale);
+        DecreaseDetailsHeightItem.IsEnabled = height > Math.Round(details.MinHeight * scale);
+    }
+
+    private void AdjustDetailsHeight(bool increase)
+    {
+        var details = LogContent.RowDefinitions[2];
+        var step = 4 * InspectorDivider.KeyboardIncrement;
+        details.Height = new GridLength(Math.Clamp(details.ActualHeight + (increase ? step : -step), details.MinHeight, details.MaxHeight));
     }
 
     private bool WindowActionsAvailable => !filePickerOpen && CanShowConfirmation;
@@ -287,7 +346,7 @@ public partial class MainWindow : Window
                 if (!WindowActionsAvailable || (suppressRepeat && !shortcutKeysDown.Add(gesture.Key))) { return; }
                 var action = command();
                 if (action?.CanExecute(null) == true) { action.Execute(null); }
-            }, () => canHandle?.Invoke() ?? true)
+            }, () => !DetailsHeightMenu.IsOpen && (canHandle?.Invoke() ?? true))
         });
     }
 
@@ -325,16 +384,24 @@ public partial class MainWindow : Window
 
     private async void SessionKeyDown(object? sender, KeyEventArgs args)
     {
-        if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None
-            && MessageLog.SearchPanel?.IsOpened == true && MessageLog.IsKeyboardFocusWithin)
+        if (args.Key == Key.Escape && args.KeyModifiers == KeyModifiers.None)
         {
-            args.Handled = true;
-            if (WindowActionsAvailable)
+            if (!WindowActionsAvailable) { args.Handled = true; return; }
+            if (MainMenu.IsOpen || MessageLog.ContextMenu?.IsOpen == true || DetailsHeightMenu.IsOpen) { return; }
+            // A closed menu header consumes Escape before it bubbles to the window.
+            if (MainMenu.IsKeyboardFocusWithin || MessageFields.IsKeyboardFocusWithin || MessageLog.IsKeyboardFocusWithin)
             {
-                MessageLog.SearchPanel.Close();
-                RefreshActionCommands();
+                LogInspection.DismissHelp();
             }
-            return;
+            if (MessageLog.IsKeyboardFocusWithin)
+            {
+                if (MessageLog.SearchPanel?.IsOpened == true)
+                {
+                    args.Handled = true;
+                    CloseLogSearch();
+                }
+                else { LogInspection.ClearPin(); }
+            }
         }
         if (!WindowActionsAvailable) { return; }
         if (args.Key != Key.Enter || args.KeyModifiers != KeyModifiers.None || args.Source is not Control source || source is Button) { return; }

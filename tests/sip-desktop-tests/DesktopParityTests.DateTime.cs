@@ -182,7 +182,7 @@ public sealed partial class DesktopParityTests
         date.Editor.Focus();
         Press(window, shortcut, modifiers);
         Layout(window);
-        var popup = (Flyout)typeof(OptionalDateTimeInput).GetField("popup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(date)!;
+        var popup = CalendarFlyout(date);
         Assert.IsTrue(popup.IsOpen);
         ((Avalonia.Controls.Calendar)popup.Content!).SelectedDate = new DateTime(2026, 11, 10);
         Assert.AreEqual("2026-11-10 14:45:05", date.DateText);
@@ -279,6 +279,9 @@ public sealed partial class DesktopParityTests
         }
         finally { window.Close(); }
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    private static Flyout CalendarFlyout(OptionalDateTimeInput date) =>
+        (Flyout)typeof(OptionalDateTimeInput).GetField("popup", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(date)!;
 
     private static Flyout TimeFlyout(OptionalDateTimeInput date) => (Flyout)Field<Button>(date, "TimeButton").Flyout!;
 

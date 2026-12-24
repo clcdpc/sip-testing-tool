@@ -319,6 +319,8 @@ public sealed partial class DesktopParityTests
     {
         var provider = new ExportStorageProvider();
         using var model = new MainWindowViewModel { Fields = SampleFields(), IsConnected = true };
+        // Give Inspect a valid target so only the dialog prevents inspection.
+        model.LogDocument.Text = "--> 9300CNtest|";
         var window = new MainWindow { DataContext = model };
         TestStorageProviderFactory.Windows.Add(window, provider);
         window.Show();
@@ -340,6 +342,7 @@ public sealed partial class DesktopParityTests
                 item.Command.Execute(null);
                 Assert.IsTrue(field.IsFocused);
             }
+            Assert.IsFalse(window.FindControl<MessageFieldsPanel>("MessageFields")!.IsVisible);
             Assert.IsNull(model.ExecuteCommand.ExecutionTask);
             Assert.IsNull(model.ToggleThemeCommand.ExecutionTask);
             Assert.HasCount(0, provider.Saves);

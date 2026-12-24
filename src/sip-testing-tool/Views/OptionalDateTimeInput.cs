@@ -140,10 +140,14 @@ public sealed class OptionalDateTimeInput : UserControl
             ShowCalendar();
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape)
+        else if (e.Key == Key.Escape && !popup.IsOpen && !timePopup.IsOpen)
         {
-            SetCurrentValue(DateTextProperty, lastValid.ToString(CommandOptions.DateFormat, CultureInfo.InvariantCulture));
-            e.Handled = true;
+            if (!TryRead(out _))
+            {
+                SetCurrentValue(DateTextProperty, lastValid.ToString(CommandOptions.DateFormat, CultureInfo.InvariantCulture));
+            }
+            // Let plain Escape bubble to dismiss field help after any rollback.
+            e.Handled = e.KeyModifiers != KeyModifiers.None;
         }
         else if (e.Key is Key.Up or Key.Down && TryRead(out var date))
         {

@@ -24,6 +24,73 @@ public sealed partial class DesktopParityTests
 {
     private static AutomationPeer Peer(Control control) => ControlAutomationPeer.CreatePeerForElement(control);
 
+    [TestMethod]
+    public Task AccessibilityDetailItemsDescribeCurrentCellsAcrossScrollingAndMessageChanges() => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            model.LogDocument.Text = "--> 9300CNtest|\n<-- 98YYYYYY03000320261021    1530002.00AOlibrary|BXYNNNNNNNNNNNNNNN|AF|AF   |AFsecond|ZXcustom|?";
+            Layout(window);
+            window.LogInspection.ExpandMessageAtOffset(model.LogDocument.GetLineByNumber(2).Offset);
+            Layout(window);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            var table = panel.GetVisualDescendants().OfType<ListBox>().Single();
+            string SelectedName()
+            {
+                Layout(window);
+                var item = (ListBoxItem)table.ContainerFromIndex(table.SelectedIndex)!;
+                Assert.IsTrue(item.IsSelected);
+                var peer = Peer(item);
+                Assert.IsTrue(AutomationDescendants(Peer(table)).Contains(peer));
+                var name = peer.GetName();
+                foreach (var unwanted in new[] { "MessageFieldRow", "SipLogDetail", "Offset", "Length =", "Depth", "IsFlag", "↳" })
+                {
+                    Assert.IsFalse(name.Contains(unwanted), name);
+                }
+                Assert.IsFalse(item.GetVisualDescendants().OfType<SelectableTextBlock>().Any(cell => Peer(cell).IsContentElement()));
+                return name;
+            }
+            Press(window, Key.Down);
+            Assert.AreEqual("Online status. Whether the library system is online. Value: Y. Server online.", SelectedName());
+            Press(window, Key.Up);
+            Assert.AreEqual("Message ID. ACS status. Value: 98", SelectedName());
+            var copy = panel.CopyText();
+            var names = new List<string>();
+            for (var i = 1; i < table.ItemCount; i++)
+            {
+                Press(window, Key.Down);
+                var name = SelectedName();
+                names.Add(name);
+                if (name.StartsWith("BX", StringComparison.Ordinal))
+                {
+                    StringAssert.Contains(name, "collapsed");
+                    StringAssert.Contains(name, "1 of 16 flags set.");
+                    Press(window, Key.Enter);
+                    StringAssert.Contains(SelectedName(), "expanded");
+                    Press(window, Key.Down);
+                    StringAssert.Contains(SelectedName(), "Patron status request");
+                    Press(window, Key.Left);
+                    Press(window, Key.Left);
+                    Assert.AreEqual(name, SelectedName());
+                }
+            }
+            Assert.IsTrue(names.Any(name => name.StartsWith("BX", StringComparison.Ordinal)));
+            foreach (var value in new[] { "(empty)", "(3 spaces)", "second", "custom", "?" })
+            {
+                Assert.IsTrue(names.Any(name => name.Contains("Value: " + value)), value);
+            }
+            Assert.AreEqual(copy, panel.CopyText());
+            window.LogInspection.ExpandMessageAtOffset(0);
+            StringAssert.Contains(SelectedName(), "Value: 93");
+            Press(window, Key.Down);
+            StringAssert.Contains(SelectedName(), "Value: 0");
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
     private static List<string> RecordAnnouncements(Window window)
     {
         var messages = new List<string>();

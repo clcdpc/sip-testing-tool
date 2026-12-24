@@ -12,7 +12,7 @@ namespace Clc.Sip.Desktop.Views;
 
 internal static class LogSearchAccessibility
 {
-    public static void Attach(SearchPanel panel)
+    public static void Attach(SearchPanel panel, Action closeSearch)
     {
         var commands = new List<IRelayCommand>();
         AutomationProperties.SetAccessibilityView(panel, AccessibilityView.Raw);
@@ -50,7 +50,8 @@ internal static class LogSearchAccessibility
                 if (name != null)
                 {
                     Name(button, name);
-                    if (button.Command is RoutedCommand routed)
+                    if (button.Command == SearchCommands.CloseSearchPanel) { button.Command = new RelayCommand(closeSearch); }
+                    else if (button.Command is RoutedCommand routed)
                     {
                         // AvaloniaEdit 12's ICommand adapter caches the last focused
                         // target and has no CanExecuteChanged implementation. Query

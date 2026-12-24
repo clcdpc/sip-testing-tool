@@ -46,6 +46,60 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(60));
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task DetailsHeaderFitsWithLongTitlesAtNarrowAndWideSizes(bool dark) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.Preferences.DarkTheme = dark;
+        var window = new MainWindow { DataContext = model, Width = 1060, Height = 720 };
+        window.Show();
+        try
+        {
+            model.LogDocument.Text = "<-- 42YAA123|";
+            Layout(window);
+            var columns = ((Grid)window.FindControl<GridSplitter>("CommandMessageDivider")!.Parent!).ColumnDefinitions;
+            columns[0].Width = new GridLength(columns[0].MaxWidth);
+            window.LogInspection.ExpandMessageAtOffset(0);
+            var panel = window.FindControl<MessageFieldsPanel>("MessageFields")!;
+            foreach (var size in new[] { new Size(1060, 720), new Size(1280, 820) })
+            {
+                window.Width = size.Width;
+                window.Height = size.Height;
+                Layout(window);
+                var text = panel.GetVisualDescendants().OfType<TextBlock>().Where(b => b is not SelectableTextBlock);
+                var title = text.Single(b => b.Text == "Deposit-account activity response (Polaris)");
+                var number = text.Single(b => b.Text == "Received message 1");
+                var heading = text.Single(b => b.Text == "Field");
+                var buttons = panel.GetVisualDescendants().OfType<Button>().Where(b => b.FindAncestorOfType<ListBox>() == null).ToArray();
+                CollectionAssert.AreEqual(new[] { "Copy table", "Collapse" }, buttons.Select(b => Peer(b).GetName()).ToArray());
+                var top = heading.TranslatePoint(default, panel)!.Value.Y;
+                var left = buttons[0].TranslatePoint(default, panel)!.Value.X;
+                foreach (var label in new[] { title, number })
+                {
+                    var end = label.TranslatePoint(new Point(label.Bounds.Width, label.Bounds.Height), panel)!.Value;
+                    Assert.IsTrue(end.X <= left && end.Y < top && label.Bounds.Width > 0);
+                    Assert.IsFalse(label.TextLayout.TextLines.Any(line => line.HasCollapsed));
+                }
+                foreach (var button in buttons)
+                {
+                    var start = button.TranslatePoint(default, panel)!.Value;
+                    Assert.IsTrue(start.X >= left && start.Y + button.Bounds.Height < top);
+                    left = start.X + button.Bounds.Width;
+                    Assert.IsTrue(left <= panel.Bounds.Width && button.Bounds.Width >= 24);
+                }
+                SaveFrame(window, $"details-height-{dark}-{size.Width}");
+                var details = window.FindControl<Grid>("LogContent")!.RowDefinitions[2];
+                details.Height = new GridLength(100);
+                Layout(window);
+                Assert.IsTrue(panel.GetVisualDescendants().OfType<ListBox>().Single().Bounds.Height >= 24);
+                details.Height = new GridLength(200);
+            }
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task FieldTableHeadersAlignWithTheirCells() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
