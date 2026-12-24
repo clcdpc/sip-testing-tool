@@ -367,6 +367,67 @@ public sealed partial class DesktopParityTests
     }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
 
     [TestMethod]
+    [DataRow("button")]
+    [DataRow("menu")]
+    [DataRow("panel")]
+    public Task ClosingFindBeforeTheQueuedScrollRunsKeepsTheSelectedMatchVisible(string activation) => ui.Dispatch(() =>
+    {
+        using var model = new MainWindowViewModel();
+        model.LogDocument.Text = "--> needle\n<-- needle\n\n" + string.Join("\n\n", Enumerable.Repeat("--> 99\n<-- 98", 150));
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            Layout(window);
+            var log = window.FindControl<TextEditor>("MessageLog")!;
+            var view = log.TextArea.TextView;
+            var scroll = (Avalonia.Controls.Primitives.IScrollable)view;
+            var find = window.FindControl<Button>("FindLogButton")!;
+            Press(window, Key.F, ShortcutModifier);
+            Layout(window);
+            window.KeyTextInput("needle");
+            Layout(window);
+            Assert.AreEqual(4, log.SelectionStart);
+            Press(window, Key.Escape);
+            log.ScrollToHome();
+            Layout(window);
+
+            // Keep the append, navigation and Escape in one dispatcher turn, before the queued render.
+            model.AppendTransaction(new() { Message = "99 pending", Response = "98 pending" });
+            if (activation == "button") { find.Command!.Execute(find.CommandParameter); }
+            else if (activation == "menu") { window.FindControl<MenuItem>("FindLogMenuItem")!.Command!.Execute(null); }
+            else
+            {
+                log.SearchPanel.Open();
+                log.SearchPanel.Reactivate();
+            }
+            var input = SearchInput(log);
+            Assert.IsTrue(input.IsFocused);
+            window.FindControl<MenuItem>("FindNextMenuItem")!.Command!.Execute(null);
+            input.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Assert.IsFalse(log.SearchPanel.IsOpened);
+            Assert.AreEqual(15, log.SelectionStart);
+            Assert.AreEqual(0, view.VerticalOffset);
+
+            Layout(window);
+            Assert.AreEqual(15, log.SelectionStart);
+            Assert.AreEqual("needle", log.SelectedText);
+            Assert.IsTrue(activation == "button" ? find.IsFocused : log.TextArea.IsFocused);
+            Assert.AreEqual(0, view.VerticalOffset, 1, "The earlier append must not scroll past the selected match.");
+            var match = view.VisualLines.Single(line => line.FirstDocumentLine.LineNumber == 2);
+            Assert.IsTrue(match.VisualTop >= view.VerticalOffset && match.VisualTop + match.Height <= view.VerticalOffset + scroll.Viewport.Height);
+
+            model.AppendTransaction(new() { Message = "99 next", Response = "98 " + new string('x', 3000) });
+            Layout(window);
+            var last = view.VisualLines.Last();
+            Assert.AreEqual(log.Document.LineCount, last.LastDocumentLine.LineNumber);
+            Assert.IsTrue(last.Height > view.DefaultLineHeight);
+            Assert.AreEqual(last.VisualTop + last.Height - scroll.Viewport.Height, view.VerticalOffset, view.DefaultLineHeight / 4, MessageLogState(log));
+        }
+        finally { window.Close(); }
+    }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+    [TestMethod]
     public Task LongLogSearchRetainsTheCurrentMatchWhileMessagesArriveAndResumesFollowingAfterClose() => ui.Dispatch(() =>
     {
         using var model = new MainWindowViewModel();
