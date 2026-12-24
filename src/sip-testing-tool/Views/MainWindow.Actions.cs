@@ -216,7 +216,12 @@ public partial class MainWindow
             panel.CommandBindings.Remove(binding);
         }
         panel.SearchOptionsChanged += (_, _) => RefreshActionCommands();
-        panel.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(RefreshActionCommands);
+        panel.AttachedToVisualTree += (_, _) =>
+        {
+            // Find can close again before the queued scroll checks IsOpened.
+            CancelLogScroll();
+            Dispatcher.UIThread.Post(RefreshActionCommands);
+        };
         panel.DetachedFromVisualTree += (_, _) => Dispatcher.UIThread.Post(RefreshActionCommands);
     }
 
